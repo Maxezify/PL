@@ -795,41 +795,78 @@ pub fn compute_envelope(
         }
     }
 
-    let duration_years = profile.target_duration_years.clamp(10, 25);
-    let duration_months = duration_years * 12;
-    let down_payment = (profile.total_savings - profile.safety_cushion).max(Decimal::ZERO);
+    compute_envelope_inner(
+        profile,
+        baremes,
+        kind,
+        title,
+        subtitle,
+        is_neuf,
+        eligible,
+        ineligibility_reason,
+    )
+}
 
-    // Redevance foncière BRS estimée (ex: ~2,20 €/m² × 42 m² ≈ 95 €/mois) déduite de la capacité mensuelle
-    let estimated_brs_fee = if kind == EnvelopeKind::NeufBrs {
-        dec!(95)
+#[derive(Debug, Clone)]
+pub struct OwnerChargesBreakdown {
+    pub property_tax: Decimal,
+    pub copro: Decimal,
+    pub home_insurance: Decimal,
+    pub maintenance: Decimal,
+    pub total: Decimal,
+}
+
+/// Estime les charges récurrentes mensuelles d'un propriétaire occupant (hors crédit et BRS).
+/// - Taxe foncière : retenue à 100 % en rythme de croisière même dans le neuf (l'exonération de 2 ans s'arrête en année 3).
+/// - Copropriété : abattement prudent de 25 % dans le neuf (RE2020, équipements récents).
+/// - Assurance habitation propriétaire (MRH) : 100 %.
+/// - Provision entretien & travaux (ALUR, équipements, ravalement) : abattement de 50 % dans le neuf (garantie décennale sur le gros œuvre).
+pub fn estimate_owner_charges_for_kind(
+    profile: &BorrowerProfile,
+    is_neuf: bool,
+) -> OwnerChargesBreakdown {
+    let property_tax = round2(profile.owner_property_tax_monthly.max(Decimal::ZERO));
+    let copro_base = profile.owner_copro_charges_monthly.max(Decimal::ZERO);
+    let copro = if is_neuf {
+        round2(copro_base * dec!(0.75))
     } else {
-        Decimal::ZERO
+        round2(copro_base)
     };
+    let home_insurance = round2(profile.owner_home_insurance_monthly.max(Decimal::ZERO));
+    let maint_base = profile.owner_maintenance_monthly.max(Decimal::ZERO);
+    let maintenance = if is_neuf {
+        round2(maint_base * dec!(0.50))
+    } else {
+        round2(maint_base)
+    };
+    let total = round2(property_tax + copro + home_insurance + maintenance);
+    OwnerChargesBreakdown {
+        property_tax,
+        copro,
+        home_insurance,
+        maintenance,
+        total,
+    }
+}
 
-    // Capacité mensuelle HCSF 35% assurance incluse (avec prise en compte prudente de la redevance BRS)
-    let hcsf_monthly_limit = round2(
-        profile.monthly_net_before_tax * baremes.hcsf_max_debt_ratio
-            - profile.existing_monthly_debt
-            - estimated_brs_fee,
-    )
-    .max(Decimal::ZERO);
+struct SolvedEnvelopeCap {
+    max_purchase_price: Decimal,
+    sched: SmoothedSchedule,
+    ptz_final: PtzResult,
+    ptz_eff: Decimal,
+    al_amount: Decimal,
+}
 
-    // Vérification reste à vivre minimal
-    let min_rav = baremes.min_reste_a_vivre_1p
-        + baremes.min_reste_a_vivre_extra_person
-            * Decimal::from(profile.household_size.saturating_sub(1));
-    let rav_monthly_limit = round2(
-        profile.monthly_net_before_tax
-            - profile.existing_monthly_debt
-            - estimated_brs_fee
-            - min_rav,
-    )
-    .max(Decimal::ZERO);
-
-    let max_monthly_credit = hcsf_monthly_limit.min(rav_monthly_limit);
-
-    // Résolution couplée du prix d'achat maximal P par dichotomie :
-    // P + notaire(P) + garantie(C) + dossier <= C_max(P) + apport
+fn solve_envelope_for_monthly_cap(
+    profile: &BorrowerProfile,
+    baremes: &Baremes2026,
+    kind: EnvelopeKind,
+    is_neuf: bool,
+    duration_months: u16,
+    down_payment: Decimal,
+    estimated_brs_fee: Decimal,
+    max_monthly_credit: Decimal,
+) -> SolvedEnvelopeCap {
     let mut lo_p = Decimal::ZERO;
     let mut hi_p = dec!(1_500_000);
     let mut best_sched = None;
@@ -899,12 +936,6 @@ pub fn compute_envelope(
     }
 
     let max_purchase_price = round2(lo_p);
-    let notary = compute_notary_fees(
-        max_purchase_price,
-        is_neuf,
-        profile.is_first_time_buyer,
-        baremes,
-    );
     let ptz_final = best_ptz.unwrap_or_else(|| compute_ptz_2026(profile, max_purchase_price, kind));
     let sched = best_sched.unwrap_or_else(|| {
         solve_max_principal_loan(
@@ -920,6 +951,148 @@ pub fn compute_envelope(
         )
     });
 
+    SolvedEnvelopeCap {
+        max_purchase_price,
+        sched,
+        ptz_final,
+        ptz_eff: best_ptz_eff,
+        al_amount: best_al,
+    }
+}
+
+fn compute_envelope_inner(
+    profile: &BorrowerProfile,
+    baremes: &Baremes2026,
+    kind: EnvelopeKind,
+    title: String,
+    subtitle: String,
+    is_neuf: bool,
+    eligible: bool,
+    ineligibility_reason: Option<String>,
+) -> FinancingEnvelope {
+    let duration_years = profile.target_duration_years.clamp(10, 25);
+    let duration_months = duration_years * 12;
+    let down_payment = (profile.total_savings - profile.safety_cushion).max(Decimal::ZERO);
+
+    // Redevance foncière BRS estimée (ex: ~2,20 €/m² × 42 m² ≈ 95 €/mois) déduite de la capacité mensuelle
+    let estimated_brs_fee = if kind == EnvelopeKind::NeufBrs {
+        dec!(95)
+    } else {
+        Decimal::ZERO
+    };
+
+    // Charges récurrentes de propriétaire (TF + Copro + MRH + Entretien)
+    let owner = estimate_owner_charges_for_kind(profile, is_neuf);
+
+    // 1. Plafond bancaire légal HCSF (35 % assurance emprunteur incluse + BRS)
+    let hcsf_monthly_limit = round2(
+        profile.monthly_net_before_tax * baremes.hcsf_max_debt_ratio
+            - profile.existing_monthly_debt
+            - estimated_brs_fee,
+    )
+    .max(Decimal::ZERO);
+
+    // 2. Plafond reste à vivre RÉEL (après crédit, crédits en cours, BRS ET toutes les charges propriétaire)
+    let min_rav = baremes.min_reste_a_vivre_1p
+        + baremes.min_reste_a_vivre_extra_person
+            * Decimal::from(profile.household_size.saturating_sub(1));
+    let rav_monthly_limit = round2(
+        profile.monthly_net_before_tax
+            - profile.existing_monthly_debt
+            - estimated_brs_fee
+            - owner.total
+            - min_rav,
+    )
+    .max(Decimal::ZERO);
+
+    let bank_monthly_cap = hcsf_monthly_limit.min(rav_monthly_limit);
+
+    // 3. Plafond budgétaire propriétaire (taux d'effort réel tout compris ou plafond mensuel personnalisé)
+    let custom_budget = profile
+        .max_total_housing_budget_monthly
+        .filter(|b| *b > Decimal::ZERO);
+    let owner_budget_monthly_limit = if let Some(max_b) = custom_budget {
+        round2(max_b - estimated_brs_fee - owner.total).max(Decimal::ZERO)
+    } else if profile.include_owner_charges_in_capacity {
+        round2(
+            profile.monthly_net_before_tax * baremes.hcsf_max_debt_ratio
+                - profile.existing_monthly_debt
+                - estimated_brs_fee
+                - owner.total,
+        )
+        .max(Decimal::ZERO)
+    } else {
+        bank_monthly_cap
+    };
+
+    let max_monthly_credit = bank_monthly_cap.min(owner_budget_monthly_limit);
+
+    let capacity_limiting_factor = if max_monthly_credit == owner_budget_monthly_limit
+        && owner_budget_monthly_limit < bank_monthly_cap
+    {
+        if let Some(max_b) = custom_budget {
+            format!(
+                "Budget logement tout compris ({:.0} €/m dont {:.0} €/m de charges propriétaire)",
+                max_b, owner.total
+            )
+        } else {
+            format!(
+                "Effort réel propriétaire ≤ {:.0} % ({:.0} €/m de charges propriétaire déduites)",
+                baremes.hcsf_max_debt_ratio * dec!(100),
+                owner.total
+            )
+        }
+    } else if rav_monthly_limit < hcsf_monthly_limit {
+        format!(
+            "Reste à vivre réel minimal IDF ({:.0} €/m après charges propriétaire)",
+            min_rav
+        )
+    } else {
+        format!(
+            "Plafond bancaire HCSF {:.0} %",
+            baremes.hcsf_max_debt_ratio * dec!(100)
+        )
+    };
+
+    let solved = solve_envelope_for_monthly_cap(
+        profile,
+        baremes,
+        kind,
+        is_neuf,
+        duration_months,
+        down_payment,
+        estimated_brs_fee,
+        max_monthly_credit,
+    );
+
+    let bank_max_purchase_price = if bank_monthly_cap > max_monthly_credit {
+        solve_envelope_for_monthly_cap(
+            profile,
+            baremes,
+            kind,
+            is_neuf,
+            duration_months,
+            down_payment,
+            estimated_brs_fee,
+            bank_monthly_cap,
+        )
+        .max_purchase_price
+    } else {
+        solved.max_purchase_price
+    };
+
+    let max_purchase_price = solved.max_purchase_price;
+    let notary = compute_notary_fees(
+        max_purchase_price,
+        is_neuf,
+        profile.is_first_time_buyer,
+        baremes,
+    );
+    let ptz_final = solved.ptz_final;
+    let sched = solved.sched;
+    let best_ptz_eff = solved.ptz_eff;
+    let best_al = solved.al_amount;
+
     let guar = compute_guarantee(
         sched.principal_loan_amount,
         profile.age_bracket,
@@ -934,6 +1107,13 @@ pub fn compute_envelope(
     );
     let usury_cap = usury_cap_for_years(duration_years, baremes);
 
+    let total_monthly_owner_cost =
+        round2(sched.max_monthly_credit + estimated_brs_fee + owner.total);
+    let current_tenant_cost = round2(
+        profile.current_rent.max(Decimal::ZERO)
+            + profile.current_tenant_insurance_monthly.max(Decimal::ZERO),
+    );
+
     let debt_ratio_pct = if profile.monthly_net_before_tax > Decimal::ZERO {
         round2(
             (sched.max_monthly_credit + profile.existing_monthly_debt + estimated_brs_fee)
@@ -943,13 +1123,19 @@ pub fn compute_envelope(
     } else {
         Decimal::ZERO
     };
+    let total_effort_ratio_pct = if profile.monthly_net_before_tax > Decimal::ZERO {
+        round2(
+            (total_monthly_owner_cost + profile.existing_monthly_debt)
+                / profile.monthly_net_before_tax
+                * dec!(100),
+        )
+    } else {
+        Decimal::ZERO
+    };
     let reste_a_vivre = round2(
-        profile.monthly_net_before_tax
-            - sched.max_monthly_credit
-            - profile.existing_monthly_debt
-            - estimated_brs_fee,
+        profile.monthly_net_before_tax - total_monthly_owner_cost - profile.existing_monthly_debt,
     );
-    let saut_de_charge = round2(sched.max_monthly_credit + estimated_brs_fee - profile.current_rent);
+    let saut_de_charge = round2(total_monthly_owner_cost - current_tenant_cost);
 
     // Économie estimée en délégation d'assurance (Loi Lemoine)
     let deleg_diff_pct = (profile.insurance_rate_pct - profile.delegation_insurance_rate_pct)
@@ -961,6 +1147,37 @@ pub fn compute_envelope(
     );
 
     let mut advisor_notes = Vec::new();
+    advisor_notes.push(format!(
+        "Charges propriétaire anticipées : {:.0} €/mois (Taxe foncière {:.0} € + Copro {:.0} € + MRH {:.0} € + Entretien {:.0} €) → Coût logement réel : {:.0} €/mois ({:.1} % effort global vs {:.1} % HCSF banque).",
+        owner.total,
+        owner.property_tax,
+        owner.copro,
+        owner.home_insurance,
+        owner.maintenance,
+        total_monthly_owner_cost,
+        total_effort_ratio_pct,
+        debt_ratio_pct
+    ));
+    if bank_max_purchase_price > max_purchase_price + dec!(1000) {
+        advisor_notes.push(format!(
+            "Capacité bancaire HCSF brute : {:.0} € — ramenée à {:.0} € en intégrant vos {:.0} €/mois de charges propriétaire ({}).",
+            bank_max_purchase_price,
+            max_purchase_price,
+            owner.total,
+            capacity_limiting_factor
+        ));
+    }
+    if saut_de_charge > dec!(250) {
+        advisor_notes.push(format!(
+            "Vrai saut de charge tout compris : +{:.0} €/mois par rapport à votre coût locataire actuel ({:.0} €/mois loyer CC + MRH). Mettez en avant votre capacité d'épargne mensuelle régulière sur vos 3 derniers relevés.",
+            saut_de_charge, current_tenant_cost
+        ));
+    } else if saut_de_charge <= Decimal::ZERO {
+        advisor_notes.push(format!(
+            "Coût logement propriétaire tout compris ({:.0} €/mois) inférieur ou égal à votre budget locataire actuel ({:.0} €/mois) : dossier très rassurant pour LBP.",
+            total_monthly_owner_cost, current_tenant_cost
+        ));
+    }
     if profile.age_bracket == AgeBracket::Under36 {
         advisor_notes.push(
             "Demandez au conseiller LBP la grille bonifiée « Jeune primo-accédant (< 36 ans) »."
@@ -977,12 +1194,6 @@ pub fn compute_envelope(
         advisor_notes.push(format!(
             "Délégation d'assurance (Loi Lemoine à {:.2} %) : jusqu'à {:.0} € d'économie sur la durée.",
             profile.delegation_insurance_rate_pct, delegation_total_savings
-        ));
-    }
-    if saut_de_charge > dec!(300) {
-        advisor_notes.push(format!(
-            "Saut de charge de +{:.0} €/mois vs loyer actuel : mettez en avant votre épargne mensuelle régulière sur vos 3 derniers relevés.",
-            saut_de_charge
         ));
     }
     if !is_neuf && profile.is_first_time_buyer {
@@ -1017,9 +1228,18 @@ pub fn compute_envelope(
         action_logement_amount: best_al,
         monthly_loan_payment: sched.max_monthly_credit,
         estimated_brs_fee,
+        owner_property_tax_monthly: owner.property_tax,
+        owner_copro_charges_monthly: owner.copro,
+        owner_home_insurance_monthly: owner.home_insurance,
+        owner_maintenance_monthly: owner.maintenance,
+        estimated_owner_charges_monthly: owner.total,
+        total_monthly_owner_cost,
         debt_ratio_pct,
+        total_effort_ratio_pct,
         reste_a_vivre,
         saut_de_charge,
+        bank_max_purchase_price,
+        capacity_limiting_factor,
         taeg_pct,
         usury_cap_pct: usury_cap,
         usury_ok: taeg_pct <= usury_cap,
@@ -1117,13 +1337,27 @@ pub fn compute_property_plan(
         monthly_brs_fee,
     );
 
-    let monthly_copro = listing.monthly_copro_charges.unwrap_or(Decimal::ZERO);
-    let monthly_tax = listing
-        .annual_property_tax
-        .map(|t| round2(t / dec!(12)))
-        .unwrap_or(Decimal::ZERO);
+    // Charges propriétaire réelles (priorité aux chiffres connus du bien, sinon estimations prudentes du profil)
+    let owner_defaults = estimate_owner_charges_for_kind(profile, is_neuf);
+    let (monthly_copro, copro_is_estimated) = match listing.monthly_copro_charges {
+        Some(c) if c > Decimal::ZERO => (round2(c), false),
+        _ => (owner_defaults.copro, true),
+    };
+    let (monthly_tax, tax_is_estimated) = match listing.annual_property_tax {
+        Some(t) if t > Decimal::ZERO => (round2(t / dec!(12)), false),
+        _ => (owner_defaults.property_tax, true),
+    };
+    let monthly_home_insurance = owner_defaults.home_insurance;
+    let monthly_maintenance = owner_defaults.maintenance;
+    let total_owner_charges_monthly =
+        round2(monthly_copro + monthly_tax + monthly_home_insurance + monthly_maintenance);
+
     let total_monthly_housing =
-        round2(sched.max_monthly_credit + monthly_copro + monthly_tax + monthly_brs_fee);
+        round2(sched.max_monthly_credit + monthly_brs_fee + total_owner_charges_monthly);
+    let current_tenant_cost = round2(
+        profile.current_rent.max(Decimal::ZERO)
+            + profile.current_tenant_insurance_monthly.max(Decimal::ZERO),
+    );
 
     let debt_ratio_pct = if profile.monthly_net_before_tax > Decimal::ZERO {
         round2(
@@ -1134,13 +1368,19 @@ pub fn compute_property_plan(
     } else {
         dec!(100)
     };
+    let total_effort_ratio_pct = if profile.monthly_net_before_tax > Decimal::ZERO {
+        round2(
+            (total_monthly_housing + profile.existing_monthly_debt)
+                / profile.monthly_net_before_tax
+                * dec!(100),
+        )
+    } else {
+        dec!(100)
+    };
     let reste_a_vivre = round2(
-        profile.monthly_net_before_tax
-            - sched.max_monthly_credit
-            - profile.existing_monthly_debt
-            - monthly_brs_fee,
+        profile.monthly_net_before_tax - total_monthly_housing - profile.existing_monthly_debt,
     );
-    let saut_de_charge = round2(sched.max_monthly_credit + monthly_brs_fee - profile.current_rent);
+    let saut_de_charge = round2(total_monthly_housing - current_tenant_cost);
 
     let taeg_pct = compute_taeg_pct(
         sched.total_borrowed,
@@ -1158,14 +1398,59 @@ pub fn compute_property_plan(
     let hcsf_pct = baremes.hcsf_max_debt_ratio * dec!(100);
     if debt_ratio_pct > hcsf_pct {
         warnings.push(format!(
-            "Taux d'endettement ({:.1} %) supérieur au plafond HCSF ({:.0} %).",
+            "Taux d'endettement bancaire HCSF ({:.1} %) supérieur au plafond légal ({:.0} %).",
             debt_ratio_pct, hcsf_pct
         ));
     }
+
+    // Contrôle du budget propriétaire tout compris (crédit + BRS + copro + TF + MRH + entretien)
+    let custom_budget = profile
+        .max_total_housing_budget_monthly
+        .filter(|b| *b > Decimal::ZERO);
+    let budget_ok = if let Some(max_b) = custom_budget {
+        if total_monthly_housing > max_b {
+            warnings.push(format!(
+                "Coût réel propriétaire ({:.0} €/mois dont {:.0} € de charges) supérieur à votre budget logement tout compris ({:.0} €/mois).",
+                total_monthly_housing, total_owner_charges_monthly, max_b
+            ));
+            false
+        } else {
+            true
+        }
+    } else if profile.include_owner_charges_in_capacity {
+        if total_effort_ratio_pct > hcsf_pct {
+            warnings.push(format!(
+                "Accepté HCSF banque ({:.1} %), MAIS effort réel propriétaire tout compris = {:.1} % ({:.0} €/mois dont {:.0} € de charges TF/copro/MRH/entretien > seuil prudent {:.0} %).",
+                debt_ratio_pct,
+                total_effort_ratio_pct,
+                total_monthly_housing,
+                total_owner_charges_monthly,
+                hcsf_pct
+            ));
+            false
+        } else {
+            true
+        }
+    } else {
+        if total_effort_ratio_pct > dec!(42) {
+            warnings.push(format!(
+                "Attention : effort logement réel tout compris élevé ({:.1} %, soit {:.0} €/mois avec {:.0} € de charges propriétaire).",
+                total_effort_ratio_pct, total_monthly_housing, total_owner_charges_monthly
+            ));
+        }
+        true
+    };
+
     if reste_a_vivre < min_rav {
         warnings.push(format!(
-            "Reste à vivre ({:.0} €) inférieur au repère bancaire Île-de-France ({:.0} €).",
+            "Reste à vivre réel après charges propriétaire ({:.0} €) inférieur au repère Île-de-France ({:.0} €).",
             reste_a_vivre, min_rav
+        ));
+    }
+    if saut_de_charge > dec!(300) {
+        warnings.push(format!(
+            "Saut de charge réel élevé : +{:.0} €/mois tout compris par rapport à votre budget locataire actuel ({:.0} €/mois).",
+            saut_de_charge, current_tenant_cost
         ));
     }
     if !usury_ok {
@@ -1181,7 +1466,7 @@ pub fn compute_property_plan(
         );
     }
 
-    let financeable = debt_ratio_pct <= hcsf_pct && reste_a_vivre >= min_rav && usury_ok;
+    let financeable = debt_ratio_pct <= hcsf_pct && reste_a_vivre >= min_rav && usury_ok && budget_ok;
 
     let deleg_diff_pct = (profile.insurance_rate_pct - profile.delegation_insurance_rate_pct)
         .max(Decimal::ZERO);
@@ -1206,9 +1491,16 @@ pub fn compute_property_plan(
         monthly_credit_with_insurance: sched.max_monthly_credit,
         monthly_copro_charges: monthly_copro,
         monthly_property_tax: monthly_tax,
+        monthly_home_insurance,
+        monthly_maintenance,
+        total_owner_charges_monthly,
+        copro_is_estimated,
+        tax_is_estimated,
         monthly_brs_fee,
         total_monthly_housing_cost: total_monthly_housing,
         debt_ratio_pct,
+        total_effort_ratio_pct,
+        budget_ok,
         reste_a_vivre,
         saut_de_charge,
         taeg_pct,
@@ -1273,6 +1565,7 @@ mod tests {
         assert_eq!(envs.len(), 4);
         for env in &envs {
             assert!(env.debt_ratio_pct <= dec!(35.05), "HCSF dépassé sur {:?}: {}", env.kind, env.debt_ratio_pct);
+            assert!(env.total_effort_ratio_pct <= dec!(35.05), "Effort réel dépassé sur {:?}: {}", env.kind, env.total_effort_ratio_pct);
             assert!(env.max_purchase_price > dec!(100000), "Prix max trop bas sur {:?}", env.kind);
             assert!(env.usury_ok, "TAEG dépasse usure sur {:?}", env.kind);
             if let Some(last) = env.yearly_amortization.last() {
@@ -1281,5 +1574,45 @@ mod tests {
         }
         // Le neuf VEFA avec PTZ + frais réduits doit offrir un budget d'achat supérieur à l'ancien
         assert!(envs[1].max_purchase_price > envs[0].max_purchase_price);
+    }
+
+    #[test]
+    fn owner_charges_reduce_borrowing_capacity_and_compute_real_saut_de_charge() {
+        let mut p = BorrowerProfile::default();
+        let baremes = Baremes2026::default();
+
+        // Mode prudent par défaut : charges propriétaire déduites (90 + 150 + 32 + 75 = 347 €/m)
+        let env_prudent = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
+        assert_eq!(env_prudent.estimated_owner_charges_monthly, dec!(347.00));
+        assert!(
+            env_prudent.max_purchase_price < env_prudent.bank_max_purchase_price,
+            "La capacité prudente ({}) doit être inférieure à la capacité bancaire brute ({})",
+            env_prudent.max_purchase_price,
+            env_prudent.bank_max_purchase_price
+        );
+        // Vrai reste à vivre = revenu - total coût propriétaire - crédits en cours
+        assert_eq!(
+            env_prudent.reste_a_vivre,
+            round2(p.monthly_net_before_tax - env_prudent.total_monthly_owner_cost - p.existing_monthly_debt)
+        );
+        // Vrai saut de charge = coût total propriétaire - (loyer CC + MRH locataire)
+        assert_eq!(
+            env_prudent.saut_de_charge,
+            round2(env_prudent.total_monthly_owner_cost - (p.current_rent + p.current_tenant_insurance_monthly))
+        );
+
+        // Mode plafond personnel tout compris = 1 250 €/mois (entre 35 % tout compris et plafond HCSF pur)
+        p.max_total_housing_budget_monthly = Some(dec!(1250));
+        let env_custom = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
+        assert!(env_custom.total_monthly_owner_cost <= dec!(1250.05));
+        assert!(env_custom.max_purchase_price > env_prudent.max_purchase_price);
+        assert!(env_custom.max_purchase_price < env_prudent.bank_max_purchase_price);
+
+        // Mode bancaire HCSF pur : prix max = bank_max_purchase_price mais effort réel > 35 %
+        p.max_total_housing_budget_monthly = None;
+        p.include_owner_charges_in_capacity = false;
+        let env_bank = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
+        assert_eq!(env_bank.max_purchase_price, env_prudent.bank_max_purchase_price);
+        assert!(env_bank.total_effort_ratio_pct > dec!(40));
     }
 }

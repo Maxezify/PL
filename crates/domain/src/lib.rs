@@ -41,6 +41,25 @@ impl Default for GuaranteeType {
     }
 }
 
+fn default_tenant_insurance() -> Decimal {
+    dec!(18)
+}
+fn default_owner_property_tax() -> Decimal {
+    dec!(90)
+}
+fn default_owner_copro_charges() -> Decimal {
+    dec!(150)
+}
+fn default_owner_home_insurance() -> Decimal {
+    dec!(32)
+}
+fn default_owner_maintenance() -> Decimal {
+    dec!(75)
+}
+fn default_true() -> bool {
+    true
+}
+
 /// Profil financier local de l'emprunteur (100% privé, stocké dans SQLite local).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BorrowerProfile {
@@ -49,8 +68,29 @@ pub struct BorrowerProfile {
     pub monthly_net_before_tax: Decimal,
     /// Mensualités de crédits déjà en cours.
     pub existing_monthly_debt: Decimal,
-    /// Loyer actuel mensuel (calcul du saut de charge pour LBP).
+    /// Loyer actuel mensuel charges comprises (locataire).
     pub current_rent: Decimal,
+    /// Assurance habitation locataire actuelle (€ / mois) pour comparer à coût logement réel équivalent.
+    #[serde(default = "default_tenant_insurance")]
+    pub current_tenant_insurance_monthly: Decimal,
+    /// Taxe foncière mensuelle estimée en tant que propriétaire (€ / mois, lissée sur 12 mois).
+    #[serde(default = "default_owner_property_tax")]
+    pub owner_property_tax_monthly: Decimal,
+    /// Charges de copropriété mensuelles estimées dans l'ancien (€ / mois ; -25 % retenu dans le neuf).
+    #[serde(default = "default_owner_copro_charges")]
+    pub owner_copro_charges_monthly: Decimal,
+    /// Assurance habitation propriétaire occupant MRH (€ / mois).
+    #[serde(default = "default_owner_home_insurance")]
+    pub owner_home_insurance_monthly: Decimal,
+    /// Provision mensuelle entretien & travaux (chaudière, équipements, fonds travaux ALUR ; -50 % dans le neuf décennale).
+    #[serde(default = "default_owner_maintenance")]
+    pub owner_maintenance_monthly: Decimal,
+    /// Si vrai (recommandé), plafonne aussi la capacité d'emprunt pour que Crédit + Charges propriétaire <= 35 % (ou plafond perso).
+    #[serde(default = "default_true")]
+    pub include_owner_charges_in_capacity: bool,
+    /// Plafond mensuel logement TOUT COMPRIS souhaité (€ / mois : crédit + BRS + TF + copro + MRH + entretien). Optionnel.
+    #[serde(default)]
+    pub max_total_housing_budget_monthly: Option<Decimal>,
     /// Épargne totale mobilisable (Livret A, LDDS, PEL, PEE...).
     pub total_savings: Decimal,
     /// Épargne de précaution à conserver après l'achat.
@@ -95,6 +135,13 @@ impl Default for BorrowerProfile {
             monthly_net_before_tax: dec!(3200),
             existing_monthly_debt: dec!(0),
             current_rent: dec!(950),
+            current_tenant_insurance_monthly: default_tenant_insurance(),
+            owner_property_tax_monthly: default_owner_property_tax(),
+            owner_copro_charges_monthly: default_owner_copro_charges(),
+            owner_home_insurance_monthly: default_owner_home_insurance(),
+            owner_maintenance_monthly: default_owner_maintenance(),
+            include_owner_charges_in_capacity: true,
+            max_total_housing_budget_monthly: None,
             total_savings: dec!(45000),
             safety_cushion: dec!(6000),
             age_bracket: AgeBracket::Under36,
@@ -265,12 +312,36 @@ pub struct FinancingEnvelope {
     pub monthly_loan_payment: Decimal,
     /// Redevance foncière mensuelle estimée (uniquement BRS).
     pub estimated_brs_fee: Decimal,
-    /// Taux d'endettement effectif HCSF (%).
+    /// Détail des charges propriétaire récurrentes anticipées pour ce scénario (€ / mois).
+    #[serde(default)]
+    pub owner_property_tax_monthly: Decimal,
+    #[serde(default)]
+    pub owner_copro_charges_monthly: Decimal,
+    #[serde(default)]
+    pub owner_home_insurance_monthly: Decimal,
+    #[serde(default)]
+    pub owner_maintenance_monthly: Decimal,
+    /// Total mensuel des charges propriétaire (TF + Copro + MRH + Entretien).
+    #[serde(default)]
+    pub estimated_owner_charges_monthly: Decimal,
+    /// Coût logement mensuel réel TOUT COMPRIS (crédit + assurance + BRS + charges propriétaire).
+    #[serde(default)]
+    pub total_monthly_owner_cost: Decimal,
+    /// Taux d'endettement bancaire HCSF (% — crédit + crédits en cours + BRS).
     pub debt_ratio_pct: Decimal,
-    /// Reste à vivre mensuel après mensualité (€).
+    /// Taux d'effort logement réel tout compris (% — crédit + crédits en cours + BRS + charges propriétaire).
+    #[serde(default)]
+    pub total_effort_ratio_pct: Decimal,
+    /// Reste à vivre mensuel réel après mensualité ET charges propriétaire (€).
     pub reste_a_vivre: Decimal,
-    /// Saut de charge par rapport au loyer actuel (€).
+    /// Saut de charge réel tout compris vs coût locataire actuel (loyer CC + MRH locataire) (€).
     pub saut_de_charge: Decimal,
+    /// Prix maximal théorique au plafond bancaire HCSF pur (avant bridage par les charges propriétaire).
+    #[serde(default)]
+    pub bank_max_purchase_price: Decimal,
+    /// Explication du facteur limitant effectif de cette enveloppe.
+    #[serde(default)]
+    pub capacity_limiting_factor: String,
     /// TAEG réglementaire estimé (%).
     pub taeg_pct: Decimal,
     /// Plafond taux d'usure applicable (%).
@@ -314,9 +385,23 @@ pub struct PropertyFinancingPlan {
     pub monthly_credit_with_insurance: Decimal,
     pub monthly_copro_charges: Decimal,
     pub monthly_property_tax: Decimal,
+    #[serde(default)]
+    pub monthly_home_insurance: Decimal,
+    #[serde(default)]
+    pub monthly_maintenance: Decimal,
+    #[serde(default)]
+    pub total_owner_charges_monthly: Decimal,
+    #[serde(default)]
+    pub copro_is_estimated: bool,
+    #[serde(default)]
+    pub tax_is_estimated: bool,
     pub monthly_brs_fee: Decimal,
     pub total_monthly_housing_cost: Decimal,
     pub debt_ratio_pct: Decimal,
+    #[serde(default)]
+    pub total_effort_ratio_pct: Decimal,
+    #[serde(default = "default_true")]
+    pub budget_ok: bool,
     pub reste_a_vivre: Decimal,
     pub saut_de_charge: Decimal,
     pub taeg_pct: Decimal,

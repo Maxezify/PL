@@ -335,33 +335,46 @@ pub fn score_listing(
         }
     };
 
-    // 2. Score Faisabilité Financière LBP (0..100)
+    // 2. Score Faisabilité Financière LBP & Budget propriétaire réel (0..100)
     let finance_raw: f64 = match plan {
         Some(p) => {
-            let ratio = p.debt_ratio_pct.to_f64().unwrap_or(40.0);
-            if p.financeable && ratio <= 30.0 {
+            let hcsf = p.debt_ratio_pct.to_f64().unwrap_or(40.0);
+            let effort = p.total_effort_ratio_pct.to_f64().unwrap_or(hcsf);
+            if p.financeable && effort <= 32.0 {
                 strengths.push(format!(
-                    "Confortablement finançable LBP (endettement {:.1} % · {:.0} €/mois)",
-                    ratio, p.monthly_credit_with_insurance
+                    "Confortablement finançable (HCSF {:.1} % · tout compris {:.0} €/mois soit {:.1} %)",
+                    hcsf, p.total_monthly_housing_cost, effort
                 ));
                 96.0
-            } else if p.financeable && ratio <= 33.5 {
+            } else if p.financeable && effort <= 35.5 {
                 strengths.push(format!(
-                    "Finançable LBP (endettement {:.1} % · reste à vivre {:.0} €)",
-                    ratio, p.reste_a_vivre
+                    "Finançable LBP & budget propriétaire respecté ({:.0} €/mois tout compris · reste à vivre réel {:.0} €)",
+                    p.total_monthly_housing_cost, p.reste_a_vivre
                 ));
-                84.0
+                85.0
             } else if p.financeable {
-                warnings.push(format!("Endettement proche du plafond HCSF ({:.1} %).", ratio));
-                70.0
-            } else if ratio <= 37.0 {
                 warnings.push(format!(
-                    "Légèrement hors budget HCSF ({:.1} %) : négociable ou apport à ajuster.",
-                    ratio
+                    "Finançable HCSF ({:.1} %), mais effort logement réel élevé ({:.1} % · {:.0} €/mois tout compris).",
+                    hcsf, effort, p.total_monthly_housing_cost
                 ));
-                38.0
+                68.0
+            } else if hcsf <= 35.0 && !p.budget_ok {
+                warnings.push(format!(
+                    "OK banque HCSF ({:.1} %), MAIS hors budget propriétaire tout compris ({:.0} €/mois dont {:.0} € de charges TF/copro/MRH/entretien).",
+                    hcsf, p.total_monthly_housing_cost, p.total_owner_charges_monthly
+                ));
+                44.0
+            } else if hcsf <= 37.0 {
+                warnings.push(format!(
+                    "Légèrement hors capacité HCSF ({:.1} % · {:.0} €/mois tout compris) : négociable ou apport à ajuster.",
+                    hcsf, p.total_monthly_housing_cost
+                ));
+                34.0
             } else {
-                warnings.push(format!("Hors capacité HCSF ({:.1} % d'endettement).", ratio));
+                warnings.push(format!(
+                    "Hors capacité HCSF ({:.1} % banque · {:.1} % tout compris).",
+                    hcsf, effort
+                ));
                 12.0
             }
         }

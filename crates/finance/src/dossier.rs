@@ -48,26 +48,35 @@ pub fn render_feasibility_dossier_html(
         } else {
             "<span class='tag warn'>Hors plafond RFR</span>"
         };
+        let bank_note = if env.bank_max_purchase_price > env.max_purchase_price + rust_decimal_macros::dec!(1000) {
+            format!("<br><small>Plafond HCSF brut : {}</small>", fmt_eur(env.bank_max_purchase_price))
+        } else {
+            String::new()
+        };
         env_rows.push_str(&format!(
             "<tr>
                 <td><strong>{}</strong><br><small>{}</small></td>
                 <td>{}</td>
-                <td class='num'><strong>{}</strong></td>
+                <td class='num'><strong>{}</strong>{}</td>
                 <td class='num'>{}</td>
                 <td class='num'>{}</td>
-                <td class='num'>{} / mois</td>
-                <td class='num'>{:.1} %</td>
-                <td class='num'>{:.2} %</td>
+                <td class='num'>{} / m<br><small>+ {} ch. proprio</small></td>
+                <td class='num'><strong>{} / m</strong><br><small>saut {:+.0} €</small></td>
+                <td class='num'>{:.1} %<br><small>réel {:.1} %</small></td>
             </tr>",
             esc(&env.title),
             esc(&env.subtitle),
             status,
             fmt_eur(env.max_purchase_price),
+            bank_note,
             fmt_eur(env.notary_fees),
             fmt_eur(env.ptz_amount),
             fmt_eur(env.monthly_loan_payment + env.estimated_brs_fee),
+            fmt_eur(env.estimated_owner_charges_monthly),
+            fmt_eur(env.total_monthly_owner_cost),
+            env.saut_de_charge,
             env.debt_ratio_pct,
-            env.taeg_pct
+            env.total_effort_ratio_pct
         ));
     }
 
@@ -92,11 +101,12 @@ pub fn render_feasibility_dossier_html(
                     <div class='kpi'><span>Frais de notaire</span><strong>{}</strong></div>
                     <div class='kpi'><span>Garantie ({})</span><strong>{}</strong></div>
                     <div class='kpi'><span>Coût total opération</span><strong>{}</strong></div>
-                    <div class='kpi'><span>Apport mobilisé</span><strong>{}</strong></div>
-                    <div class='kpi'><span>Total emprunté</span><strong>{}</strong></div>
                     <div class='kpi'><span>Mensualité crédit</span><strong>{} / mois</strong></div>
-                    <div class='kpi'><span>Endettement HCSF</span><strong>{:.1} %</strong></div>
+                    <div class='kpi'><span>Charges propriétaire</span><strong>{} / mois</strong></div>
+                    <div class='kpi'><span>Coût mensuel TOUT COMPRIS</span><strong>{} / mois</strong></div>
+                    <div class='kpi'><span>HCSF / Effort réel</span><strong>{:.1} % / {:.1} %</strong></div>
                 </div>
+                <p style='font-size:12px;color:#526275;margin:-8px 0 12px;'>Détail charges propriétaire mensuelles : Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{:+.0} €/mois</strong>.</p>
                 <table>
                     <thead><tr><th>Ligne de financement</th><th class='num'>Capital</th><th class='num'>Taux</th><th class='num'>Durée</th><th class='num'>Échéance init.</th></tr></thead>
                     <tbody>{}</tbody>
@@ -117,10 +127,17 @@ pub fn render_feasibility_dossier_html(
             esc(&plan.guarantee_label),
             fmt_eur(plan.guarantee_upfront),
             fmt_eur(plan.total_project_cost),
-            fmt_eur(plan.down_payment_used),
-            fmt_eur(plan.total_borrowed),
-            fmt_eur(plan.monthly_credit_with_insurance),
+            fmt_eur(plan.monthly_credit_with_insurance + plan.monthly_brs_fee),
+            fmt_eur(plan.total_owner_charges_monthly),
+            fmt_eur(plan.total_monthly_housing_cost),
             plan.debt_ratio_pct,
+            plan.total_effort_ratio_pct,
+            fmt_eur(plan.monthly_property_tax),
+            fmt_eur(plan.monthly_copro_charges),
+            fmt_eur(plan.monthly_home_insurance),
+            fmt_eur(plan.monthly_maintenance),
+            fmt_eur(plan.reste_a_vivre),
+            plan.saut_de_charge,
             lines_html
         )
     } else {
@@ -143,6 +160,11 @@ pub fn render_feasibility_dossier_html(
         .rfr_n_minus_2
         .map(fmt_eur)
         .unwrap_or_else(|| "Non renseigné".to_string());
+    let tenant_total = profile.current_rent + profile.current_tenant_insurance_monthly;
+    let owner_base_charges = profile.owner_property_tax_monthly
+        + profile.owner_copro_charges_monthly
+        + profile.owner_home_insurance_monthly
+        + profile.owner_maintenance_monthly;
 
     format!(
         r#"<!DOCTYPE html>
@@ -192,17 +214,18 @@ pub fn render_feasibility_dossier_html(
   </header>
 
   <section>
-    <h2>1. Synthèse de la situation emprunteur</h2>
+    <h2>1. Synthèse de la situation emprunteur &amp; charges propriétaire anticipées</h2>
     <div class="kpi-grid">
       <div class="kpi"><span>Revenu net mensuel (avant IR)</span><strong>{}</strong></div>
-      <div class="kpi"><span>Crédits en cours</span><strong>{}</strong></div>
-      <div class="kpi"><span>Loyer actuel</span><strong>{}</strong></div>
+      <div class="kpi"><span>Coût locataire actuel (CC + MRH)</span><strong>{} / mois</strong></div>
+      <div class="kpi"><span>Charges proprio anticipées (ancien)</span><strong>{} / mois</strong></div>
       <div class="kpi"><span>RFR N-2 (PTZ/BRS)</span><strong>{}</strong></div>
       <div class="kpi"><span>Épargne totale</span><strong>{}</strong></div>
       <div class="kpi"><span>Épargne de précaution conservée</span><strong>{}</strong></div>
       <div class="kpi"><span>Apport personnel mobilisable</span><strong>{}</strong></div>
       <div class="kpi"><span>Hypothèse LBP ({} ans)</span><strong>{:.2} % + {:.2} % ass.</strong></div>
     </div>
+    <p style="font-size:12px;color:#526275;margin:-6px 0 12px;">Ventilation des charges propriétaire intégrées dans le budget : Taxe foncière {} · Copropriété {} (ancien) · Assurance habitation MRH {} · Provision entretien/travaux {}.</p>
   </section>
 
   {}
@@ -214,12 +237,12 @@ pub fn render_feasibility_dossier_html(
         <tr>
           <th>Scénario</th>
           <th>Statut</th>
-          <th class="num">Prix max bien</th>
+          <th class="num">Prix max prudent</th>
           <th class="num">Notaire</th>
           <th class="num">PTZ 0 %</th>
-          <th class="num">Mensualité max</th>
-          <th class="num">HCSF</th>
-          <th class="num">TAEG</th>
+          <th class="num">Crédit + Ch.</th>
+          <th class="num">Total logement</th>
+          <th class="num">HCSF / Réel</th>
         </tr>
       </thead>
       <tbody>{}</tbody>
@@ -254,8 +277,8 @@ pub fn render_feasibility_dossier_html(
         esc(&profile.display_name),
         date_str,
         fmt_eur(profile.monthly_net_before_tax),
-        fmt_eur(profile.existing_monthly_debt),
-        fmt_eur(profile.current_rent),
+        fmt_eur(tenant_total),
+        fmt_eur(owner_base_charges),
         rfr_label,
         fmt_eur(profile.total_savings),
         fmt_eur(profile.safety_cushion),
@@ -263,6 +286,10 @@ pub fn render_feasibility_dossier_html(
         profile.target_duration_years,
         profile.lbp_nominal_rate_pct,
         profile.insurance_rate_pct,
+        fmt_eur(profile.owner_property_tax_monthly),
+        fmt_eur(profile.owner_copro_charges_monthly),
+        fmt_eur(profile.owner_home_insurance_monthly),
+        fmt_eur(profile.owner_maintenance_monthly),
         property_section,
         env_rows,
         check_rows

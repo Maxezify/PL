@@ -361,7 +361,15 @@
         const ptzTxt = Number(env.ptz_amount) > 0
           ? `${fmtEur(env.ptz_amount)} (T${env.ptz_tranche})`
           : '0 €';
-        const monthly = Number(env.monthly_loan_payment) + Number(env.estimated_brs_fee || 0);
+        const creditMonthly = Number(env.monthly_loan_payment) + Number(env.estimated_brs_fee || 0);
+        const ownerCharges = Number(env.estimated_owner_charges_monthly || 0);
+        const totalMonthly = Number(env.total_monthly_owner_cost || (creditMonthly + ownerCharges));
+        const saut = Number(env.saut_de_charge || 0);
+        const sautStr = `${saut >= 0 ? '+' : ''}${Math.round(saut)} €/m vs loc.`;
+        const bankMax = Number(env.bank_max_purchase_price || env.max_purchase_price);
+        const bankNote = bankMax > Number(env.max_purchase_price) + 1000
+          ? `<div class="env-bank-note">Plafond banque HCSF brut : ${fmtEur(bankMax)} · ajusté après ${fmtEur(ownerCharges)}/m de charges proprio</div>`
+          : `<div class="env-bank-note">Dont ${fmtEur(ownerCharges)}/m de charges proprio · ${esc(sautStr)}</div>`;
         return `
           <article class="envelope-card ${env.eligible ? '' : 'disabled'}">
             <div class="env-top">
@@ -372,11 +380,12 @@
               ${badge}
             </div>
             <div class="env-price">${fmtEur(env.max_purchase_price)}</div>
+            ${bankNote}
             <div class="env-metrics">
-              <div class="env-metric"><span>Mensualité max</span><strong>${fmtEur(monthly)}/m</strong></div>
-              <div class="env-metric"><span>HCSF / TAEG</span><strong>${fmtPct(env.debt_ratio_pct)} · ${fmtPct(env.taeg_pct, 2)}</strong></div>
-              <div class="env-metric"><span>Frais notaire</span><strong>${fmtEur(env.notary_fees)}</strong></div>
-              <div class="env-metric"><span>PTZ 0 % inclus</span><strong>${ptzTxt}</strong></div>
+              <div class="env-metric"><span>Crédit / Total proprio</span><strong>${fmtEur(creditMonthly)} · ${fmtEur(totalMonthly)}/m</strong></div>
+              <div class="env-metric"><span>HCSF / Effort réel</span><strong>${fmtPct(env.debt_ratio_pct)} · ${fmtPct(env.total_effort_ratio_pct)}</strong></div>
+              <div class="env-metric"><span>Reste à vivre réel</span><strong>${fmtEur(env.reste_a_vivre)}/m</strong></div>
+              <div class="env-metric"><span>Notaire / PTZ</span><strong>${fmtEur(env.notary_fees)} · ${ptzTxt}</strong></div>
             </div>
           </article>
         `;
@@ -1547,16 +1556,28 @@
       ${
         plan
           ? `<div class="detail-section">
-               <h3>Plan de financement La Banque Postale dédié à ce bien</h3>
+               <h3>Plan de financement La Banque Postale &amp; Budget propriétaire réel</h3>
                <div class="stat-grid-2" style="grid-template-columns:repeat(4,1fr);">
+                 <div class="stat-box"><span>Crédit + assurance${Number(plan.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0))}/m</strong></div>
+                 <div class="stat-box"><span>Charges propriétaire</span><strong>${fmtEur(plan.total_owner_charges_monthly)}/m</strong></div>
+                 <div class="stat-box"><span>Total logement réel</span><strong>${fmtEur(plan.total_monthly_housing_cost)}/m</strong></div>
+                 <div class="stat-box"><span>HCSF / Effort réel</span><strong>${fmtPct(plan.debt_ratio_pct)} / ${fmtPct(plan.total_effort_ratio_pct)} ${plan.financeable ? '✓' : '⚠'}</strong></div>
                  <div class="stat-box"><span>Frais notaire</span><strong>${fmtEur(plan.notary_fees)}</strong></div>
-                 <div class="stat-box"><span>Garantie au départ</span><strong>${fmtEur(plan.guarantee_upfront)}</strong></div>
                  <div class="stat-box"><span>Total emprunté</span><strong>${fmtEur(plan.total_borrowed)}</strong></div>
-                 <div class="stat-box"><span>Endettement HCSF</span><strong>${fmtPct(plan.debt_ratio_pct)} ${plan.financeable ? '✓' : '⚠'}</strong></div>
+                 <div class="stat-box"><span>Reste à vivre réel</span><strong>${fmtEur(plan.reste_a_vivre)}/m</strong></div>
+                 <div class="stat-box"><span>Saut réel vs locataire</span><strong>${Number(plan.saut_de_charge) >= 0 ? '+' : ''}${fmtEur(plan.saut_de_charge)}/m</strong></div>
                </div>
-               <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
-                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong> · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
+               <p style="font-size:12px;color:var(--ink-secondary);margin:6px 0 0;">
+                 Détail charges proprio/mois : Copro <strong>${fmtEur(plan.monthly_copro_charges)}</strong>${plan.copro_is_estimated ? ' (est.)' : ''} · Taxe foncière <strong>${fmtEur(plan.monthly_property_tax)}</strong>${plan.tax_is_estimated ? ' (est.)' : ''} · MRH <strong>${fmtEur(plan.monthly_home_insurance)}</strong> · Entretien <strong>${fmtEur(plan.monthly_maintenance)}</strong>.
                </p>
+               <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
+                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> (${fmtEur(plan.guarantee_upfront)}) · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong> · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
+               </p>
+               ${
+                 plan.warnings && plan.warnings.length
+                   ? `<ul class="plan-warnings-list">${plan.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`
+                   : ''
+               }
                <div id="listing-tax-box" class="tax-info-box loading">Chargement du taux officiel de taxe foncière (DGFiP)…</div>
              </div>`
           : `<div id="listing-tax-box" class="tax-info-box loading">Chargement du taux officiel de taxe foncière (DGFiP)…</div>`
@@ -1754,6 +1775,47 @@
   }
 
   /* ==================== VUE 4 : CRÉDIT LBP ==================== */
+  function updateOwnerChargesPreview() {
+    const box = $('#owner-charges-summary');
+    const form = $('#profile-form');
+    if (!box || !form) return;
+    const income = Number(form.monthly_net_before_tax?.value || 0);
+    const rent = Number(form.current_rent?.value || 0);
+    const tenantIns = Number(form.current_tenant_insurance_monthly?.value || 0);
+    const tf = Number(form.owner_property_tax_monthly?.value || 0);
+    const copro = Number(form.owner_copro_charges_monthly?.value || 0);
+    const mrh = Number(form.owner_home_insurance_monthly?.value || 0);
+    const maint = Number(form.owner_maintenance_monthly?.value || 0);
+    const includeCap = Boolean(form.include_owner_charges_in_capacity?.checked);
+    const customBudget = Number(form.max_total_housing_budget_monthly?.value || 0);
+
+    const ancienCharges = tf + copro + mrh + maint;
+    const neufCharges = tf + copro * 0.75 + mrh + maint * 0.5;
+    const tenantTotal = rent + tenantIns;
+    const hcsf35 = income * 0.35;
+    const targetTotal = customBudget > 0 ? customBudget : (includeCap ? hcsf35 : hcsf35 + ancienCharges);
+    const maxCreditAncien = Math.max(0, Math.min(hcsf35, targetTotal - ancienCharges));
+
+    box.innerHTML = `
+      <div>
+        <strong>Charges propriétaire anticipées :</strong>
+        <strong>${fmtEur(ancienCharges)}/mois</strong> en Ancien
+        (<strong>${fmtEur(neufCharges)}/mois</strong> en Neuf RE2020) ·
+        Coût locataire actuel : <strong>${fmtEur(tenantTotal)}/mois</strong>.
+      </div>
+      <div style="margin-top:3px;color:var(--ink-secondary);">
+        Plafond bancaire HCSF (35 %) : <strong>${fmtEur(hcsf35)}/m</strong> →
+        ${
+          customBudget > 0
+            ? `Avec votre plafond tout compris de <strong>${fmtEur(customBudget)}/m</strong>, votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong>.`
+            : includeCap
+              ? `En mode prudent (35 % tout compris), votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong> afin d'absorber vos ${fmtEur(ancienCharges)}/m de charges propriétaire.`
+              : `Mode bancaire HCSF pur : crédit jusqu'à <strong>${fmtEur(hcsf35)}/m</strong>, soit <strong>${fmtEur(hcsf35 + ancienCharges)}/m</strong> tout compris en Ancien.`
+        }
+      </div>
+    `;
+  }
+
   function renderFinance() {
     const d = state.data;
     const p = d.profile;
@@ -1764,6 +1826,14 @@
     form.safety_cushion.value = Number(p.safety_cushion);
     form.existing_monthly_debt.value = Number(p.existing_monthly_debt);
     form.current_rent.value = Number(p.current_rent);
+    form.current_tenant_insurance_monthly.value = Number(p.current_tenant_insurance_monthly ?? 18);
+    form.owner_property_tax_monthly.value = Number(p.owner_property_tax_monthly ?? 90);
+    form.owner_copro_charges_monthly.value = Number(p.owner_copro_charges_monthly ?? 150);
+    form.owner_home_insurance_monthly.value = Number(p.owner_home_insurance_monthly ?? 32);
+    form.owner_maintenance_monthly.value = Number(p.owner_maintenance_monthly ?? 75);
+    form.max_total_housing_budget_monthly.value =
+      p.max_total_housing_budget_monthly != null ? Number(p.max_total_housing_budget_monthly) : '';
+    form.include_owner_charges_in_capacity.checked = Boolean(p.include_owner_charges_in_capacity ?? true);
     form.age_bracket.value = p.age_bracket;
     form.household_size.value = String(p.household_size);
     form.rfr_n_minus_2.value = p.rfr_n_minus_2 != null ? Number(p.rfr_n_minus_2) : '';
@@ -1778,6 +1848,8 @@
     form.max_walk_minutes.value = p.max_walk_minutes;
     form.walking_speed_kmh.value = p.walking_speed_kmh;
     form.min_surface_m2.value = p.min_surface_m2;
+
+    updateOwnerChargesPreview();
 
     const sel = $('#amort-envelope-select');
     sel.innerHTML = d.envelopes
@@ -2342,10 +2414,15 @@
       renderAmortizationChart();
     });
 
-    $('#profile-form').addEventListener('submit', async (e) => {
+    const profileFormEl = $('#profile-form');
+    profileFormEl.addEventListener('input', updateOwnerChargesPreview);
+    profileFormEl.addEventListener('change', updateOwnerChargesPreview);
+
+    profileFormEl.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const rfrRaw = fd.get('rfr_n_minus_2');
+      const maxHousingRaw = fd.get('max_total_housing_budget_monthly');
       const payload = {
         ...state.data.profile,
         display_name: fd.get('display_name'),
@@ -2354,6 +2431,13 @@
         safety_cushion: decStr(fd.get('safety_cushion')),
         existing_monthly_debt: decStr(fd.get('existing_monthly_debt')),
         current_rent: decStr(fd.get('current_rent')),
+        current_tenant_insurance_monthly: decStr(fd.get('current_tenant_insurance_monthly')),
+        owner_property_tax_monthly: decStr(fd.get('owner_property_tax_monthly')),
+        owner_copro_charges_monthly: decStr(fd.get('owner_copro_charges_monthly')),
+        owner_home_insurance_monthly: decStr(fd.get('owner_home_insurance_monthly')),
+        owner_maintenance_monthly: decStr(fd.get('owner_maintenance_monthly')),
+        max_total_housing_budget_monthly: maxHousingRaw ? decStr(maxHousingRaw) : null,
+        include_owner_charges_in_capacity: e.target.include_owner_charges_in_capacity.checked,
         age_bracket: fd.get('age_bracket'),
         household_size: Number(fd.get('household_size')),
         rfr_n_minus_2: rfrRaw ? decStr(rfrRaw) : null,

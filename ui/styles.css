@@ -1631,6 +1631,39 @@ html, body {
   flex-shrink: 0;
 }
 
+.owner-charges-banner {
+  background: #fdf9f0;
+  border: 1px solid rgba(223, 182, 117, 0.7);
+  border-left: 3px solid var(--accent-copper);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--ink-primary);
+  line-height: 1.45;
+}
+.owner-charges-banner strong {
+  font-family: var(--font-mono);
+}
+.env-bank-note {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin: -6px 0 8px;
+  line-height: 1.35;
+}
+.plan-warnings-list {
+  margin: 8px 0 0;
+  padding: 8px 12px 8px 26px;
+  background: var(--accent-amber-bg);
+  border: 1px solid rgba(180, 101, 14, 0.25);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--accent-amber);
+}
+.plan-warnings-list li {
+  margin-bottom: 3px;
+}
+
 @media (max-width: 1200px) {
   .envelopes-grid { grid-template-columns: repeat(2, 1fr); }
   .split-2col, .finance-grid, .search-hero-grid, .station-search-grid { grid-template-columns: 1fr; }
