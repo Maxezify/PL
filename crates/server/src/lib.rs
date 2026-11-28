@@ -71,6 +71,19 @@ pub struct CrawlJob {
     pub updated_at: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MunicipalTaxInfo {
+    pub insee_code: String,
+    pub commune: String,
+    pub postal_code: String,
+    pub year: String,
+    pub taux_global_tfb_pct: f64,
+    pub taux_teom_pct: f64,
+    pub taux_communal_tfb_pct: Option<f64>,
+    pub live_dgfip: bool,
+    pub source_label: String,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub storage: Arc<Storage>,
@@ -79,6 +92,7 @@ pub struct AppState {
     pub port: u16,
     pub data_dir: PathBuf,
     pub crawl_jobs: Arc<tokio::sync::RwLock<HashMap<String, CrawlJob>>>,
+    pub tax_cache: Arc<tokio::sync::RwLock<HashMap<String, MunicipalTaxInfo>>>,
 }
 
 impl AppState {
@@ -164,6 +178,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/profile", put(api_update_profile))
         .route("/api/baremes", get(api_get_baremes).put(api_update_baremes))
         .route("/api/baremes/sync", post(api_sync_baremes))
+        .route("/api/taxe-fonciere", get(api_get_taxe_fonciere))
         .route("/api/weights", put(api_update_weights))
         .route("/api/stations/sync-isochrones", post(api_sync_isochrones))
         .route("/api/listings/ingest", post(api_ingest_listing))
@@ -212,6 +227,7 @@ pub async fn start_server(
         port,
         data_dir,
         crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
     };
 
     let router = build_router(state);
@@ -444,6 +460,428 @@ async fn api_sync_isochrones(
     Ok(Json(SyncIsochronesResponse {
         started: true,
         total_stations: total,
+    }))
+}
+
+struct MunicipalTaxFallback {
+    insee: &'static str,
+    commune: &'static str,
+    tfb_pct: f64,
+    teom_pct: f64,
+}
+
+/// Correspondance code postal -> code INSEE + taux DGFiP de référence (2025)
+/// pour les communes Est / Sud-Est Paris + Paris intra-muros.
+fn postal_code_to_insee_and_fallback(postal_code: &str) -> Option<MunicipalTaxFallback> {
+    let cp = postal_code.trim();
+    if cp.len() == 5 && cp.starts_with("750") {
+        if let Ok(arr) = cp[3..].parse::<u8>() {
+            if (1..=20).contains(&arr) {
+                return Some(MunicipalTaxFallback {
+                    insee: "75056",
+                    commune: "Paris",
+                    tfb_pct: 20.50,
+                    teom_pct: 6.21,
+                });
+            }
+        }
+    }
+    match cp {
+        "93100" => Some(MunicipalTaxFallback { insee: "93048", commune: "Montreuil", tfb_pct: 43.50, teom_pct: 7.20 }),
+        "93110" => Some(MunicipalTaxFallback { insee: "93064", commune: "Rosny-sous-Bois", tfb_pct: 37.70, teom_pct: 7.20 }),
+        "93130" => Some(MunicipalTaxFallback { insee: "93053", commune: "Noisy-le-Sec", tfb_pct: 47.90, teom_pct: 7.20 }),
+        "93160" => Some(MunicipalTaxFallback { insee: "93051", commune: "Noisy-le-Grand", tfb_pct: 33.30, teom_pct: 7.20 }),
+        "93170" => Some(MunicipalTaxFallback { insee: "93006", commune: "Bagnolet", tfb_pct: 48.20, teom_pct: 7.20 }),
+        "93230" => Some(MunicipalTaxFallback { insee: "93063", commune: "Romainville", tfb_pct: 44.90, teom_pct: 7.20 }),
+        "93260" => Some(MunicipalTaxFallback { insee: "93045", commune: "Les Lilas", tfb_pct: 39.80, teom_pct: 7.20 }),
+        "93330" => Some(MunicipalTaxFallback { insee: "93050", commune: "Neuilly-sur-Marne", tfb_pct: 37.40, teom_pct: 7.20 }),
+        "93360" => Some(MunicipalTaxFallback { insee: "93049", commune: "Neuilly-Plaisance", tfb_pct: 34.10, teom_pct: 7.20 }),
+        "93460" => Some(MunicipalTaxFallback { insee: "93033", commune: "Gournay-sur-Marne", tfb_pct: 35.60, teom_pct: 7.20 }),
+        "94000" => Some(MunicipalTaxFallback { insee: "94028", commune: "Créteil", tfb_pct: 44.61, teom_pct: 7.50 }),
+        "94100" | "94210" => Some(MunicipalTaxFallback { insee: "94068", commune: "Saint-Maur-des-Fossés", tfb_pct: 32.45, teom_pct: 7.10 }),
+        "94120" => Some(MunicipalTaxFallback { insee: "94033", commune: "Fontenay-sous-Bois", tfb_pct: 39.98, teom_pct: 7.20 }),
+        "94130" => Some(MunicipalTaxFallback { insee: "94052", commune: "Nogent-sur-Marne", tfb_pct: 33.50, teom_pct: 7.10 }),
+        "94140" => Some(MunicipalTaxFallback { insee: "94002", commune: "Alfortville", tfb_pct: 37.10, teom_pct: 7.50 }),
+        "94160" => Some(MunicipalTaxFallback { insee: "94067", commune: "Saint-Mandé", tfb_pct: 27.90, teom_pct: 7.00 }),
+        "94170" => Some(MunicipalTaxFallback { insee: "94058", commune: "Le Perreux-sur-Marne", tfb_pct: 34.20, teom_pct: 7.10 }),
+        "94220" => Some(MunicipalTaxFallback { insee: "94018", commune: "Charenton-le-Pont", tfb_pct: 28.50, teom_pct: 7.00 }),
+        "94300" => Some(MunicipalTaxFallback { insee: "94080", commune: "Vincennes", tfb_pct: 30.20, teom_pct: 7.00 }),
+        "94340" => Some(MunicipalTaxFallback { insee: "94042", commune: "Joinville-le-Pont", tfb_pct: 35.10, teom_pct: 7.10 }),
+        "94350" => Some(MunicipalTaxFallback { insee: "94079", commune: "Villiers-sur-Marne", tfb_pct: 38.60, teom_pct: 7.20 }),
+        "94360" => Some(MunicipalTaxFallback { insee: "94015", commune: "Bry-sur-Marne", tfb_pct: 35.40, teom_pct: 7.10 }),
+        "94370" => Some(MunicipalTaxFallback { insee: "94071", commune: "Sucy-en-Brie", tfb_pct: 36.90, teom_pct: 7.40 }),
+        "94380" => Some(MunicipalTaxFallback { insee: "94011", commune: "Bonneuil-sur-Marne", tfb_pct: 39.80, teom_pct: 7.50 }),
+        "94410" => Some(MunicipalTaxFallback { insee: "94069", commune: "Saint-Maurice", tfb_pct: 31.80, teom_pct: 7.00 }),
+        "94420" => Some(MunicipalTaxFallback { insee: "94059", commune: "Le Plessis-Trévise", tfb_pct: 37.50, teom_pct: 7.30 }),
+        "94430" => Some(MunicipalTaxFallback { insee: "94019", commune: "Chennevières-sur-Marne", tfb_pct: 38.10, teom_pct: 7.30 }),
+        "94470" => Some(MunicipalTaxFallback { insee: "94004", commune: "Boissy-Saint-Léger", tfb_pct: 39.40, teom_pct: 7.40 }),
+        "94490" => Some(MunicipalTaxFallback { insee: "94055", commune: "Ormesson-sur-Marne", tfb_pct: 36.20, teom_pct: 7.30 }),
+        "94500" => Some(MunicipalTaxFallback { insee: "94017", commune: "Champigny-sur-Marne", tfb_pct: 35.91, teom_pct: 7.20 }),
+        "94700" => Some(MunicipalTaxFallback { insee: "94046", commune: "Maisons-Alfort", tfb_pct: 28.60, teom_pct: 7.10 }),
+        "77184" => Some(MunicipalTaxFallback { insee: "77169", commune: "Émerainville", tfb_pct: 40.20, teom_pct: 7.80 }),
+        "77185" => Some(MunicipalTaxFallback { insee: "77258", commune: "Lognes", tfb_pct: 41.50, teom_pct: 7.80 }),
+        "77186" => Some(MunicipalTaxFallback { insee: "77337", commune: "Noisiel", tfb_pct: 43.80, teom_pct: 7.80 }),
+        "77200" => Some(MunicipalTaxFallback { insee: "77468", commune: "Torcy", tfb_pct: 42.90, teom_pct: 7.80 }),
+        "77420" => Some(MunicipalTaxFallback { insee: "77083", commune: "Champs-sur-Marne", tfb_pct: 41.10, teom_pct: 7.80 }),
+        "77500" => Some(MunicipalTaxFallback { insee: "77108", commune: "Chelles", tfb_pct: 39.40, teom_pct: 7.60 }),
+        "77600" => Some(MunicipalTaxFallback { insee: "77058", commune: "Bussy-Saint-Georges", tfb_pct: 34.90, teom_pct: 7.40 }),
+        "77700" => Some(MunicipalTaxFallback { insee: "77449", commune: "Serris", tfb_pct: 33.20, teom_pct: 7.20 }),
+        _ => None,
+    }
+}
+
+fn json_ci_get<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    candidates: &[&str],
+) -> Option<&'a serde_json::Value> {
+    for target in candidates {
+        for (k, v) in obj {
+            if k.eq_ignore_ascii_case(target) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn json_ci_str(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    candidates: &[&str],
+) -> Option<String> {
+    let v = json_ci_get(obj, candidates)?;
+    match v {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn json_ci_f64(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    candidates: &[&str],
+) -> Option<f64> {
+    let v = json_ci_get(obj, candidates)?;
+    match v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => {
+            let clean = s.trim().replace(',', ".").replace('%', "").replace(' ', "");
+            clean.parse::<f64>().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Extrait les taux officiels DGFiP (TFB global, TEOM, part communale) depuis une réponse
+/// JSON de l'API OpenDataSoft Explore v2.1 (`fiscalite-locale-des-particuliers`).
+pub fn extract_dgfip_tax_from_json(val: &serde_json::Value) -> Option<MunicipalTaxInfo> {
+    let first = val
+        .get("results")
+        .and_then(|r| r.as_array())
+        .and_then(|arr| arr.first())
+        .or_else(|| {
+            val.get("records")
+                .and_then(|r| r.as_array())
+                .and_then(|arr| arr.first())
+        })?;
+
+    let obj = first
+        .get("fields")
+        .and_then(|f| f.as_object())
+        .or_else(|| first.as_object())?;
+
+    let taux_communal = json_ci_f64(obj, &["e12vote", "taux_communal_tfb", "taux_commune_tfb"])
+        .filter(|v| *v > 0.0 && *v < 120.0);
+    let taux_global = json_ci_f64(obj, &["taux_global_tfb", "tfb_taux_global", "taux_tfb"])
+        .filter(|v| *v > 0.0 && *v < 120.0)
+        .or(taux_communal)?;
+
+    let taux_teom = json_ci_f64(obj, &["taux_plein_teom", "teom_taux", "taux_teom"])
+        .filter(|v| *v > 0.0 && *v < 40.0)
+        .unwrap_or(7.20);
+
+    let year = json_ci_str(obj, &["exercice", "annee", "year"])
+        .unwrap_or_else(|| "2025".to_string());
+    let insee_code = json_ci_str(obj, &["insee_com", "insee com", "insee", "code_insee"])
+        .unwrap_or_default();
+    let commune = json_ci_str(obj, &["libcom", "commune", "nom_commune"]).unwrap_or_default();
+
+    Some(MunicipalTaxInfo {
+        insee_code,
+        commune,
+        postal_code: String::new(),
+        year: year.clone(),
+        taux_global_tfb_pct: (taux_global * 100.0).round() / 100.0,
+        taux_teom_pct: (taux_teom * 100.0).round() / 100.0,
+        taux_communal_tfb_pct: taux_communal.map(|v| (v * 100.0).round() / 100.0),
+        live_dgfip: true,
+        source_label: format!("DGFiP officiel (REI {})", year),
+    })
+}
+
+/// Formule officielle DGFiP d'estimation de la Taxe Foncière annuelle et mensuelle
+/// pour un appartement standard (cat. 5-6) :
+/// Base = (VLC/m² × surface) / 2 ; TF = Base × TFB × 1,03 + Base × TEOM × 1,08.
+pub fn estimate_annual_property_tax(
+    info: &MunicipalTaxInfo,
+    postal_code: &str,
+    surface_m2: f64,
+) -> (u32, u32) {
+    let dept = postal_code.trim().get(0..2).unwrap_or("");
+    let vlc_m2 = match dept {
+        "75" => 128.0,
+        "94" => 104.0,
+        "93" => 98.0,
+        "77" => 92.0,
+        _ => 96.0,
+    };
+    let clamped_m2 = if surface_m2.is_finite() && surface_m2 > 0.0 {
+        surface_m2.clamp(15.0, 200.0)
+    } else {
+        40.0
+    };
+    let base = (vlc_m2 * clamped_m2) / 2.0;
+    let tfb_part = base * (info.taux_global_tfb_pct / 100.0) * 1.03;
+    let teom_part = base * (info.taux_teom_pct / 100.0) * 1.08;
+    let annual = (tfb_part + teom_part).round().max(150.0) as u32;
+    let monthly = ((annual as f64) / 12.0).round() as u32;
+    (annual, monthly)
+}
+
+async fn resolve_insee_via_geo_api(
+    http: &Client,
+    postal_code: &str,
+    commune_hint: &str,
+) -> Option<(String, String)> {
+    if !is_valid_french_postal(postal_code) {
+        return None;
+    }
+    let url = format!(
+        "https://geo.api.gouv.fr/communes?codePostal={}&fields=code,nom",
+        postal_code.trim()
+    );
+    let resp = http
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let arr: Vec<serde_json::Value> = resp.json().await.ok()?;
+    if arr.is_empty() {
+        return None;
+    }
+    let hint_low = commune_hint.trim().to_lowercase();
+    let best = if !hint_low.is_empty() {
+        arr.iter()
+            .find(|c| {
+                c.get("nom")
+                    .and_then(|n| n.as_str())
+                    .map(|n| {
+                        let nl = n.to_lowercase();
+                        nl == hint_low || nl.contains(&hint_low) || hint_low.contains(&nl)
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(&arr[0])
+    } else {
+        &arr[0]
+    };
+    let code = best.get("code")?.as_str()?.trim().to_string();
+    let nom = best.get("nom")?.as_str()?.trim().to_string();
+    Some((code, nom))
+}
+
+async fn resolve_municipal_taxe_fonciere(
+    state: &AppState,
+    postal_code: &str,
+    commune: &str,
+) -> MunicipalTaxInfo {
+    let cp = postal_code.trim();
+    if !cp.is_empty() {
+        let cache = state.tax_cache.read().await;
+        if let Some(hit) = cache.get(cp) {
+            return hit.clone();
+        }
+    }
+
+    let built_in = postal_code_to_insee_and_fallback(cp);
+    let (insee_code, resolved_commune, fallback_tfb, fallback_teom) = if let Some(fb) = built_in {
+        (
+            fb.insee.to_string(),
+            if !commune.trim().is_empty() && !is_junk_commune_name(commune) {
+                commune.trim().to_string()
+            } else {
+                fb.commune.to_string()
+            },
+            fb.tfb_pct,
+            fb.teom_pct,
+        )
+    } else {
+        let dept = cp.get(0..2).unwrap_or("");
+        let (dept_tfb, dept_teom) = match dept {
+            "75" => (20.50, 6.21),
+            "93" => (42.00, 7.20),
+            "94" => (36.70, 7.20),
+            "77" => (38.50, 7.50),
+            _ => (38.00, 7.20),
+        };
+        if let Some((insee, nom)) = resolve_insee_via_geo_api(&state.http, cp, commune).await {
+            (insee, nom, dept_tfb, dept_teom)
+        } else {
+            let fallback_name = if !commune.trim().is_empty() {
+                commune.trim().to_string()
+            } else {
+                "Commune".to_string()
+            };
+            (String::new(), fallback_name, dept_tfb, dept_teom)
+        }
+    };
+
+    if !insee_code.is_empty() {
+        let cache = state.tax_cache.read().await;
+        if let Some(hit) = cache.get(&insee_code) {
+            let mut copy = hit.clone();
+            if !cp.is_empty() {
+                copy.postal_code = cp.to_string();
+            }
+            return copy;
+        }
+    }
+
+    // Requête officielle sans clé API vers DGFiP (data.economie.gouv.fr)
+    let mut info_opt: Option<MunicipalTaxInfo> = None;
+    if !insee_code.is_empty() {
+        let url = format!(
+            "https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/fiscalite-locale-des-particuliers/records?where=insee_com%3D%22{}%22&order_by=exercice%20desc&limit=1",
+            insee_code
+        );
+        match state.http.get(&url).timeout(Duration::from_secs(6)).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(json_val) = resp.json::<serde_json::Value>().await {
+                    if let Some(mut parsed) = extract_dgfip_tax_from_json(&json_val) {
+                        parsed.postal_code = cp.to_string();
+                        if parsed.insee_code.is_empty() {
+                            parsed.insee_code = insee_code.clone();
+                        }
+                        if !resolved_commune.is_empty() {
+                            parsed.commune = resolved_commune.clone();
+                        }
+                        info_opt = Some(parsed);
+                    }
+                }
+            }
+            Ok(resp) => {
+                warn!("API DGFiP HTTP {} pour INSEE {}", resp.status(), insee_code);
+            }
+            Err(err) => {
+                warn!("API DGFiP indisponible pour INSEE {} : {}", insee_code, err);
+            }
+        }
+    }
+
+    let final_info = info_opt.unwrap_or_else(|| MunicipalTaxInfo {
+        insee_code: insee_code.clone(),
+        commune: resolved_commune,
+        postal_code: cp.to_string(),
+        year: "2025".to_string(),
+        taux_global_tfb_pct: fallback_tfb,
+        taux_teom_pct: fallback_teom,
+        taux_communal_tfb_pct: None,
+        live_dgfip: false,
+        source_label: "Référentiel DGFiP 2025 (hors-ligne)".to_string(),
+    });
+
+    {
+        let mut cache = state.tax_cache.write().await;
+        if !cp.is_empty() {
+            cache.insert(cp.to_string(), final_info.clone());
+        }
+        if !final_info.insee_code.is_empty() {
+            cache.insert(final_info.insee_code.clone(), final_info.clone());
+        }
+    }
+
+    final_info
+}
+
+#[derive(Deserialize)]
+struct TaxeFonciereQuery {
+    postal_code: Option<String>,
+    commune: Option<String>,
+    surface_m2: Option<f64>,
+    property_type: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TaxeFonciereEstimateResponse {
+    insee_code: String,
+    commune: String,
+    postal_code: String,
+    year: String,
+    taux_global_tfb_pct: f64,
+    taux_teom_pct: f64,
+    taux_communal_tfb_pct: Option<f64>,
+    live_dgfip: bool,
+    source_label: String,
+    surface_m2: f64,
+    estimated_annual_eur: u32,
+    estimated_monthly_eur: u32,
+    formula_note: String,
+    neuf_exemption_note: Option<String>,
+}
+
+async fn api_get_taxe_fonciere(
+    State(state): State<AppState>,
+    Query(q): Query<TaxeFonciereQuery>,
+) -> Result<Json<TaxeFonciereEstimateResponse>, (StatusCode, String)> {
+    let cp = q.postal_code.unwrap_or_default().trim().to_string();
+    let commune = q.commune.unwrap_or_default().trim().to_string();
+    let surface_m2 = q
+        .surface_m2
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(40.0);
+
+    let info = resolve_municipal_taxe_fonciere(&state, &cp, &commune).await;
+    let (estimated_annual_eur, estimated_monthly_eur) =
+        estimate_annual_property_tax(&info, &cp, surface_m2);
+
+    let pt = q.property_type.unwrap_or_default().to_lowercase();
+    let neuf_exemption_note = if matches!(
+        pt.as_str(),
+        "neuf_vefa" | "neuf_tva55" | "neuf_brs" | "neuf" | "brs"
+    ) {
+        Some(
+            "Logement neuf : exonération possible de Taxe Foncière pendant 2 ans (hors TEOM ordures ménagères) en déposant la déclaration H2 sous 90 jours après l'achèvement."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    Ok(Json(TaxeFonciereEstimateResponse {
+        insee_code: info.insee_code,
+        commune: info.commune,
+        postal_code: info.postal_code,
+        year: info.year,
+        taux_global_tfb_pct: info.taux_global_tfb_pct,
+        taux_teom_pct: info.taux_teom_pct,
+        taux_communal_tfb_pct: info.taux_communal_tfb_pct,
+        live_dgfip: info.live_dgfip,
+        source_label: info.source_label,
+        surface_m2: (surface_m2 * 10.0).round() / 10.0,
+        estimated_annual_eur,
+        estimated_monthly_eur,
+        formula_note: "Estimation DGFiP : (VLC/m² × surface / 2) × (TFB × 1,03 + TEOM × 1,08)".to_string(),
+        neuf_exemption_note,
     }))
 }
 
@@ -875,6 +1313,13 @@ async fn api_ingest_listing(
         );
     }
 
+    if payload.annual_property_tax.is_none() && !is_manual && !payload.postal_code.trim().is_empty() {
+        let tax_info = resolve_municipal_taxe_fonciere(&state, &payload.postal_code, &payload.commune).await;
+        let (est_annual, _) =
+            estimate_annual_property_tax(&tax_info, &payload.postal_code, payload.surface_m2);
+        payload.annual_property_tax = Some(Decimal::from(est_annual));
+    }
+
     let profile = state.storage.get_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
@@ -1159,6 +1604,15 @@ async fn api_reclassify_all_listings(
             changed = true;
         }
 
+        if listing.annual_property_tax.is_none() && !listing.postal_code.trim().is_empty() {
+            let tax_info =
+                resolve_municipal_taxe_fonciere(&state, &listing.postal_code, &listing.commune).await;
+            let (est_annual, _) =
+                estimate_annual_property_tax(&tax_info, &listing.postal_code, listing.surface_m2);
+            listing.annual_property_tax = Some(Decimal::from(est_annual));
+            changed = true;
+        }
+
         if changed {
             updated_count += 1;
             if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
@@ -1182,14 +1636,14 @@ async fn api_reclassify_all_listings(
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
     let message = if updated_count > 0 {
         format!(
-            "{} annonce{} reclassifiée{} / nettoyée{} (Neuf/TVA/BRS, titres, communes & plans LBP recalculés) !",
+            "{} annonce{} reclassifiée{} / enrichie{} (Neuf/TVA/BRS, titres, communes, taxe foncière DGFiP & plans LBP recalculés) !",
             updated_count,
             if updated_count > 1 { "s" } else { "" },
             if updated_count > 1 { "s" } else { "" },
             if updated_count > 1 { "s" } else { "" }
         )
     } else {
-        "Toutes vos annonces sont déjà proprement classifiées et nettoyées.".to_string()
+        "Toutes vos annonces sont déjà proprement classifiées et enrichies.".to_string()
     };
 
     Ok(Json(ReclassifyAllResponse {
@@ -3250,5 +3704,39 @@ mod tests {
             "93130",
         );
         assert_eq!(clean_title, "T2 Neuf · 36 m² (1 ch.) — Noisy-le-Sec");
+    }
+
+    #[test]
+    fn parses_dgfip_json_and_estimates_municipal_property_tax() {
+        let sample = serde_json::json!({
+            "total_count": 1,
+            "results": [{
+                "exercice": "2025",
+                "insee_com": "93048",
+                "libcom": "MONTREUIL",
+                "taux_global_tfb": 43.5,
+                "taux_plein_teom": 7.2,
+                "e12vote": 43.5
+            }]
+        });
+
+        let parsed = extract_dgfip_tax_from_json(&sample).expect("Doit parser le JSON DGFiP");
+        assert_eq!(parsed.insee_code, "93048");
+        assert_eq!(parsed.year, "2025");
+        assert_eq!(parsed.taux_global_tfb_pct, 43.5);
+        assert_eq!(parsed.taux_teom_pct, 7.2);
+        assert!(parsed.live_dgfip);
+
+        // 40 m² à Montreuil (93) : VLC 98 €/m² -> base 1960 € -> ~1 031 €/an (~86 €/mois)
+        let (annual, monthly) = estimate_annual_property_tax(&parsed, "93100", 40.0);
+        assert!((980..=1080).contains(&annual), "annual={}", annual);
+        assert!((80..=92).contains(&monthly), "monthly={}", monthly);
+
+        // Vérifie la correspondance code postal -> INSEE pour Paris & communes Est Paris
+        let paris = postal_code_to_insee_and_fallback("75020").expect("Paris 20e");
+        assert_eq!(paris.insee, "75056");
+        let noisy = postal_code_to_insee_and_fallback("93130").expect("Noisy-le-Sec");
+        assert_eq!(noisy.insee, "93053");
+        assert!(noisy.tfb_pct > paris.tfb_pct);
     }
 }

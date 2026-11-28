@@ -23,6 +23,7 @@
     map: null,
     mapLayers: { isochrones: null, stations: null, labels: null, listings: null, route: null },
     pendingBackup: null,
+    taxCache: {},
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -74,6 +75,43 @@
     }
     if (res.status === 204) return null;
     return res.json();
+  }
+
+  async function fetchMunicipalTax(postalCode, commune, surfaceM2, propertyType = '') {
+    const cp = String(postalCode || '').trim();
+    const m2 = Math.max(15, Math.round(Number(surfaceM2 || 40) * 10) / 10);
+    const pt = String(propertyType || '').trim().toLowerCase();
+    const key = `${cp}|${String(commune || '').trim().toLowerCase()}|${m2}|${pt}`;
+    if (state.taxCache[key]) return state.taxCache[key];
+    const params = new URLSearchParams();
+    if (cp) params.set('postal_code', cp);
+    if (commune) params.set('commune', commune);
+    params.set('surface_m2', String(m2));
+    if (pt) params.set('property_type', pt);
+    const data = await api(`/api/taxe-fonciere?${params.toString()}`);
+    state.taxCache[key] = data;
+    return data;
+  }
+
+  function renderTaxInfoHtml(info, { compact = false } = {}) {
+    const badgeCls = info.live_dgfip ? 'tax-info-source live' : 'tax-info-source';
+    const m2Str = Number(info.surface_m2 || 40).toFixed(0);
+    return `
+      <div class="tax-info-head">
+        <span class="tax-info-title">Taxe foncière — ${esc(info.commune)} (${esc(info.postal_code || info.insee_code)})</span>
+        <span class="${badgeCls}">${esc(info.source_label)}</span>
+      </div>
+      <div class="tax-info-metrics">
+        <span>Taux TFB : <strong>${fmtPct(info.taux_global_tfb_pct, 2)}</strong></span>
+        <span>TEOM : <strong>${fmtPct(info.taux_teom_pct, 2)}</strong></span>
+        <span>Est. ${m2Str} m² : <strong>~${fmtEur(info.estimated_annual_eur)}/an</strong> (~${fmtEur(info.estimated_monthly_eur)}/mois)</span>
+      </div>
+      ${
+        !compact && info.neuf_exemption_note
+          ? `<div class="tax-info-note">✓ ${esc(info.neuf_exemption_note)}</div>`
+          : ''
+      }
+    `;
   }
 
   async function openPortalUrl(url, label = 'le portail') {
@@ -853,6 +891,8 @@
         <div class="stat-box"><span>Isochrone 10 min</span><strong>${st.isochrone_source.startsWith('ign_') ? 'IGN BD TOPO' : 'Estimation'}</strong></div>
       </div>
 
+      <div id="station-tax-box" class="tax-info-box loading">Chargement du taux officiel de taxe foncière (DGFiP)…</div>
+
       <div class="section-label">Points forts</div>
       <ul class="info-bullets">
         ${op.highlights.map((h) => `<li>${esc(h)}</li>`).join('') || '<li>Secteur desservi par votre axe cible.</li>'}
@@ -883,6 +923,22 @@
 
     const inspBudget = computeSearchBudget(state.searchMode, state.searchNegoPct);
     const inspMinM2 = Math.max(20, Math.round(state.data.profile.min_surface_m2 || 35));
+    const currentStationId = st.id;
+    fetchMunicipalTax(st.postal_code, st.commune, Math.max(35, inspMinM2))
+      .then((taxInfo) => {
+        if (state.selectedStationId !== currentStationId) return;
+        const box = $('#station-tax-box');
+        if (!box) return;
+        box.classList.remove('loading');
+        box.innerHTML = renderTaxInfoHtml(taxInfo, { compact: true });
+      })
+      .catch(() => {
+        const box = $('#station-tax-box');
+        if (box) {
+          box.classList.remove('loading');
+          box.textContent = 'Taux de taxe foncière indisponible pour cette commune.';
+        }
+      });
     const inspUrls = {
       seloger: [buildSelogerUrl([op], inspBudget.maxPrice, inspMinM2), `SeLoger (${st.name})`],
       leboncoin: [buildLeboncoinUrl([op], inspBudget.maxPrice, inspMinM2), `Leboncoin 1 km (${st.name})`],
@@ -1501,8 +1557,9 @@
                <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
                  Garantie : <strong>${esc(plan.guarantee_label)}</strong> · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong> · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
                </p>
+               <div id="listing-tax-box" class="tax-info-box loading">Chargement du taux officiel de taxe foncière (DGFiP)…</div>
              </div>`
-          : ''
+          : `<div id="listing-tax-box" class="tax-info-box loading">Chargement du taux officiel de taxe foncière (DGFiP)…</div>`
       }
 
       <div class="detail-section">
@@ -1552,7 +1609,10 @@
           </label>
           <label class="field">
             <span>Taxe foncière (€ / an)</span>
-            <input type="number" step="0.01" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
+            <div class="tax-input-row">
+              <input type="number" step="0.01" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-estimate-listing-tax" title="Estimer automatiquement via les taux officiels DGFiP de la commune">Estimer (DGFiP)</button>
+            </div>
           </label>
           <label class="field">
             <span>Redevance BRS (€ / mois)</span>
@@ -1575,6 +1635,55 @@
         </div>
       </form>
     `;
+
+    const currentListingId = l.id;
+    fetchMunicipalTax(l.postal_code, l.commune, l.surface_m2, l.property_type)
+      .then((taxInfo) => {
+        if (state.selectedListingId !== currentListingId) return;
+        const box = $('#listing-tax-box');
+        if (!box) return;
+        box.classList.remove('loading');
+        box.innerHTML = renderTaxInfoHtml(taxInfo, { compact: false });
+      })
+      .catch(() => {
+        const box = $('#listing-tax-box');
+        if (box) {
+          box.classList.remove('loading');
+          box.textContent = 'Taux de taxe foncière indisponible pour cette commune.';
+        }
+      });
+
+    const estTaxBtn = $('#btn-estimate-listing-tax');
+    if (estTaxBtn) {
+      estTaxBtn.addEventListener('click', async () => {
+        const form = $('#patch-listing-form');
+        const cp = form?.postal_code?.value?.trim() || l.postal_code;
+        const com = form?.commune?.value?.trim() || l.commune;
+        const pt = form?.property_type?.value || l.property_type;
+        estTaxBtn.disabled = true;
+        estTaxBtn.textContent = 'Calcul…';
+        try {
+          const taxInfo = await fetchMunicipalTax(cp, com, l.surface_m2, pt);
+          if (form?.annual_property_tax) {
+            form.annual_property_tax.value = String(taxInfo.estimated_annual_eur);
+          }
+          const box = $('#listing-tax-box');
+          if (box) {
+            box.classList.remove('loading');
+            box.innerHTML = renderTaxInfoHtml(taxInfo, { compact: false });
+          }
+          toast(
+            `Estimation DGFiP (${taxInfo.commune}, TFB ${fmtPct(taxInfo.taux_global_tfb_pct, 2)}) : ~${fmtEur(taxInfo.estimated_annual_eur)}/an. Cliquez sur « Enregistrer » pour valider.`,
+            'ok'
+          );
+        } catch (err) {
+          toast(`Impossible d'estimer la taxe foncière : ${err.message}`, 'error');
+        } finally {
+          estTaxBtn.disabled = false;
+          estTaxBtn.textContent = 'Estimer (DGFiP)';
+        }
+      });
+    }
 
     $('#btn-listing-dossier-pdf').addEventListener('click', () => {
       openDossierModal(
