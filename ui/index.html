@@ -243,7 +243,7 @@
               <label class="field">
                 <span>Revenu mensuel net avant impôt (€)</span>
                 <input type="number" step="50" min="0" name="monthly_net_before_tax" required />
-                <small>Ligne « Net à payer avant impôt sur le revenu » sur votre fiche de paie</small>
+                <small>Moyenne des 3 derniers bulletins (« Net à payer avant IR », fixe + 13e mois lissé ; hors primes exceptionnelles)</small>
               </label>
               <label class="field">
                 <span>Épargne totale disponible (€)</span>
@@ -260,9 +260,9 @@
                 <input type="number" step="10" min="0" name="existing_monthly_debt" required />
               </label>
               <label class="field">
-                <span>Loyer actuel (€ / mois)</span>
+                <span>Loyer actuel charges comprises (€ / mois)</span>
                 <input type="number" step="10" min="0" name="current_rent" required />
-                <small>Utilisé pour calculer le saut de charge LBP</small>
+                <small>Montant total payé au propriétaire (loyer + charges) — sert au calcul du saut de charge LBP</small>
               </label>
               <label class="field">
                 <span>Votre tranche d'âge</span>

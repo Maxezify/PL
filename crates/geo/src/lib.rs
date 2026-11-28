@@ -100,7 +100,7 @@ pub async fn fetch_ign_pedestrian_isochrone(
     minutes: u8,
 ) -> Result<(Value, String)> {
     let seconds = (minutes as u32) * 60;
-    for resource in ["bdtopo-osrm", "bdtopo-valhalla"] {
+    for resource in ["bdtopo-valhalla", "bdtopo-pgr"] {
         let url = format!(
             "https://data.geopf.fr/navigation/isochrone?resource={}&point={:.6},{:.6}&costType=time&costValue={}&profile=pedestrian&direction=departure&geometryFormat=geojson",
             resource, center.lon, center.lat, seconds

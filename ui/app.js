@@ -219,10 +219,40 @@
   function ensureMapInitialized() {
     if (state.map || typeof L === 'undefined') return;
     state.map = L.map('leaflet-map', { zoomControl: true }).setView([48.842, 2.525], 12);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO · Isochrones IGN BD TOPO',
-      maxZoom: 18,
-    }).addTo(state.map);
+
+    const planIgn = L.tileLayer(
+      'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',
+      {
+        attribution: '&copy; IGN Géoplateforme — Plan IGN v2 · Isochrones BD TOPO®',
+        maxZoom: 18,
+      }
+    );
+
+    const orthoIgn = L.tileLayer(
+      'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',
+      {
+        attribution: '&copy; IGN Géoplateforme — Photographies aériennes',
+        maxZoom: 18,
+      }
+    );
+
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    });
+
+    planIgn.addTo(state.map);
+    L.control
+      .layers(
+        {
+          'Plan IGN (Officiel FR)': planIgn,
+          'Satellite IGN': orthoIgn,
+          OpenStreetMap: osm,
+        },
+        null,
+        { position: 'topright' }
+      )
+      .addTo(state.map);
 
     state.mapLayers.isochrones = L.layerGroup().addTo(state.map);
     state.mapLayers.stations = L.layerGroup().addTo(state.map);
