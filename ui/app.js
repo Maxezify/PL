@@ -24,6 +24,7 @@
     mapLayers: { isochrones: null, stations: null, labels: null, listings: null, route: null },
     pendingBackup: null,
     taxCache: {},
+    taxInFlight: {},
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -83,14 +84,24 @@
     const pt = String(propertyType || '').trim().toLowerCase();
     const key = `${cp}|${String(commune || '').trim().toLowerCase()}|${m2}|${pt}`;
     if (state.taxCache[key]) return state.taxCache[key];
+    if (state.taxInFlight[key]) return state.taxInFlight[key];
     const params = new URLSearchParams();
     if (cp) params.set('postal_code', cp);
     if (commune) params.set('commune', commune);
     params.set('surface_m2', String(m2));
     if (pt) params.set('property_type', pt);
-    const data = await api(`/api/taxe-fonciere?${params.toString()}`);
-    state.taxCache[key] = data;
-    return data;
+    const req = api(`/api/taxe-fonciere?${params.toString()}`)
+      .then((data) => {
+        state.taxCache[key] = data;
+        delete state.taxInFlight[key];
+        return data;
+      })
+      .catch((err) => {
+        delete state.taxInFlight[key];
+        throw err;
+      });
+    state.taxInFlight[key] = req;
+    return req;
   }
 
   function renderTaxInfoHtml(info, { compact = false } = {}) {
@@ -115,6 +126,10 @@
   }
 
   async function openPortalUrl(url, label = 'le portail') {
+    if (!/^https?:\/\//i.test(String(url || ''))) {
+      toast("URL externe non autorisée.", 'error');
+      return;
+    }
     try {
       const res = await api('/api/open-external', {
         method: 'POST',
@@ -294,6 +309,12 @@
     } catch (err) {
       if (!silent) {
         $('#update-modal-body').innerHTML = `<div class="update-status-card"><strong>Impossible de vérifier les mises à jour</strong><p style="margin:6px 0 0;font-size:12px;color:var(--ink-secondary);">${esc(err.message)}</p></div>`;
+        $('#update-modal-actions').innerHTML = `
+          <button type="button" class="btn btn-secondary" id="btn-recheck-update">Revérifier</button>
+          <button type="button" class="btn btn-secondary" id="btn-close-update-modal-2">Fermer</button>
+        `;
+        $('#btn-recheck-update')?.addEventListener('click', () => checkForUpdates(false));
+        $('#btn-close-update-modal-2')?.addEventListener('click', () => $('#update-modal').classList.add('hidden'));
       }
     }
   }
@@ -303,9 +324,9 @@
     checkForUpdates(false);
   }
 
-  async function loadBootstrap() {
+  async function loadBootstrap(opts = {}) {
     state.data = await api('/api/bootstrap');
-    renderAll();
+    renderAll(opts);
   }
 
   function switchView(viewName) {
@@ -325,7 +346,7 @@
     }
   }
 
-  function renderAll() {
+  function renderAll(opts = {}) {
     const d = state.data;
     if (!d) return;
 
@@ -341,9 +362,9 @@
 
     renderOverview();
     renderSearchView();
-    renderListings();
-    renderFinance();
-    renderBaremesForm();
+    renderListings(opts);
+    renderFinance(opts);
+    renderBaremesForm(opts);
     if (state.activeView === 'map' && state.map) {
       renderMap();
     }
@@ -421,7 +442,12 @@
 
     $$('[data-open-station]').forEach((el) => {
       el.addEventListener('click', () => {
-        state.selectedStationId = el.dataset.openStation;
+        const targetId = el.dataset.openStation;
+        state.selectedStationId = targetId;
+        if (state.data && !filterStations(state.data.station_opportunities).some((o) => o.station.id === targetId)) {
+          state.mapFilter = 'all';
+          $$('#map-filter-pills .pill').forEach((p) => p.classList.toggle('active', p.dataset.filter === 'all'));
+        }
         switchView('map');
         focusStation(state.selectedStationId);
       });
@@ -552,7 +578,6 @@
       }
       if (bestOp) {
         state.selectedStationId = bestOp.station.id;
-        renderStationInspector(bestOp);
         renderMap();
       }
     });
@@ -738,7 +763,6 @@
       marker.on('click', (ev) => {
         L.DomEvent.stopPropagation(ev);
         state.selectedStationId = st.id;
-        renderStationInspector(op);
         renderMap();
       });
       marker.addTo(state.mapLayers.stations);
@@ -782,10 +806,11 @@
     if (!state.data) return;
     const op = state.data.station_opportunities.find((o) => o.station.id === stationId);
     if (!op) return;
-    renderStationInspector(op);
     if (state.map) {
       state.map.setView([op.station.coord.lat, op.station.coord.lon], Math.max(state.map.getZoom(), zoomLevel));
       renderMap();
+    } else {
+      renderStationInspector(op);
     }
   }
 
@@ -831,7 +856,7 @@
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
         state.mapStationSearch = e.target.value;
-        const pos = e.target.selectionStart || e.target.value.length;
+        const pos = e.target.selectionStart ?? e.target.value.length;
         renderStationInspectorEmpty(ops);
         const nextInput = $('#map-station-search');
         if (nextInput) {
@@ -942,6 +967,7 @@
         box.innerHTML = renderTaxInfoHtml(taxInfo, { compact: true });
       })
       .catch(() => {
+        if (state.selectedStationId !== currentStationId) return;
         const box = $('#station-tax-box');
         if (box) {
           box.classList.remove('loading');
@@ -1088,12 +1114,38 @@
     return `https://www.seloger.com/classified-search?${params.join('&')}`;
   }
 
+  function slugifyFrench(raw) {
+    return String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function resolveLeboncoinCity(st) {
+    const parts = String(st.commune || '')
+      .split('/')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const targetSlug = slugifyFrench(st.commune_slug || '');
+    let chosen = parts[0] || '';
+    if (parts.length > 1 && targetSlug) {
+      const exact = parts.find((p) => slugifyFrench(p) === targetSlug);
+      if (exact) chosen = exact;
+    }
+    if (/^paris\s+\d+/i.test(chosen) || String(st.postal_code || '').startsWith('750')) {
+      return 'Paris';
+    }
+    return chosen;
+  }
+
   function buildLeboncoinUrl(ops, maxPrice, minM2) {
     const tokens = [];
     const seen = new Set();
     for (const o of ops.slice(0, 8)) {
       const st = o.station;
-      const primaryCity = String(st.commune || '').split('/')[0].trim();
+      const primaryCity = resolveLeboncoinCity(st);
       const token = `${encodeURIComponent(primaryCity)}_${st.postal_code}__${Number(st.coord.lat).toFixed(4)}_${Number(st.coord.lon).toFixed(4)}_1000_1000`;
       if (!seen.has(token)) {
         seen.add(token);
@@ -1393,7 +1445,7 @@
     );
   }
 
-  function renderListings() {
+  function renderListings({ preserveForms = false } = {}) {
     if (!state.data) return;
     let items = state.data.listings;
     if (state.listingsFilter !== 'all') {
@@ -1468,7 +1520,12 @@
     );
 
     const active = items.find((l) => l.id === state.selectedListingId);
-    if (active) renderListingDetail(active);
+    if (active) {
+      if (preserveForms && (isEditingForm('#patch-listing-form') || isEditingForm('#resolve-address-form'))) {
+        return;
+      }
+      renderListingDetail(active);
+    }
   }
 
   function renderListingDetail(l) {
@@ -1495,7 +1552,7 @@
                .map(
                  (c) =>
                    `<li><span class="mono">${esc(c.address_ban)}</span> — ${c.surface_m2} m² · DPE ${esc(c.dpe_letter)} (${c.conso_kwh ?? '?'} kWh) · concordance <strong>${c.match_score_pct} %</strong> ${
-                     c.walk_minutes_nearest ? `· ~${c.walk_minutes_nearest.toFixed(0)} min de ${esc(c.nearest_station_name)}` : ''
+                     c.walk_minutes_nearest != null ? `· ~${c.walk_minutes_nearest.toFixed(0)} min de ${esc(c.nearest_station_name)}` : ''
                    }</li>`
                )
                .join('')}
@@ -1541,7 +1598,7 @@
           : `<div style="margin-bottom:14px;font-size:12.5px;color:var(--accent-emerald);font-weight:600;">✓ ${esc(l.geo.resolved_address || '')} (${esc(l.geo.confidence_label)})</div>`
       }
 
-      <div class="stat-grid-2" style="grid-template-columns:repeat(4,1fr);">
+      <div class="stat-grid-4">
         <div class="stat-box"><span>Accès transport</span><strong>${esc(walkText)}</strong></div>
         <div class="stat-box"><span>Positionnement DVF</span><strong>${esc(dvfText)}</strong></div>
         <div class="stat-box"><span>Mensualité crédit LBP</span><strong>${plan ? fmtEur(plan.monthly_credit_with_insurance) + '/m' : '—'}</strong></div>
@@ -1570,7 +1627,7 @@
         plan
           ? `<div class="detail-section">
                <h3>Plan de financement La Banque Postale &amp; Budget propriétaire réel</h3>
-               <div class="stat-grid-2" style="grid-template-columns:repeat(4,1fr);">
+               <div class="stat-grid-4">
                  <div class="stat-box"><span>Crédit + assurance${Number(plan.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0))}/m</strong></div>
                  <div class="stat-box"><span>Charges propriétaire</span><strong>${fmtEur(plan.total_owner_charges_monthly)}/m</strong></div>
                  <div class="stat-box"><span>Total logement réel</span><strong>${fmtEur(plan.total_monthly_housing_cost)}/m</strong></div>
@@ -1652,25 +1709,25 @@
           </label>
           <label class="field">
             <span>Charges copro (€ / mois)</span>
-            <input type="number" step="0.01" name="monthly_copro_charges" value="${l.monthly_copro_charges ?? ''}" placeholder="Ex : 150.50" />
+            <input type="number" step="0.01" min="0" name="monthly_copro_charges" value="${l.monthly_copro_charges ?? ''}" placeholder="Ex : 150.50" />
           </label>
           <label class="field">
             <span>Taxe foncière (€ / an)</span>
             <div class="tax-input-row">
-              <input type="number" step="0.01" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
+              <input type="number" step="0.01" min="0" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
               <button type="button" class="btn btn-secondary btn-sm" id="btn-estimate-listing-tax" title="Estimer automatiquement via les taux officiels DGFiP de la commune">Estimer (DGFiP)</button>
             </div>
           </label>
           <label class="field">
             <span>Facture énergie DPE (€ / an min–max)</span>
             <div style="display:flex;gap:6px;">
-              <input type="number" step="1" name="annual_energy_cost_min" value="${l.annual_energy_cost_min ?? ''}" placeholder="Min (ex: 590)" style="flex:1;min-width:0;" />
-              <input type="number" step="1" name="annual_energy_cost_max" value="${l.annual_energy_cost_max ?? ''}" placeholder="Max (ex: 810)" style="flex:1;min-width:0;" />
+              <input type="number" step="0.01" min="0" name="annual_energy_cost_min" value="${l.annual_energy_cost_min ?? ''}" placeholder="Min (ex: 590)" style="flex:1;min-width:0;" />
+              <input type="number" step="0.01" min="0" name="annual_energy_cost_max" value="${l.annual_energy_cost_max ?? ''}" placeholder="Max (ex: 810)" style="flex:1;min-width:0;" />
             </div>
           </label>
           <label class="field">
             <span>Redevance BRS (€ / mois)</span>
-            <input type="number" step="0.01" name="monthly_brs_fee" value="${l.monthly_brs_fee ?? ''}" placeholder="Si BRS (ex : 65.00)" />
+            <input type="number" step="0.01" min="0" name="monthly_brs_fee" value="${l.monthly_brs_fee ?? ''}" placeholder="Si BRS (ex : 65.00)" />
           </label>
           <label class="field">
             <span>Commune / Code postal</span>
@@ -1700,6 +1757,7 @@
         box.innerHTML = renderTaxInfoHtml(taxInfo, { compact: false });
       })
       .catch(() => {
+        if (state.selectedListingId !== currentListingId) return;
         const box = $('#listing-tax-box');
         if (box) {
           box.classList.remove('loading');
@@ -1753,10 +1811,14 @@
 
     $('#btn-del-listing').addEventListener('click', async () => {
       if (!confirm('Supprimer définitivement cette annonce ?')) return;
-      await api(`/api/listings/${l.id}`, { method: 'DELETE' });
-      toast('Annonce supprimée', 'ok');
-      state.selectedListingId = null;
-      await loadBootstrap();
+      try {
+        await api(`/api/listings/${encodeURIComponent(l.id)}`, { method: 'DELETE' });
+        toast('Annonce supprimée', 'ok');
+        state.selectedListingId = null;
+        await loadBootstrap();
+      } catch (err) {
+        toast(`Suppression impossible : ${err.message}`, 'error');
+      }
     });
 
     const resolveForm = $('#resolve-address-form');
@@ -1768,7 +1830,7 @@
         btn.disabled = true;
         btn.textContent = 'Résolution…';
         try {
-          await api(`/api/listings/${l.id}/resolve-address`, {
+          await api(`/api/listings/${encodeURIComponent(l.id)}/resolve-address`, {
             method: 'POST',
             body: JSON.stringify({
               raw_address: fd.get('raw_address') || null,
@@ -1779,6 +1841,11 @@
           await loadBootstrap();
         } catch (err) {
           toast(err.message, 'error');
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Recalculer IGN + ADEME';
+          }
         }
       });
     }
@@ -1786,28 +1853,32 @@
     $('#patch-listing-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const copro = fd.get('monthly_copro_charges');
-      const tax = fd.get('annual_property_tax');
-      const brsFee = fd.get('monthly_brs_fee');
-      const enMin = fd.get('annual_energy_cost_min');
-      const enMax = fd.get('annual_energy_cost_max');
-      await api(`/api/listings/${l.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          property_type: fd.get('property_type'),
-          status: fd.get('status'),
-          user_notes: fd.get('user_notes'),
-          monthly_copro_charges: copro ? decStr(copro) : null,
-          annual_property_tax: tax ? decStr(tax) : null,
-          monthly_brs_fee: brsFee ? decStr(brsFee) : null,
-          annual_energy_cost_min: enMin ? decStr(enMin) : null,
-          annual_energy_cost_max: enMax ? decStr(enMax) : null,
-          commune: fd.get('commune') || null,
-          postal_code: fd.get('postal_code') || null,
-        }),
-      });
-      toast('Annonce mise à jour et plan LBP recalculé !', 'ok');
-      await loadBootstrap();
+      const copro = String(fd.get('monthly_copro_charges') || '').trim();
+      const tax = String(fd.get('annual_property_tax') || '').trim();
+      const brsFee = String(fd.get('monthly_brs_fee') || '').trim();
+      const enMin = String(fd.get('annual_energy_cost_min') || '').trim();
+      const enMax = String(fd.get('annual_energy_cost_max') || '').trim();
+      try {
+        await api(`/api/listings/${encodeURIComponent(l.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            property_type: fd.get('property_type'),
+            status: fd.get('status'),
+            user_notes: fd.get('user_notes'),
+            monthly_copro_charges: copro ? decStr(copro) : null,
+            annual_property_tax: tax ? decStr(tax) : null,
+            monthly_brs_fee: brsFee ? decStr(brsFee) : null,
+            annual_energy_cost_min: enMin ? decStr(enMin) : null,
+            annual_energy_cost_max: enMax ? decStr(enMax) : null,
+            commune: fd.get('commune') || null,
+            postal_code: fd.get('postal_code') || null,
+          }),
+        });
+        toast('Annonce mise à jour et plan LBP recalculé !', 'ok');
+        await loadBootstrap();
+      } catch (err) {
+        toast(`Enregistrement impossible : ${err.message}`, 'error');
+      }
     });
   }
 
@@ -1817,6 +1888,7 @@
     const form = $('#profile-form');
     if (!box || !form) return;
     const income = Number(form.monthly_net_before_tax?.value || 0);
+    const existingDebt = Number(form.existing_monthly_debt?.value || 0);
     const rent = Number(form.current_rent?.value || 0);
     const tenantIns = Number(form.current_tenant_insurance_monthly?.value || 0);
     const tf = Number(form.owner_property_tax_monthly?.value || 0);
@@ -1829,9 +1901,10 @@
     const ancienCharges = tf + copro + mrh + maint;
     const neufCharges = tf + copro * 0.75 + mrh + maint * 0.5;
     const tenantTotal = rent + tenantIns;
-    const hcsf35 = income * 0.35;
-    const targetTotal = customBudget > 0 ? customBudget : (includeCap ? hcsf35 : hcsf35 + ancienCharges);
-    const maxCreditAncien = Math.max(0, Math.min(hcsf35, targetTotal - ancienCharges));
+    const hcsfRatio = Number(state.data?.baremes?.hcsf_max_debt_ratio ?? 0.35);
+    const hcsfNet = Math.max(0, income * hcsfRatio - existingDebt);
+    const targetTotal = customBudget > 0 ? customBudget : (includeCap ? hcsfNet : hcsfNet + ancienCharges);
+    const maxCreditAncien = Math.max(0, Math.min(hcsfNet, targetTotal - ancienCharges));
 
     box.innerHTML = `
       <div>
@@ -1841,52 +1914,60 @@
         Coût locataire actuel : <strong>${fmtEur(tenantTotal)}/mois</strong>.
       </div>
       <div style="margin-top:3px;color:var(--ink-secondary);">
-        Plafond bancaire HCSF (35 %) : <strong>${fmtEur(hcsf35)}/m</strong> →
+        Plafond bancaire HCSF (${fmtPct(hcsfRatio * 100, 0)}${existingDebt > 0 ? ` hors ${fmtEur(existingDebt)}/m crédits` : ''}) : <strong>${fmtEur(hcsfNet)}/m</strong> →
         ${
           customBudget > 0
             ? `Avec votre plafond tout compris de <strong>${fmtEur(customBudget)}/m</strong>, votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong>.`
             : includeCap
-              ? `En mode prudent (35 % tout compris), votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong> afin d'absorber vos ${fmtEur(ancienCharges)}/m de charges propriétaire.`
-              : `Mode bancaire HCSF pur : crédit jusqu'à <strong>${fmtEur(hcsf35)}/m</strong>, soit <strong>${fmtEur(hcsf35 + ancienCharges)}/m</strong> tout compris en Ancien.`
+              ? `En mode prudent (${fmtPct(hcsfRatio * 100, 0)} tout compris), votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong> afin d'absorber vos ${fmtEur(ancienCharges)}/m de charges propriétaire.`
+              : `Mode bancaire HCSF pur : crédit jusqu'à <strong>${fmtEur(hcsfNet)}/m</strong>, soit <strong>${fmtEur(hcsfNet + ancienCharges)}/m</strong> tout compris en Ancien.`
         }
       </div>
     `;
   }
 
-  function renderFinance() {
+  function isEditingForm(formSelector) {
+    const form = $(formSelector);
+    if (!form) return false;
+    return Boolean(document.activeElement && form.contains(document.activeElement));
+  }
+
+  function renderFinance({ preserveForms = false } = {}) {
     const d = state.data;
+    if (!d) return;
     const p = d.profile;
     const form = $('#profile-form');
-    form.display_name.value = p.display_name;
-    form.monthly_net_before_tax.value = Number(p.monthly_net_before_tax);
-    form.total_savings.value = Number(p.total_savings);
-    form.safety_cushion.value = Number(p.safety_cushion);
-    form.existing_monthly_debt.value = Number(p.existing_monthly_debt);
-    form.current_rent.value = Number(p.current_rent);
-    form.current_tenant_insurance_monthly.value = Number(p.current_tenant_insurance_monthly ?? 18);
-    form.owner_property_tax_monthly.value = Number(p.owner_property_tax_monthly ?? 90);
-    form.owner_copro_charges_monthly.value = Number(p.owner_copro_charges_monthly ?? 150);
-    form.owner_home_insurance_monthly.value = Number(p.owner_home_insurance_monthly ?? 32);
-    form.owner_maintenance_monthly.value = Number(p.owner_maintenance_monthly ?? 75);
-    form.max_total_housing_budget_monthly.value =
-      p.max_total_housing_budget_monthly != null ? Number(p.max_total_housing_budget_monthly) : '';
-    form.include_owner_charges_in_capacity.checked = Boolean(p.include_owner_charges_in_capacity ?? true);
-    form.age_bracket.value = p.age_bracket;
-    form.household_size.value = String(p.household_size);
-    form.rfr_n_minus_2.value = p.rfr_n_minus_2 != null ? Number(p.rfr_n_minus_2) : '';
-    form.private_sector_action_logement.checked = Boolean(p.private_sector_action_logement);
-    form.is_first_time_buyer.checked = Boolean(p.is_first_time_buyer);
-    form.target_duration_years.value = String(p.target_duration_years);
-    form.lbp_nominal_rate_pct.value = Number(p.lbp_nominal_rate_pct);
-    form.insurance_rate_pct.value = Number(p.insurance_rate_pct);
-    form.delegation_insurance_rate_pct.value = Number(p.delegation_insurance_rate_pct);
-    form.lbp_dossier_fees.value = Number(p.lbp_dossier_fees);
-    form.guarantee_type.value = p.guarantee_type;
-    form.max_walk_minutes.value = p.max_walk_minutes;
-    form.walking_speed_kmh.value = p.walking_speed_kmh;
-    form.min_surface_m2.value = p.min_surface_m2;
-
-    updateOwnerChargesPreview();
+    if (!preserveForms || !isEditingForm('#profile-form')) {
+      form.display_name.value = p.display_name;
+      form.monthly_net_before_tax.value = Number(p.monthly_net_before_tax);
+      form.total_savings.value = Number(p.total_savings);
+      form.safety_cushion.value = Number(p.safety_cushion);
+      form.existing_monthly_debt.value = Number(p.existing_monthly_debt);
+      form.current_rent.value = Number(p.current_rent);
+      form.current_tenant_insurance_monthly.value = Number(p.current_tenant_insurance_monthly ?? 18);
+      form.owner_property_tax_monthly.value = Number(p.owner_property_tax_monthly ?? 90);
+      form.owner_copro_charges_monthly.value = Number(p.owner_copro_charges_monthly ?? 150);
+      form.owner_home_insurance_monthly.value = Number(p.owner_home_insurance_monthly ?? 32);
+      form.owner_maintenance_monthly.value = Number(p.owner_maintenance_monthly ?? 75);
+      form.max_total_housing_budget_monthly.value =
+        p.max_total_housing_budget_monthly != null ? Number(p.max_total_housing_budget_monthly) : '';
+      form.include_owner_charges_in_capacity.checked = Boolean(p.include_owner_charges_in_capacity ?? true);
+      form.age_bracket.value = p.age_bracket;
+      form.household_size.value = String(p.household_size);
+      form.rfr_n_minus_2.value = p.rfr_n_minus_2 != null ? Number(p.rfr_n_minus_2) : '';
+      form.private_sector_action_logement.checked = Boolean(p.private_sector_action_logement);
+      form.is_first_time_buyer.checked = Boolean(p.is_first_time_buyer);
+      form.target_duration_years.value = String(p.target_duration_years);
+      form.lbp_nominal_rate_pct.value = Number(p.lbp_nominal_rate_pct);
+      form.insurance_rate_pct.value = Number(p.insurance_rate_pct);
+      form.delegation_insurance_rate_pct.value = Number(p.delegation_insurance_rate_pct);
+      form.lbp_dossier_fees.value = Number(p.lbp_dossier_fees);
+      form.guarantee_type.value = p.guarantee_type;
+      form.max_walk_minutes.value = p.max_walk_minutes;
+      form.walking_speed_kmh.value = p.walking_speed_kmh;
+      form.min_surface_m2.value = p.min_surface_m2;
+      updateOwnerChargesPreview();
+    }
 
     const sel = $('#amort-envelope-select');
     sel.innerHTML = d.envelopes
@@ -1897,6 +1978,7 @@
   }
 
   function renderAmortizationChart() {
+    if (!state.data) return;
     const env =
       state.data.envelopes.find((e) => e.kind === state.selectedEnvelopeKind) ||
       state.data.envelopes[0];
@@ -1913,7 +1995,8 @@
       const maxVal = Math.max(
         1,
         ...pts.map((p) => Number(p.remaining_principal)),
-        ...pts.map((p) => Number(p.cumulative_principal_paid))
+        ...pts.map((p) => Number(p.cumulative_principal_paid)),
+        ...pts.map((p) => Number(p.cumulative_interest))
       );
       const x = (i) => padL + (i / (pts.length - 1)) * (w - padL - padR);
       const y = (v) => padT + (1 - v / maxVal) * (h - padT - padB);
@@ -1936,6 +2019,8 @@
           <span><strong style="color:#c45d3a">┄┄</strong> Intérêts cumulés (${fmtEur(env.total_credit_cost)} coût total)</span>
         </div>
       `;
+    } else {
+      $('#amort-chart-box').innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:12px 0;">Aucun tableau d'amortissement disponible pour cette enveloppe (montant empruntable nul ou inéligible).</div>`;
     }
 
     $('#amort-steps-table').innerHTML = `
@@ -1989,17 +2074,24 @@
       cb.addEventListener('change', async () => {
         const id = cb.dataset.checkId;
         const item = items.find((i) => i.id === id);
-        await api(`/api/checklist/${id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ completed: cb.checked, note: item ? item.note : '' }),
-        });
-        await loadBootstrap();
+        const nextChecked = cb.checked;
+        try {
+          await api(`/api/checklist/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ completed: nextChecked, note: item ? item.note : '' }),
+          });
+          await loadBootstrap({ preserveForms: true });
+        } catch (err) {
+          cb.checked = !nextChecked;
+          toast(`Checklist : ${err.message}`, 'error');
+        }
       });
     });
   }
 
   /* ==================== VUE 6 : BARÈMES & BACKUP ==================== */
-  function renderBaremesForm() {
+  function renderBaremesForm({ preserveForms = false } = {}) {
+    if (!state.data || (preserveForms && isEditingForm('#baremes-form'))) return;
     const b = state.data.baremes;
     const f = $('#baremes-form');
     f.dmto_ancien_primo_pct.value = Number(b.dmto_ancien_primo_pct);
@@ -2247,6 +2339,9 @@
       if (res?.job) {
         renderCrawlBanner(res.job);
       }
+      if (res && res.browser_launched === false && res.launch_url && /^https?:\/\//i.test(res.launch_url)) {
+        window.open(res.launch_url, '_blank', 'noopener');
+      }
       toast(`Collecte assistée lancée sur ${portalLabel} (nouvelle fenêtre Chrome)…`, 'ok');
     } catch (err) {
       toast(`Impossible de lancer la collecte : ${err.message}`, 'error');
@@ -2294,15 +2389,24 @@
               : `Nouvelle annonce capturée (${p.score}/100) : ${p.title}`,
             'ok'
           );
-          await loadBootstrap();
+          await loadBootstrap({ preserveForms: true });
         } else if (msg.kind === 'crawl_status') {
+          const incoming = msg.payload;
+          if (
+            state.activeCrawl?.id &&
+            incoming?.id &&
+            incoming.id !== state.activeCrawl.id &&
+            incoming.status === 'stopped'
+          ) {
+            return;
+          }
           const prevStatus = state.activeCrawl?.status;
-          renderCrawlBanner(msg.payload);
-          if (msg.payload.status === 'paused_captcha' && prevStatus !== 'paused_captcha') {
+          renderCrawlBanner(incoming);
+          if (incoming.status === 'paused_captcha' && prevStatus !== 'paused_captcha') {
             toast('Vérification humaine détectée : complétez-la dans Chrome puis cliquez sur « Reprendre ».', 'info');
-          } else if (msg.payload.status === 'completed' && prevStatus !== 'completed') {
-            toast(msg.payload.current_action || 'Collecte assistée terminée !', 'ok');
-            await loadBootstrap();
+          } else if (incoming.status === 'completed' && prevStatus !== 'completed') {
+            toast(incoming.current_action || 'Collecte assistée terminée !', 'ok');
+            await loadBootstrap({ preserveForms: true });
           }
         } else if (msg.kind === 'isochrone_progress') {
           const p = msg.payload;
@@ -2311,8 +2415,14 @@
           $('#iso-progress-fill').style.width = `${(p.current / p.total) * 100}%`;
         } else if (msg.kind === 'isochrone_done') {
           $('#iso-progress-wrap').classList.add('hidden');
+          $('#iso-progress-fill').style.width = '0%';
+          const syncBtn = $('#btn-sync-isochrones');
+          if (syncBtn) {
+            syncBtn.disabled = false;
+            syncBtn.textContent = 'Synchroniser isochrones IGN';
+          }
           toast(`Synchronisation terminée : ${msg.payload.ign_ok}/${msg.payload.total} isochrones réels IGN en cache !`, 'ok');
-          await loadBootstrap();
+          await loadBootstrap({ preserveForms: true });
         } else if (msg.kind === 'backup_restored') {
           await loadBootstrap();
         }
@@ -2357,12 +2467,22 @@
     });
 
     $('#btn-sync-isochrones').addEventListener('click', async () => {
+      const btn = $('#btn-sync-isochrones');
+      btn.disabled = true;
+      btn.textContent = 'Synchronisation IGN…';
       try {
         const res = await api('/api/stations/sync-isochrones', { method: 'POST' });
         const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 53);
+        if (res && res.started === false) {
+          toast('Une synchronisation IGN est déjà en cours…', 'info');
+          return;
+        }
+        $('#iso-progress-fill').style.width = '0%';
         $('#iso-progress-wrap').classList.remove('hidden');
         toast(`Téléchargement des ${total} isochrones piétons réels IGN lancé (~15 sec)…`);
       } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Synchroniser isochrones IGN';
         toast(err.message, 'error');
       }
     });
@@ -2473,6 +2593,7 @@
 
     profileFormEl.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!state.data) return;
       const fd = new FormData(e.target);
       const rfrRaw = fd.get('rfr_n_minus_2');
       const maxHousingRaw = fd.get('max_total_housing_budget_monthly');
@@ -2548,6 +2669,7 @@
 
     $('#baremes-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!state.data) return;
       const fd = new FormData(e.target);
       const payload = {
         ...state.data.baremes,
@@ -2560,12 +2682,17 @@
         action_logement_max_eur: decStr(fd.get('action_logement_max_eur')),
         min_reste_a_vivre_1p: decStr(fd.get('min_reste_a_vivre_1p')),
       };
-      state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });
-      renderAll();
-      toast('Barèmes enregistrés et calculs actualisés', 'ok');
+      try {
+        state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });
+        renderAll();
+        toast('Barèmes enregistrés et calculs actualisés', 'ok');
+      } catch (err) {
+        toast(`Impossible d'enregistrer les barèmes : ${err.message}`, 'error');
+      }
     });
 
     $('#btn-copy-token').addEventListener('click', async () => {
+      if (!state.data?.local_token) return;
       try {
         await navigator.clipboard.writeText(state.data.local_token);
         toast('Jeton local copié dans le presse-papiers !', 'ok');
@@ -2610,15 +2737,24 @@
             <button class="btn btn-secondary btn-sm" id="btn-cancel-import">Annuler</button>
           </div>
         `;
-        $('#btn-confirm-import').addEventListener('click', async () => {
-          state.data = await api('/api/backup/import', {
-            method: 'POST',
-            body: JSON.stringify(state.pendingBackup),
-          });
-          state.pendingBackup = null;
-          preview.classList.add('hidden');
-          renderAll();
-          toast('Sauvegarde restaurée avec succès !', 'ok');
+        const confirmBtn = $('#btn-confirm-import');
+        confirmBtn.addEventListener('click', async () => {
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = 'Restauration…';
+          try {
+            state.data = await api('/api/backup/import', {
+              method: 'POST',
+              body: JSON.stringify(state.pendingBackup),
+            });
+            state.pendingBackup = null;
+            preview.classList.add('hidden');
+            renderAll();
+            toast('Sauvegarde restaurée avec succès !', 'ok');
+          } catch (err) {
+            toast(`Restauration impossible : ${err.message}`, 'error');
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Confirmer la restauration';
+          }
         });
         $('#btn-cancel-import').addEventListener('click', () => {
           state.pendingBackup = null;
@@ -2679,19 +2815,19 @@
             url: fd.get('url') || null,
             source_portal: fd.get('source_portal') || 'Saisie manuelle',
             property_type: fd.get('property_type'),
-            price: String(fd.get('price')),
-            surface_m2: Number(fd.get('surface_m2')),
+            price: decStr(fd.get('price')),
+            surface_m2: Number(decStr(fd.get('surface_m2'))),
             rooms: fd.get('rooms') ? Number(fd.get('rooms')) : null,
             bedrooms: fd.get('bedrooms') ? Number(fd.get('bedrooms')) : null,
             commune: fd.get('commune'),
             postal_code: fd.get('postal_code'),
             raw_address: fd.get('raw_address') || null,
             dpe_letter: fd.get('dpe_letter') || null,
-            dpe_kwh: fd.get('dpe_kwh') ? Number(fd.get('dpe_kwh')) : null,
-            ges_kg: fd.get('ges_kg') ? Number(fd.get('ges_kg')) : null,
+            dpe_kwh: fd.get('dpe_kwh') ? Number(decStr(fd.get('dpe_kwh'))) : null,
+            ges_kg: fd.get('ges_kg') ? Number(decStr(fd.get('ges_kg'))) : null,
             dpe_number: fd.get('dpe_number') || null,
-            monthly_copro_charges: fd.get('monthly_copro_charges') ? String(fd.get('monthly_copro_charges')) : null,
-            annual_property_tax: fd.get('annual_property_tax') ? String(fd.get('annual_property_tax')) : null,
+            monthly_copro_charges: fd.get('monthly_copro_charges') ? decStr(fd.get('monthly_copro_charges')) : null,
+            annual_property_tax: fd.get('annual_property_tax') ? decStr(fd.get('annual_property_tax')) : null,
           }),
         });
         state.selectedListingId = res.listing.id;
@@ -2714,6 +2850,13 @@
     .then(() => {
       connectSse();
       loadExtensionStatus(false);
+      api('/api/crawl/active')
+        .then((job) => {
+          if (job && (job.status === 'running' || job.status === 'pending' || job.status === 'paused' || job.status === 'paused_captcha')) {
+            renderCrawlBanner(job);
+          }
+        })
+        .catch(() => {});
       setTimeout(() => checkForUpdates(true), 1800);
     })
     .catch((err) => toast(`Erreur de démarrage : ${err.message}`, 'error'));

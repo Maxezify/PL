@@ -1,12 +1,20 @@
 (() => {
-  if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') {
+  if (typeof window !== 'undefined') {
+    if (window.__MAXENCE_IMMO_CONTENT_LOADED__) return;
+    window.__MAXENCE_IMMO_CONTENT_LOADED__ = true;
+  }
+
+  if (typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')) {
     if (window.location.pathname === '/crawl-launch') {
       const jobId = new URLSearchParams(window.location.search).get('job');
+      const tokenEl = document.querySelector('[data-maxence-local-token]');
+      const localToken = tokenEl?.getAttribute('data-maxence-local-token') || '';
       if (jobId) {
         chrome.runtime.sendMessage({
           type: 'START_CRAWL_JOB',
           jobId,
           endpoint: window.location.origin,
+          localToken,
         });
       }
     }
@@ -73,6 +81,7 @@
     '94360': 'Bry-sur-Marne',
     '94370': 'Sucy-en-Brie',
     '94380': 'Bonneuil-sur-Marne',
+    '94400': 'Vitry-sur-Seine',
     '94410': 'Saint-Maurice',
     '94420': 'Le Plessis-Trévise',
     '94430': 'Chennevières-sur-Marne',
@@ -101,7 +110,10 @@
       const u = new URL(rawUrl);
       const host = u.hostname.toLowerCase();
       u.hash = '';
-      if (host.includes('seloger.com') && /\/annonces?\//i.test(u.pathname)) {
+      if (
+        (host.includes('seloger.com') && /\/annonces?\//i.test(u.pathname)) ||
+        (host.includes('leboncoin.fr') && /\/ad\//i.test(u.pathname))
+      ) {
         u.search = '';
         return u.toString();
       }
@@ -217,8 +229,9 @@
     return objects;
   }
 
-  function extractFromNextData() {
-    const out = {
+  function emptyStructuredResult() {
+    return {
+      title: '',
       price: null,
       surface_m2: null,
       rooms: null,
@@ -228,10 +241,12 @@
       district: '',
       raw_address: null,
       coord: null,
+      coord_is_exact: false,
       dpe_letter: null,
       dpe_kwh: null,
       ges_letter: null,
       ges_kg: null,
+      dpe_number: null,
       is_new: false,
       is_brs: false,
       is_tva55: false,
@@ -242,20 +257,394 @@
       annual_property_tax: null,
       energy_min: null,
       energy_max: null,
-      has_balcony: false,
+      has_balcony: null,
       has_elevator: null,
-      has_parking: false,
+      has_parking: null,
       description: '',
+      image_url: null,
+      rejected_non_residential: false,
     };
+  }
 
-    const nextScript = document.getElementById('__NEXT_DATA__');
-    if (!nextScript || !nextScript.textContent) return out;
-    let root;
-    try {
-      root = JSON.parse(nextScript.textContent);
-    } catch (_) {
-      return out;
+  function parseLeboncoinAttribute(out, rawKey, rawKeyLabel, rawVal, rawValLabel, rawValuesLabel) {
+    const k = String(rawKey || '').trim().toLowerCase();
+    const kl = String(rawKeyLabel || '').trim().toLowerCase();
+    const v = String(rawVal ?? '').trim().toLowerCase();
+    const vl = String(rawValLabel ?? '').trim();
+    const vlLow = vl.toLowerCase();
+    const allLabels = [vlLow, ...(Array.isArray(rawValuesLabel) ? rawValuesLabel.map((x) => String(x || '').toLowerCase()) : [])]
+      .filter(Boolean)
+      .join(' | ');
+
+    // Rejet strict des biens non résidentiels (terrain=3, parking=4, autre=5) et viagers
+    if (k === 'real_estate_type' || /type\s+de\s+bien/i.test(kl)) {
+      if (['3', '4', '5'].includes(v) || /\b(terrain|parking|box|garage|immeuble|local|commerce|bureau|p[ée]niche)\b/i.test(allLabels)) {
+        out.rejected_non_residential = true;
+        return;
+      }
     }
+    if (k === 'immo_sell_type' || /type\s+de\s+vente/i.test(kl)) {
+      if (v === 'viager' || allLabels.includes('viager')) {
+        out.rejected_non_residential = true;
+        return;
+      }
+      if (v === 'new' || allLabels.includes('neuf')) {
+        out.is_new = true;
+      }
+    }
+
+    if (k === 'square' || /surface\s+habitable|^surface$/i.test(kl)) {
+      const n = parseFloat((v || vlLow).replace(/[^\d.,]/g, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 15 && n <= 180) out.surface_m2 = n;
+      return;
+    }
+    if (k === 'rooms' || /nombre\s+de\s+pi[èe]ces|^pi[èe]ces$/i.test(kl)) {
+      const n = parseInt((v || vlLow).replace(/[^\d]/g, ''), 10);
+      if (Number.isFinite(n) && n >= 1 && n <= 8) out.rooms = n;
+      return;
+    }
+    if (k === 'bedrooms' || /nombre\s+de\s+chambres|^chambres$/i.test(kl)) {
+      const n = parseInt((v || vlLow).replace(/[^\d]/g, ''), 10);
+      if (Number.isFinite(n) && n >= 0 && n <= 6) out.bedrooms = n;
+      return;
+    }
+    if (k === 'floor_number' || k === 'floor' || /^[ée]tage(?:\s+de\s+votre\s+bien|\s+du\s+bien)?$/i.test(kl)) {
+      if (v === '0' || /\b(rdc|rez[\-\s]de[\-\s]chauss[ée]e)\b/i.test(allLabels)) {
+        out.floor = 'RDC';
+      } else {
+        const n = parseInt((v || vlLow).replace(/[^\d]/g, ''), 10);
+        if (Number.isFinite(n) && n >= 1 && n <= 40) {
+          out.floor = n === 1 ? '1er étage' : `${n}e étage`;
+        }
+      }
+      return;
+    }
+    if (k === 'elevator' || k === 'has_elevator' || /^ascenseur$/i.test(kl)) {
+      if (v === '1' || v === 'true' || /\boui\b/.test(allLabels)) {
+        out.has_elevator = true;
+      } else if (v === '2' || v === '0' || v === 'false' || /\bnon\b|aucun/.test(allLabels)) {
+        out.has_elevator = false;
+      }
+      return;
+    }
+    if (
+      k === 'outside_access' ||
+      k === 'exterior' ||
+      k === 'balcony' ||
+      k === 'terrace' ||
+      /ext[ée]rieur|balcon|terrasse/i.test(kl)
+    ) {
+      if (/\b(balcon|terrasse|loggia|jardin)\b/i.test(allLabels)) {
+        out.has_balcony = true;
+      } else if (/\b(aucun|non|sans)\b/i.test(allLabels) || v === '0' || v === '2') {
+        out.has_balcony = false;
+      }
+      return;
+    }
+    if (
+      k === 'nb_parkings' ||
+      k === 'parking' ||
+      k === 'has_parking' ||
+      /parking|stationnement|places?\s+de\s+parking/i.test(kl)
+    ) {
+      if (v === '0' || /\b(non|aucun)\b/i.test(allLabels)) {
+        out.has_parking = false;
+      } else {
+        const n = parseInt((v || vlLow).replace(/[^\d]/g, ''), 10);
+        if ((Number.isFinite(n) && n >= 1) || /\b(oui|parking|garage|box|couvert|sous[\-\s]sol)\b/i.test(allLabels)) {
+          out.has_parking = true;
+        }
+      }
+      return;
+    }
+    if (k === 'building_year' || k === 'construction_year' || /ann[ée]e\s+de\s+construction/i.test(kl)) {
+      const m = `${v} ${vlLow}`.match(/\b(18\d{2}|19\d{2}|20[0-3]\d)\b/);
+      if (m) {
+        const y = parseInt(m[1], 10);
+        if (y >= 1850 && y <= 2035) {
+          out.construction_year = y;
+          if (y >= 2025) out.is_new = true;
+        }
+      }
+      return;
+    }
+    if (k === 'energy_rate' || /^classe\s+[ée]nergie$|^dpe$/i.test(kl)) {
+      const cand = (v.length === 1 ? v : vlLow.trim().slice(0, 1)).toUpperCase();
+      // Ignore 'V' (vierge) et 'N' (non soumis)
+      if (/^[A-G]$/.test(cand)) out.dpe_letter = cand;
+      return;
+    }
+    if (k === 'ges' || /^ges$|[ée]missions?\s+de\s+gaz/i.test(kl)) {
+      const cand = (v.length === 1 ? v : vlLow.trim().slice(0, 1)).toUpperCase();
+      if (/^[A-G]$/.test(cand)) out.ges_letter = cand;
+      return;
+    }
+    if (k === 'dpe_value' || k === 'energy_consumption' || /consommation\s+[ée]nerg[ée]tique/i.test(kl)) {
+      const n = parseFloat((v || vlLow).replace(/[^\d.,]/g, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 10 && n <= 900) out.dpe_kwh = n;
+      return;
+    }
+    if (k === 'ges_value' || k === 'ghg_value') {
+      const n = parseFloat((v || vlLow).replace(/[^\d.,]/g, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 1 && n <= 300) out.ges_kg = n;
+      return;
+    }
+    if (k === 'dpe_number' || k === 'numero_dpe' || /num[ée]ro\s+dpe/i.test(kl)) {
+      const m = `${rawVal || ''} ${vl}`.match(/\b(\d{4}[A-Z]\d{7}[A-Z])\b/i);
+      if (m) out.dpe_number = m[1].toUpperCase();
+      return;
+    }
+    if (
+      k === 'annual_charges' ||
+      k === 'condominium_annual_charges' ||
+      k === 'co_ownership_annual_charges' ||
+      /charges\s+annuelles\s+de\s+copropri[ée]t[ée]/i.test(kl)
+    ) {
+      const n = parseFloat((v || vlLow).replace(/[\s\u00A0\u202F€a-z/]/gi, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 240 && n <= 10800) {
+        out.monthly_copro_charges = String(Math.round(n / 12));
+      }
+      return;
+    }
+    if (
+      k === 'property_tax' ||
+      k === 'land_tax' ||
+      k === 'taxe_fonciere' ||
+      /taxe\s+fonci[èe]re/i.test(kl)
+    ) {
+      const n = parseFloat((v || vlLow).replace(/[\s\u00A0\u202F€a-z/]/gi, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 200 && n <= 5500) {
+        out.annual_property_tax = String(Math.round(n));
+      }
+      return;
+    }
+    if (
+      k === 'energy_cost_min' ||
+      k === 'estimated_energy_cost_min' ||
+      k === 'dpe_min_amount' ||
+      k === 'min_energy_cost'
+    ) {
+      const n = parseFloat((v || vlLow).replace(/[\s\u00A0\u202F€a-z/]/gi, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 150 && n <= 6000) out.energy_min = Math.round(n);
+      return;
+    }
+    if (
+      k === 'energy_cost_max' ||
+      k === 'estimated_energy_cost_max' ||
+      k === 'dpe_max_amount' ||
+      k === 'max_energy_cost'
+    ) {
+      const n = parseFloat((v || vlLow).replace(/[\s\u00A0\u202F€a-z/]/gi, '').replace(',', '.'));
+      if (Number.isFinite(n) && n >= 150 && n <= 6000) out.energy_max = Math.round(n);
+      return;
+    }
+    if (/facture\s+[ée]nerg[ée]tique|d[ée]penses?\s+annuelles?\s+d['’][ée]nergie/i.test(kl) && vl) {
+      const m = vl.match(/(\d{1,2}[\s\u00A0\u202F]\d{3}|\d{3,4})\s*(?:€\s*)?(?:et|[àa]|-|–)\s*(\d{1,2}[\s\u00A0\u202F]\d{3}|\d{3,4})/i);
+      if (m) {
+        const lo = parseFrenchAmount(m[1]);
+        const hi = parseFrenchAmount(m[2]);
+        if (lo >= 150 && hi >= lo && hi <= 6000) {
+          out.energy_min = Math.round(lo);
+          out.energy_max = Math.round(hi);
+        }
+      }
+    }
+  }
+
+  /**
+   * Extracteur strict et isolé pour Leboncoin `__NEXT_DATA__` :
+   * - Lit UNIQUEMENT `root.props.pageProps.ad` (zéro mélange avec les annonces similaires)
+   * - Vérifie `String(ad.list_id) === urlAdId` pour rejeter tout `__NEXT_DATA__` périmé après navigation SPA
+   * - Parcourt TOUS les `ad.attributes` sans limite de 45 éléments
+   * - Ne marque `coord_is_exact = true` que si Leboncoin fournit une vraie adresse (`loc.source === 'address'`)
+   */
+  function extractLeboncoinFromNextData(root, rawUrl) {
+    const ad = root?.props?.pageProps?.ad;
+    if (!ad || typeof ad !== 'object') return null;
+
+    const idMatch = String(rawUrl || '').match(/\/ad\/ventes_immobilieres\/(\d+)/i);
+    const urlAdId = idMatch ? idMatch[1] : null;
+    if (urlAdId && ad.list_id != null && String(ad.list_id) !== urlAdId) {
+      // __NEXT_DATA__ périmé issu d'une page précédente lors d'une navigation SPA Next.js !
+      return null;
+    }
+
+    const out = emptyStructuredResult();
+    if (typeof ad.subject === 'string' && ad.subject.trim()) {
+      out.title = ad.subject.trim();
+    }
+    if (typeof ad.body === 'string' && ad.body.trim()) {
+      out.description = ad.body.trim();
+    }
+
+    const rawPrice =
+      (Array.isArray(ad.price) && typeof ad.price[0] === 'number' ? ad.price[0] : null) ??
+      (typeof ad.price_cents === 'number' ? Math.round(ad.price_cents / 100) : null) ??
+      (typeof ad.price === 'number' ? ad.price : null);
+    if (rawPrice && rawPrice >= 55000 && rawPrice <= 1200000) {
+      out.price = Math.round(rawPrice);
+    }
+
+    const imgs = ad.images || {};
+    out.image_url =
+      (Array.isArray(imgs.urls_large) && imgs.urls_large[0]) ||
+      (Array.isArray(imgs.urls) && imgs.urls[0]) ||
+      imgs.thumb_url ||
+      null;
+
+    const loc = ad.location || {};
+    if (loc.zipcode && isValidFrenchPostalCode(String(loc.zipcode))) {
+      out.postal_code = String(loc.zipcode);
+    }
+    if (typeof loc.city === 'string' && !isJunkCommune(loc.city)) {
+      out.commune = loc.city.trim();
+    }
+    if (typeof loc.city_label === 'string' && out.postal_code) {
+      const idx = loc.city_label.indexOf(out.postal_code);
+      if (idx >= 0) {
+        const afterCp = loc.city_label.slice(idx + out.postal_code.length).replace(/^[\s\-–,]+/, '').trim();
+        if (afterCp && afterCp.length >= 2 && afterCp.length <= 45 && !isJunkCommune(afterCp)) {
+          out.district = afterCp;
+        }
+      }
+    }
+    if (!out.district && typeof loc.district === 'string' && loc.district.trim().length >= 2) {
+      out.district = loc.district.trim();
+    }
+    if (typeof loc.street === 'string' && loc.street.trim().length >= 4) {
+      out.raw_address = loc.street.trim();
+    }
+    if (typeof loc.lat === 'number' && typeof loc.lng === 'number' && loc.lat > 41 && loc.lat < 51.5 && loc.lng > -5.5 && loc.lng < 10) {
+      out.coord = { lat: loc.lat, lon: loc.lng };
+      // Sur Leboncoin, la pastille carte est floutée (~500m) sauf si `source === 'address'` ou `is_shape === false` + rue
+      out.coord_is_exact = Boolean(
+        loc.source === 'address' || (loc.is_shape === false && typeof loc.street === 'string' && loc.street.trim().length >= 4)
+      );
+    }
+
+    if (Array.isArray(ad.attributes)) {
+      for (const attr of ad.attributes) {
+        if (!attr || typeof attr !== 'object') continue;
+        parseLeboncoinAttribute(
+          out,
+          attr.key,
+          attr.key_label,
+          attr.value ?? (Array.isArray(attr.values) ? attr.values[0] : null),
+          attr.value_label,
+          attr.values_label
+        );
+        if (out.rejected_non_residential) return out;
+      }
+    }
+
+    if (out.energy_min && out.energy_max && out.energy_max < out.energy_min) {
+      out.energy_min = null;
+      out.energy_max = null;
+    }
+    return out;
+  }
+
+  /**
+   * Fallback DOM Leboncoin en direct (utile quand `__NEXT_DATA__` est absent ou périmé en SPA) :
+   * lit exclusivement les blocs officiels `[data-qa-id="adview_*"]` et `[data-qa-id^="criteria_item_"]`.
+   */
+  function extractLeboncoinFromDom() {
+    const out = emptyStructuredResult();
+    if (typeof document === 'undefined') return out;
+
+    const titleNode = document.querySelector('[data-qa-id="adview_title"] h1, [data-qa-id="adview_title"], h1');
+    if (titleNode) {
+      out.title = (titleNode.innerText || titleNode.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    const priceNode = document.querySelector('[data-qa-id="adview_price"]');
+    if (priceNode) {
+      out.price = parseFrenchPrice(priceNode.innerText || priceNode.textContent || '');
+    }
+
+    const locNode = document.querySelector('[data-qa-id="adview_location_informations"]');
+    if (locNode) {
+      const locTxt = (locNode.innerText || locNode.textContent || '').replace(/\s+/g, ' ').trim();
+      const m = locTxt.match(/([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\- ]{1,38})\s+(750\d{2}|9[1-5]\d{3}|77\d{3}|78\d{3})(?:\s+([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\- ]{2,35}))?/);
+      if (m && isValidFrenchPostalCode(m[2])) {
+        out.postal_code = m[2];
+        if (!isJunkCommune(m[1])) out.commune = m[1].trim();
+        if (m[3] && !isJunkCommune(m[3])) out.district = m[3].trim();
+      }
+    }
+
+    const descNode = document.querySelector('[data-qa-id="adview_description_container"]');
+    if (descNode) {
+      out.description = (descNode.innerText || descNode.textContent || '').trim();
+    }
+
+    const criteriaNodes = document.querySelectorAll('[data-qa-id^="criteria_item_"]');
+    for (const item of criteriaNodes) {
+      const qaId = item.getAttribute('data-qa-id') || '';
+      const key = qaId.replace(/^criteria_item_/i, '');
+      const lines = (item.innerText || item.textContent || '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const keyLabel = lines[0] || '';
+      const valLabel = lines.slice(1).join(' ');
+      parseLeboncoinAttribute(out, key, keyLabel, valLabel, valLabel, lines.slice(1));
+      if (out.rejected_non_residential) return out;
+    }
+
+    return out;
+  }
+
+  function extractFromNextData(rawUrl = window.location.href) {
+    const host = (() => {
+      try {
+        return new URL(rawUrl).hostname.toLowerCase();
+      } catch (_) {
+        return '';
+      }
+    })();
+
+    const nextScript = typeof document !== 'undefined' ? document.getElementById('__NEXT_DATA__') : null;
+    let root = null;
+    if (nextScript && nextScript.textContent) {
+      try {
+        root = JSON.parse(nextScript.textContent);
+      } catch (_) {}
+    }
+
+    // Parcours dédié Leboncoin : isolé strictement sur `props.pageProps.ad` + enrichissement/fallback DOM
+    if (host.includes('leboncoin.fr')) {
+      const lbcNext = root ? extractLeboncoinFromNextData(root, rawUrl) : null;
+      const lbcDom = extractLeboncoinFromDom();
+      if (lbcNext) {
+        if (lbcNext.rejected_non_residential) return lbcNext;
+        for (const field of [
+          'monthly_copro_charges',
+          'annual_property_tax',
+          'energy_min',
+          'energy_max',
+          'floor',
+          'has_elevator',
+          'has_balcony',
+          'has_parking',
+          'dpe_letter',
+          'dpe_kwh',
+          'ges_letter',
+          'ges_kg',
+          'dpe_number',
+          'construction_year',
+        ]) {
+          if ((lbcNext[field] === null || lbcNext[field] === undefined || lbcNext[field] === '') && lbcDom[field] !== null && lbcDom[field] !== undefined && lbcDom[field] !== '') {
+            lbcNext[field] = lbcDom[field];
+          }
+        }
+        return lbcNext;
+      }
+      return lbcDom;
+    }
+
+    const out = emptyStructuredResult();
+    if (!root) return out;
 
     let nodesVisited = 0;
     const MAX_NODES = 1600;
@@ -265,7 +654,7 @@
       nodesVisited += 1;
 
       if (Array.isArray(node)) {
-        if (node.length > 45) return;
+        if (node.length > 80) return;
         for (const item of node) visit(item, depth + 1);
         return;
       }
@@ -317,11 +706,18 @@
         out.raw_address = node.street.trim();
       }
 
-      // Coordonnées GPS
+      // Coordonnées GPS (marquées exactes uniquement si rue ou précision explicite)
       const lat = node.latitude ?? node.lat;
       const lon = node.longitude ?? node.lng ?? node.lon;
       if (!out.coord && typeof lat === 'number' && typeof lon === 'number' && lat > 48.0 && lat < 49.5 && lon > 1.4 && lon < 3.6) {
         out.coord = { lat, lon };
+        if (
+          node.isExactLocation === true ||
+          node.exactLocation === true ||
+          (typeof node.street === 'string' && node.street.trim().length >= 4)
+        ) {
+          out.coord_is_exact = true;
+        }
       }
 
       // Indicateurs Neuf / Première occupation / TVA / BRS
@@ -407,48 +803,6 @@
       if (!out.construction_year && typeof cy === 'number' && cy >= 1850 && cy <= 2035) {
         out.construction_year = cy;
         if (cy >= 2025) out.is_new = true;
-      }
-
-      // Leboncoin attributes array: [{ key: 'immo_sell_type', value: 'new' }, ...]
-      if (typeof node.key === 'string' && node.value != null) {
-        const k = node.key.toLowerCase();
-        const v = String(node.value).toLowerCase();
-        const vl = String(node.value_label || '').toLowerCase();
-        if (k === 'immo_sell_type' && (v === 'new' || vl.includes('neuf'))) out.is_new = true;
-        if (k === 'square' && !out.surface_m2) {
-          const n = parseFloat(v);
-          if (n >= 15 && n <= 180) out.surface_m2 = n;
-        }
-        if (k === 'rooms' && !out.rooms) {
-          const n = parseInt(v, 10);
-          if (n >= 1 && n <= 8) out.rooms = n;
-        }
-        if (k === 'bedrooms' && out.bedrooms == null) {
-          const n = parseInt(v, 10);
-          if (n >= 0 && n <= 6) out.bedrooms = n;
-        }
-        if (k === 'energy_rate' && !out.dpe_letter && /^[a-g]$/.test(v)) out.dpe_letter = v.toUpperCase();
-        if (k === 'ges' && !out.ges_letter && /^[a-g]$/.test(v)) out.ges_letter = v.toUpperCase();
-        if ((k === 'annual_charges' || k === 'co_ownership_annual_charges') && !out.monthly_copro_charges) {
-          const n = parseFloat(v.replace(',', '.'));
-          if (Number.isFinite(n) && n >= 240 && n <= 10800) {
-            out.monthly_copro_charges = String(Math.round(n / 12));
-          }
-        }
-        if ((k === 'property_tax' || k === 'land_tax' || k === 'taxe_fonciere') && !out.annual_property_tax) {
-          const n = parseFloat(v.replace(',', '.'));
-          if (Number.isFinite(n) && n >= 200 && n <= 5500) {
-            out.annual_property_tax = String(Math.round(n));
-          }
-        }
-        if ((k === 'energy_cost_min' || k === 'estimated_energy_cost_min' || k === 'dpe_min_amount' || k === 'min_energy_cost') && !out.energy_min) {
-          const n = parseFloat(v.replace(',', '.'));
-          if (Number.isFinite(n) && n >= 150 && n <= 6000) out.energy_min = Math.round(n);
-        }
-        if ((k === 'energy_cost_max' || k === 'estimated_energy_cost_max' || k === 'dpe_max_amount' || k === 'max_energy_cost') && !out.energy_max) {
-          const n = parseFloat(v.replace(',', '.'));
-          if (Number.isFinite(n) && n >= 150 && n <= 6000) out.energy_max = Math.round(n);
-        }
       }
 
       for (const val of Object.values(node)) {
@@ -666,6 +1020,23 @@
       }
     }
 
+    // 5b. Format Leboncoin "Commune 93160" ou "Commune 93160 Quartier" (sans parenthèses)
+    if (!postal_code) {
+      const lbcLoc = headerText.match(
+        /([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\-]{2,32}(?:[\-\s][A-Za-zÀ-ÿ'’]{2,20}){0,3})\s+(750\d{2}|9[1-5]\d{3}|77\d{3}|78\d{3})(?!\d)(?!\s*(?:€|eur|\/\s*m))(?:\s+([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\- ]{2,30}))?/
+      );
+      if (lbcLoc && isValidFrenchPostalCode(lbcLoc[2])) {
+        postal_code = lbcLoc[2];
+        const candCity = lbcLoc[1].trim();
+        if ((!commune || isJunkCommune(commune)) && !isJunkCommune(candCity)) {
+          commune = candCity;
+        }
+        if (!district && lbcLoc[3] && !isJunkCommune(lbcLoc[3].trim())) {
+          district = lbcLoc[3].trim();
+        }
+      }
+    }
+
     // 6. Fallback strict "93130 Noisy-le-Sec" (sans jamais matcher un prix comme 165000 €)
     if (!postal_code) {
       const m2 = headerText.match(
@@ -718,7 +1089,7 @@
       dpe_kwh: kwh,
       ges_letter: structured.ges_letter || null,
       ges_kg: structured.ges_kg ?? (gesMatch ? parseFloat(gesMatch[1]) : null),
-      dpe_number: dpeNumMatch ? dpeNumMatch[1] : null,
+      dpe_number: structured.dpe_number || (dpeNumMatch ? dpeNumMatch[1] : null),
     };
   }
 
@@ -998,20 +1369,57 @@
     return null;
   }
 
+  function stripSimilarAdsSections(raw) {
+    const text = String(raw || '');
+    const cutMarkers = [
+      /\n\s*ces\s+annonces\s+peuvent\s+vous\s+int[ée]resser\b/i,
+      /\n\s*annonces\s+similaires\b/i,
+      /\n\s*ces\s+biens\s+pourraient\s+vous\s+int[ée]resser\b/i,
+      /\n\s*biens\s+similaires\b/i,
+      /\n\s*autres\s+annonces\s+(?:du\s+vendeur|de\s+l['’]agence|qui\s+pourraient)\b/i,
+      /\n\s*vous\s+aimerez\s+aussi\b/i,
+      /\n\s*recherches\s+associ[ée]es\b/i,
+    ];
+    let cutAt = text.length;
+    for (const re of cutMarkers) {
+      const m = re.exec(text);
+      if (m && m.index > 300 && m.index < cutAt) {
+        cutAt = m.index;
+      }
+    }
+    return text.slice(0, cutAt);
+  }
+
+  function detectFeatureInText(text, positiveRe, negativeRe) {
+    const scope = String(text || '').slice(0, 9000);
+    if (negativeRe && negativeRe.test(scope)) return false;
+    if (positiveRe && positiveRe.test(scope)) return true;
+    return null;
+  }
+
   function extractListingFromPage() {
     const rawUrl = window.location.href;
     const url = canonicalizeListingUrl(rawUrl);
     const h1 = document.querySelector('h1')?.innerText?.replace(/\s+/g, ' ').trim() || '';
     const ogTitle = document.querySelector('meta[property="og:title"]')?.content?.trim() || '';
-    const rawTitle = h1 || ogTitle || document.title || '';
-    const bodyText = (document.body?.innerText || '').slice(0, 55000);
+    const rawTitleDom = h1 || ogTitle || document.title || '';
+    const bodyText = stripSimilarAdsSections((document.body?.innerText || '').slice(0, 65000));
     const ldObjects = parseJsonLd();
 
-    if (isSearchOrIndexPage(rawUrl, rawTitle, ldObjects)) {
+    if (isSearchOrIndexPage(rawUrl, rawTitleDom, ldObjects)) {
       return null;
     }
 
-    const structured = extractFromNextData();
+    const structured = extractFromNextData(rawUrl);
+    if (structured.rejected_non_residential) {
+      return null;
+    }
+
+    const rawTitle = structured.title || rawTitleDom;
+    // Sur Leboncoin, la description pure (`ad.body` ou `[data-qa-id="adview_description_container"]`) évite le bruit de page
+    const analysisText = structured.description
+      ? `${structured.description}\n\n${bodyText}`
+      : bodyText;
 
     let price = structured.price;
     if (!price) {
@@ -1054,26 +1462,28 @@
     const rooms = structured.rooms ?? parseRooms(`${rawTitle} ${bodyText.slice(0, 6000)}`);
     const bedrooms = structured.bedrooms ?? parseBedrooms(`${rawTitle} ${bodyText.slice(0, 8000)}`);
     const floor = structured.floor || parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
-    const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${bodyText}`);
-    const dpe = parseDpeInfo(bodyText, structured);
-    const property_type = detectPropertyType(bodyText, rawTitle, rawUrl, structured, construction_year);
+    const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${analysisText}`);
+    const dpe = parseDpeInfo(analysisText, structured);
+    const property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structured, construction_year);
 
     let coord = structured.coord;
+    let coord_is_exact = Boolean(structured.coord_is_exact);
     if (!coord) {
       for (const obj of ldObjects) {
         const geo = obj?.geo || obj?.itemOffered?.geo;
         if (geo?.latitude && geo?.longitude) {
           coord = { lat: Number(geo.latitude), lon: Number(geo.longitude) };
+          coord_is_exact = Boolean(obj?.address?.streetAddress || obj?.itemOffered?.address?.streetAddress);
           break;
         }
       }
     }
 
-    const monthly_copro_charges = parseCoproCharges(bodyText, structured);
-    const annual_property_tax = parsePropertyTax(bodyText, structured);
-    const energyBill = parseEnergyBill(bodyText, structured);
+    const monthly_copro_charges = parseCoproCharges(analysisText, structured);
+    const annual_property_tax = parsePropertyTax(analysisText, structured);
+    const energyBill = parseEnergyBill(analysisText, structured);
 
-    const brsFeeMatch = bodyText.match(/redevance\s+(?:fonci[èe]re|brs|ofs)[^€\n]{0,30}?(\d{2,3}(?:[.,]\d{1,2})?)\s*€/i);
+    const brsFeeMatch = analysisText.match(/redevance\s+(?:fonci[èe]re|brs|ofs)[^€\n]{0,30}?(\d{2,3}(?:[.,]\d{1,2})?)\s*€/i);
     const monthly_brs_fee = brsFeeMatch ? brsFeeMatch[1].replace(',', '.') : null;
 
     const title = buildCleanTitle(rawTitle, {
@@ -1085,6 +1495,37 @@
       district,
       postal_code,
     });
+
+    const balconyFromText = detectFeatureInText(
+      analysisText,
+      /\b(balcon|terrasse|loggia|jardin\s+privatif|jardin)\b/i,
+      /(?:ext[ée]rieur|balcon|terrasse)\s*[:\n]\s*(?:aucun|non)\b|\b(?:sans|pas\s+de|ni)\s+(?:balcon|terrasse|ext[ée]rieur)\b/i
+    );
+    const elevatorFromText = detectFeatureInText(
+      analysisText,
+      /\b(?:avec\s+ascenseur|ascenseur\s*[:\n]\s*oui|desservi\s+par\s+(?:un\s+)?ascenseur|immeuble\s+avec\s+ascenseur)\b/i,
+      /ascenseur\s*[:\n]\s*(?:non|aucun|0)\b|\b(?:sans|pas\s+d['’]|ni)\s*ascenseur\b/i
+    );
+    const parkingFromText = detectFeatureInText(
+      analysisText,
+      /\b(?:place\s+de\s+parking|parking\s+(?:privatif|sous[\-\s]sol|couvert|inclus|[:\n]\s*(?:oui|[1-9]))|box\s+(?:ferm[ée]|inclus|en\s+sous[\-\s]sol)|garage\s+(?:ferm[ée]|privatif|inclus))\b/i,
+      /(?:parking|stationnement|places?\s+de\s+parking)\s*[:\n]\s*(?:non|aucun|0)\b|\b(?:sans|pas\s+de)\s+(?:parking|stationnement|garage)\b/i
+    );
+
+    const has_balcony_or_terrace =
+      structured.has_balcony !== null && structured.has_balcony !== undefined
+        ? Boolean(structured.has_balcony)
+        : Boolean(balconyFromText === true);
+    const has_elevator =
+      structured.has_elevator !== null && structured.has_elevator !== undefined
+        ? structured.has_elevator
+        : elevatorFromText;
+    const has_parking =
+      structured.has_parking !== null && structured.has_parking !== undefined
+        ? Boolean(structured.has_parking)
+        : Boolean(parkingFromText === true);
+
+    const storedDescription = (structured.description || bodyText).slice(0, 6000);
 
     return {
       title,
@@ -1099,6 +1540,7 @@
       postal_code,
       raw_address,
       coord,
+      coord_is_exact,
       dpe_letter: dpe.dpe_letter,
       dpe_kwh: dpe.dpe_kwh,
       ges_letter: dpe.ges_letter,
@@ -1107,19 +1549,16 @@
       dpe_date: null,
       floor,
       construction_year,
-      has_balcony_or_terrace:
-        structured.has_balcony || /\b(balcon|terrasse|loggia|jardin)\b/i.test(bodyText.slice(0, 8000)),
-      has_elevator:
-        structured.has_elevator ?? (/\bascenseur\b/i.test(bodyText.slice(0, 8000)) ? true : null),
-      has_parking:
-        structured.has_parking || /\b(parking|box|garage|stationnement)\b/i.test(bodyText.slice(0, 8000)),
+      has_balcony_or_terrace,
+      has_elevator,
+      has_parking,
       monthly_copro_charges,
       annual_property_tax,
       monthly_brs_fee,
       annual_energy_cost_min: energyBill.min,
       annual_energy_cost_max: energyBill.max,
-      description: bodyText.slice(0, 6000),
-      image_url: document.querySelector('meta[property="og:image"]')?.content || null,
+      description: storedDescription,
+      image_url: structured.image_url || document.querySelector('meta[property="og:image"]')?.content || null,
     };
   }
 
@@ -1225,6 +1664,23 @@
     retryTimer = setTimeout(() => scanAndCapture(false), 2600);
   }
 
+  if (typeof globalThis !== 'undefined' && globalThis.__MAXENCE_TEST_EXPORT__) {
+    globalThis.__MAXENCE_TEST_EXPORT__ = {
+      canonicalizeListingUrl,
+      extractLeboncoinFromNextData,
+      parseLeboncoinAttribute,
+      emptyStructuredResult,
+      stripSimilarAdsSections,
+      detectFeatureInText,
+      parseCoproCharges,
+      parsePropertyTax,
+      parseEnergyBill,
+      parsePostalAndCommune,
+      detectPropertyType,
+    };
+    return;
+  }
+
   // Si la section "Quartier" (adresse exacte) se charge paresseusement au scroll sur SeLoger, on enrichit automatiquement
   window.addEventListener(
     'scroll',
@@ -1244,8 +1700,7 @@
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.enabled) {
-      enabled = Boolean(changes.enabled.newValue);
-      if (enabled) scheduleScan();
+      applyEnabledChange(Boolean(changes.enabled.newValue), false);
     }
   });
 
@@ -1458,10 +1913,10 @@
       const buttons = Array.from(document.querySelectorAll('button, a[role="button"], span[role="button"]'));
       let clicked = 0;
       for (const btn of buttons) {
-        if (clicked >= 2) break;
-        const txt = (btn.innerText || btn.textContent || '').trim();
+        if (clicked >= 4) break;
+        const txt = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim();
         if (
-          /^(voir\s+plus|lire\s+la\s+suite|afficher\s+plus|afficher\s+la\s+suite|en\s+savoir\s+plus\s+sur\s+ce\s+bien|voir\s+toute\s+la\s+description)$/i.test(
+          /^(voir\s+plus|voir\s+tous\s+les\s+crit[èe]res|afficher\s+tous\s+les\s+crit[èe]res|lire\s+la\s+suite|afficher\s+plus|afficher\s+la\s+suite|en\s+savoir\s+plus\s+sur\s+ce\s+bien|voir\s+toute\s+la\s+description)$/i.test(
             txt
           )
         ) {
@@ -1487,16 +1942,19 @@
     if (detectCaptchaOnPage()) {
       return { captcha: true, captured: false };
     }
-    // Défilement doux pour déclencher le chargement paresseux de "Détails du prix", "Charges futures" et "Quartier"
+    // Défilement doux pour déclencher le chargement paresseux de "Détails du prix", "Critères", "Charges futures" et "Quartier"
     const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     if (maxScroll > 200) {
-      window.scrollTo({ top: Math.round(maxScroll * 0.42), behavior: 'smooth' });
+      window.scrollTo({ top: Math.round(maxScroll * 0.38), behavior: 'smooth' });
       await new Promise((r) => setTimeout(r, 600));
       if (expandDescriptionIfTruncated()) {
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 400));
       }
       window.scrollTo({ top: Math.round(maxScroll * 0.72), behavior: 'smooth' });
       await new Promise((r) => setTimeout(r, 850));
+      if (expandDescriptionIfTruncated()) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
     } else {
       expandDescriptionIfTruncated();
       await new Promise((r) => setTimeout(r, 500));
@@ -1545,9 +2003,42 @@
     });
   }
 
+  function applyEnabledChange(nextEnabled, immediate = false) {
+    enabled = Boolean(nextEnabled);
+    clearTimeout(timer);
+    clearTimeout(retryTimer);
+    clearTimeout(scrollTimer);
+    if (!enabled) {
+      document.getElementById('maxence-immo-toast-host')?.remove();
+      return;
+    }
+    lastCapturedKey = null;
+    if (immediate) {
+      scanAndCapture(false);
+      retryTimer = setTimeout(() => scanAndCapture(false), 1800);
+    } else {
+      scheduleScan();
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === 'ENABLED_CHANGED') {
+      applyEnabledChange(Boolean(msg.enabled), true);
+      sendResponse({ ok: true, enabled });
+      return;
+    }
+    if (msg?.type === 'TAB_URL_CHANGED') {
+      if (msg.url && msg.url !== lastObservedHref) {
+        lastObservedHref = msg.url;
+        lastCapturedKey = null;
+        if (enabled) scheduleScan();
+      }
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg?.type === 'FORCE_CAPTURE') {
-      scanAndCapture(true);
+      expandDescriptionIfTruncated();
+      setTimeout(() => scanAndCapture(true), 220);
       sendResponse({ ok: true });
       return;
     }
@@ -1612,19 +2103,16 @@
     }
   });
 
-  // Support SPA complet (Leboncoin, Bien'ici, SeLoger)
-  const origPush = history.pushState;
-  history.pushState = function (...args) {
-    const ret = origPush.apply(this, args);
-    scheduleScan();
-    return ret;
-  };
-  const origReplace = history.replaceState;
-  history.replaceState = function (...args) {
-    const ret = origReplace.apply(this, args);
-    scheduleScan();
-    return ret;
-  };
-  window.addEventListener('popstate', scheduleScan);
-  window.addEventListener('hashchange', scheduleScan);
+  // Détection SPA réelle (fonctionne en Isolated World MV3 sur Leboncoin / SeLoger / Bien'ici)
+  let lastObservedHref = window.location.href;
+  function checkHrefChange() {
+    if (window.location.href !== lastObservedHref) {
+      lastObservedHref = window.location.href;
+      lastCapturedKey = null;
+      if (enabled) scheduleScan();
+    }
+  }
+  setInterval(checkHrefChange, 700);
+  window.addEventListener('popstate', checkHrefChange);
+  window.addEventListener('hashchange', checkHrefChange);
 })();

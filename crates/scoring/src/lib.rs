@@ -34,62 +34,152 @@ fn normalize_floor_token(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn addresses_conflict(a: Option<&str>, b: Option<&str>) -> bool {
+fn extract_leading_street_number(s: &str) -> Option<u32> {
+    let trimmed = s.trim_start();
+    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 4 {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+fn address_street_tokens(s: &str, commune: &str) -> Vec<String> {
+    let commune_words: Vec<String> = commune
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(String::from)
+        .collect();
+
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            if w.len() < 3 {
+                return false;
+            }
+            // Exclure les codes postaux 5 chiffres et les numéros purs
+            if w.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            // Exclure les mots appartenant au nom de la commune
+            if commune_words.iter().any(|cw| cw == *w) {
+                return false;
+            }
+            !matches!(
+                *w,
+                "rue"
+                    | "avenue"
+                    | "ave"
+                    | "boulevard"
+                    | "allee"
+                    | "allée"
+                    | "impasse"
+                    | "place"
+                    | "chemin"
+                    | "route"
+                    | "villa"
+                    | "square"
+                    | "cours"
+                    | "quai"
+                    | "passage"
+                    | "sentier"
+                    | "voie"
+                    | "mail"
+                    | "parvis"
+                    | "esplanade"
+                    | "faubourg"
+                    | "cite"
+                    | "cité"
+                    | "les"
+                    | "des"
+                    | "sur"
+                    | "sous"
+                    | "aux"
+                    | "bis"
+                    | "ter"
+                    | "saint"
+                    | "sainte"
+                    | "general"
+                    | "général"
+                    | "marechal"
+                    | "maréchal"
+                    | "docteur"
+                    | "president"
+                    | "président"
+                    | "jean"
+                    | "charles"
+                    | "louis"
+                    | "pierre"
+                    | "paul"
+                    | "henri"
+                    | "victor"
+                    | "jules"
+                    | "leon"
+                    | "léon"
+                    | "marcel"
+                    | "georges"
+                    | "roger"
+                    | "maurice"
+                    | "andre"
+                    | "andré"
+                    | "rene"
+                    | "rené"
+                    | "marne"
+                    | "seine"
+                    | "paris"
+                    | "noisy"
+                    | "grand"
+                    | "sec"
+                    | "champs"
+                    | "france"
+                    | "cedex"
+            )
+        })
+        .map(String::from)
+        .collect()
+}
+
+fn addresses_conflict(a: Option<&str>, b: Option<&str>, commune_a: &str, commune_b: &str) -> bool {
     let (Some(sa), Some(sb)) = (a.map(str::trim), b.map(str::trim)) else {
         return false;
     };
     if sa.len() < 4 || sb.len() < 4 {
         return false;
     }
-    let tokens = |s: &str| -> Vec<String> {
-        s.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| {
-                w.len() >= 3
-                    && !matches!(
-                        *w,
-                        "rue"
-                            | "avenue"
-                            | "ave"
-                            | "boulevard"
-                            | "allée"
-                            | "allee"
-                            | "impasse"
-                            | "place"
-                            | "chemin"
-                            | "route"
-                            | "villa"
-                            | "square"
-                            | "cours"
-                            | "les"
-                            | "des"
-                            | "sur"
-                            | "sous"
-                            | "marne"
-                            | "paris"
-                            | "noisy"
-                            | "grand"
-                            | "sec"
-                            | "champs"
-                    )
-            })
-            .map(String::from)
-            .collect()
-    };
-    let ta = tokens(sa);
-    let tb = tokens(sb);
+    let ta = address_street_tokens(sa, commune_a);
+    let tb = address_street_tokens(sb, commune_b);
     if ta.is_empty() || tb.is_empty() {
         return false;
     }
     // Conflit avéré si aucun mot distinctif de rue/quartier n'est partagé
-    !ta.iter().any(|w| tb.contains(w))
+    if !ta.iter().any(|w| tb.contains(w)) {
+        return true;
+    }
+    // Même rue mais numéros clairement différents (> 2 d'écart) = deux immeubles distincts
+    if let (Some(na), Some(nb)) = (
+        extract_leading_street_number(sa),
+        extract_leading_street_number(sb),
+    ) {
+        if na.abs_diff(nb) > 2 {
+            return true;
+        }
+    }
+    false
 }
 
-fn addresses_match(a: Option<&str>, b: Option<&str>) -> bool {
+fn addresses_match(a: Option<&str>, b: Option<&str>, commune_a: &str, commune_b: &str) -> bool {
     let (Some(sa), Some(sb)) = (a.map(str::trim), b.map(str::trim)) else {
         return false;
     };
-    sa.len() >= 4 && sb.len() >= 4 && !addresses_conflict(Some(sa), Some(sb))
+    if sa.len() < 4 || sb.len() < 4 {
+        return false;
+    }
+    let ta = address_street_tokens(sa, commune_a);
+    let tb = address_street_tokens(sb, commune_b);
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    !addresses_conflict(Some(sa), Some(sb), commune_a, commune_b)
 }
 
 /// Vérifie de manière stricte si une annonce entrante (avec une URL différente) est réellement
@@ -150,7 +240,12 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
             return false;
         }
     }
-    if addresses_conflict(existing.raw_address.as_deref(), incoming.raw_address.as_deref()) {
+    if addresses_conflict(
+        existing.raw_address.as_deref(),
+        incoming.raw_address.as_deref(),
+        &existing.commune,
+        &incoming.commune,
+    ) {
         return false;
     }
 
@@ -191,7 +286,12 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
         }
         _ => false,
     };
-    let addr_match = addresses_match(existing.raw_address.as_deref(), incoming.raw_address.as_deref());
+    let addr_match = addresses_match(
+        existing.raw_address.as_deref(),
+        incoming.raw_address.as_deref(),
+        &existing.commune,
+        &incoming.commune,
+    );
 
     // Fusion autorisée uniquement avec une preuve forte d'identité commune :
     // - inter-portails (ex: SeLoger vs Leboncoin) + DPE connu identique (ou adresse identique)
@@ -201,6 +301,29 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
     } else {
         (dpe_exact && (kwh_exact || addr_match)) || (addr_match && price_diff_pct <= 1.5)
     }
+}
+
+fn contains_apartment_code(text: &str, code: &str) -> bool {
+    // Exclut les trimestres de livraison ("livraison t2 2027", "t1 2026") et lignes de tramway ("tram t1", "tramway t2")
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (i, w) in words.iter().enumerate() {
+        if *w != code {
+            continue;
+        }
+        let prev = i.checked_sub(1).and_then(|idx| words.get(idx)).copied().unwrap_or("");
+        let next = words.get(i + 1).copied().unwrap_or("");
+        if matches!(prev, "livraison" | "tram" | "tramway" | "ligne" | "trimestre") {
+            continue;
+        }
+        if next.len() == 4 && next.starts_with("20") && next.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 /// Vérifie rigoureusement le critère « 1 chambre » (T2 véritable).
@@ -248,14 +371,27 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
             }
             return (true, "T2 (2 pièces) compatible critère 1 chambre.".to_string());
         }
-        if rooms == 3 && text.contains("1 chambre") {
-            return (true, "3 pièces configuré avec 1 chambre.".to_string());
+        if rooms >= 3 {
+            if text.contains("1 chambre") || text.contains("une chambre") {
+                return (true, format!("{} pièces configuré avec 1 chambre.", rooms));
+            }
+            return (
+                false,
+                format!(
+                    "{} pièces déclaré (probablement 2 chambres ou plus — vérifier le plan).",
+                    rooms
+                ),
+            );
         }
     }
 
-    if text.contains("1 chambre") || text.contains("une chambre") || text.contains("t2") || text.contains("f2") {
+    if text.contains("1 chambre")
+        || text.contains("une chambre")
+        || contains_apartment_code(&text, "t2")
+        || contains_apartment_code(&text, "f2")
+    {
         (true, "1 chambre / T2 détecté dans la description.".to_string())
-    } else if text.contains("studio") || text.contains("t1") {
+    } else if text.contains("studio") || contains_apartment_code(&text, "t1") {
         (false, "Studio / T1 détecté.".to_string())
     } else {
         (
@@ -512,11 +648,37 @@ pub fn score_listing(
             }
         }
         None => {
-            warnings.push("Temps de marche exact non confirmé (adresse masquée dans l'annonce).".to_string());
-            phone_questions.push(
-                "Quelle est la rue exacte (ou le numéro DPE à 13 chiffres) pour vérifier le temps de marche réel ?".to_string()
-            );
-            55.0
+            if let (Some(min_w), Some(max_w)) = (listing.geo.walk_minutes_min, listing.geo.walk_minutes_max) {
+                phone_questions.push(
+                    "Quelle est l'adresse exacte parmi les candidats DPE ADEME pour confirmer le temps de marche ?".to_string()
+                );
+                let max_ok = profile.max_walk_minutes as f64;
+                if max_w <= max_ok {
+                    strengths.push(format!(
+                        "Tous les candidats DPE sont entre {:.0} et {:.0} min à pied (≤ {} min)",
+                        min_w, max_w, profile.max_walk_minutes
+                    ));
+                    80.0
+                } else if min_w <= max_ok {
+                    warnings.push(format!(
+                        "Fourchette estimée entre {:.0} et {:.0} min à pied : confirmer la rue exacte.",
+                        min_w, max_w
+                    ));
+                    58.0
+                } else {
+                    warnings.push(format!(
+                        "Candidats DPE estimés entre {:.0} et {:.0} min (> {} min).",
+                        min_w, max_w, profile.max_walk_minutes
+                    ));
+                    25.0
+                }
+            } else {
+                warnings.push("Temps de marche exact non confirmé (adresse masquée dans l'annonce).".to_string());
+                phone_questions.push(
+                    "Quelle est la rue exacte (ou le numéro DPE à 13 chiffres) pour vérifier le temps de marche réel ?".to_string()
+                );
+                55.0
+            }
         }
     };
 
@@ -525,6 +687,7 @@ pub fn score_listing(
         Some(p) => {
             let hcsf = p.debt_ratio_pct.to_f64().unwrap_or(40.0);
             let effort = p.total_effort_ratio_pct.to_f64().unwrap_or(hcsf);
+            let rfr_blocked = p.warnings.iter().any(|w| w.starts_with("Non éligible"));
             if p.financeable && effort <= 32.0 {
                 strengths.push(format!(
                     "Confortablement finançable (HCSF {:.1} % · tout compris {:.0} €/mois soit {:.1} %)",
@@ -543,12 +706,27 @@ pub fn score_listing(
                     hcsf, effort, p.total_monthly_housing_cost
                 ));
                 68.0
+            } else if rfr_blocked {
+                warnings.push("Hors plafond de revenus RFR (BRS / TVA 5,5 %).".to_string());
+                15.0
             } else if hcsf <= 35.0 && !p.budget_ok {
                 warnings.push(format!(
                     "OK banque HCSF ({:.1} %), MAIS hors budget propriétaire tout compris ({:.0} €/mois dont {:.0} € de charges TF/copro/MRH/entretien).",
                     hcsf, p.total_monthly_housing_cost, p.total_owner_charges_monthly
                 ));
                 44.0
+            } else if hcsf <= 35.0 && !p.usury_ok {
+                warnings.push(format!(
+                    "TAEG ({:.2} %) au-dessus du taux d'usure : délégation d'assurance nécessaire.",
+                    p.taeg_pct
+                ));
+                48.0
+            } else if hcsf <= 35.0 {
+                warnings.push(format!(
+                    "Reste à vivre réel ({:.0} €/mois) sous le seuil prudent Île-de-France malgré un HCSF à {:.1} %.",
+                    p.reste_a_vivre, hcsf
+                ));
+                42.0
             } else if hcsf <= 37.0 {
                 warnings.push(format!(
                     "Légèrement hors capacité HCSF ({:.1} % · {:.0} €/mois tout compris) : négociable ou apport à ajuster.",
@@ -665,8 +843,8 @@ pub fn score_listing(
     if listing.monthly_copro_charges.is_none() {
         phone_questions.push("Quel est le montant exact des charges mensuelles de copropriété et que comprennent-elles (chauffage/eau) ?".to_string());
     }
-    if listing.annual_property_tax.is_none() {
-        phone_questions.push("Quel est le montant de la dernière taxe foncière ?".to_string());
+    if listing.annual_property_tax.is_none() || listing.annual_property_tax_is_estimated {
+        phone_questions.push("Quel est le montant exact de la dernière taxe foncière ?".to_string());
     }
     phone_questions.push("Y a-t-il des travaux importants votés ou prévus en AG (ravalement, toiture, ascenseur) ?".to_string());
     let risk_raw = risk_raw.clamp(0.0, 100.0);
@@ -768,6 +946,7 @@ mod tests {
             has_parking: false,
             monthly_copro_charges: None,
             annual_property_tax: None,
+            annual_property_tax_is_estimated: false,
             monthly_brs_fee: None,
             annual_energy_cost_min: None,
             annual_energy_cost_max: None,
@@ -838,6 +1017,7 @@ mod tests {
             postal_code: "93160".to_string(),
             raw_address: addr.map(String::from),
             coord: None,
+            coord_is_exact: false,
             dpe_letter: dpe.map(String::from),
             dpe_kwh: kwh,
             ges_letter: None,
@@ -898,6 +1078,33 @@ mod tests {
         );
         assert!(!is_strict_duplicate(&existing, &diff_street));
 
+        // 2b. Deux rues distinctes à Montreuil contenant toutes deux "93100 Montreuil" -> JAMAIS fusionner !
+        let mut montreuil_a = sample_listing(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(210000),
+            42.0,
+            Some("D"),
+            None,
+            None,
+            Some("14 rue Victor Hugo, 93100 Montreuil"),
+        );
+        montreuil_a.commune = "Montreuil".to_string();
+        montreuil_a.postal_code = "93100".to_string();
+        let mut montreuil_b = sample_payload(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(211000),
+            42.0,
+            Some("D"),
+            None,
+            None,
+            Some("88 boulevard Chanzy, 93100 Montreuil"),
+        );
+        montreuil_b.commune = "Montreuil".to_string();
+        montreuil_b.postal_code = "93100".to_string();
+        assert!(!is_strict_duplicate(&montreuil_a, &montreuil_b));
+
         // 3. Même immeuble mais étage différent -> JAMAIS fusionner
         let diff_floor = sample_payload(
             "Leboncoin",
@@ -946,5 +1153,18 @@ mod tests {
             Some("Rue de l'Université"),
         );
         assert!(is_strict_duplicate(&existing, &cross_portal_dup));
+
+        // 6. evaluate_one_bedroom ne doit pas confondre "livraison T2 2027" sur un studio ni approuver un 3 pièces sans mention 1 chambre
+        let mut studio_vefa = sample_payload("SeLoger", PropertyType::NeufVefa, dec!(180000), 28.0, None, None, None, None);
+        studio_vefa.rooms = None;
+        studio_vefa.bedrooms = None;
+        studio_vefa.title = "Studio neuf livraison T2 2027".to_string();
+        assert!(!evaluate_one_bedroom(&studio_vefa).0);
+
+        let mut three_rooms = sample_payload("Leboncoin", PropertyType::Ancien, dec!(220000), 55.0, None, None, None, None);
+        three_rooms.rooms = Some(3);
+        three_rooms.bedrooms = None;
+        three_rooms.title = "Appartement 3 pièces lumineux".to_string();
+        assert!(!evaluate_one_bedroom(&three_rooms).0);
     }
 }

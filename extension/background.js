@@ -3,17 +3,22 @@ const DEFAULT_ENDPOINT = 'http://127.0.0.1:8787';
 let activeCrawl = null;
 
 async function updateBadge(enabled) {
-  await chrome.action.setBadgeText({ text: enabled ? 'ON' : 'OFF' });
-  await chrome.action.setBadgeBackgroundColor({
-    color: enabled ? '#18794E' : '#64748B',
-  });
+  try {
+    await chrome.action.setBadgeText({ text: enabled ? 'ON' : 'OFF' });
+    await chrome.action.setBadgeBackgroundColor({
+      color: enabled ? '#18794E' : '#64748B',
+    });
+  } catch (_) {}
 }
+
+// Synchroniser immédiatement le badge à chaque réveil du service worker MV3
+chrome.storage.local.get(['enabled']).then(({ enabled }) => updateBadge(Boolean(enabled))).catch(() => {});
 
 chrome.runtime.onInstalled.addListener(async () => {
   const stored = await chrome.storage.local.get(['enabled', 'endpoint']);
   const enabled = Boolean(stored.enabled);
   if (!stored.endpoint) {
-    await chrome.storage.local.set({ endpoint: DEFAULT_ENDPOINT, enabled: false });
+    await chrome.storage.local.set({ endpoint: DEFAULT_ENDPOINT, enabled });
   }
   await updateBadge(enabled);
 });
@@ -27,6 +32,85 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.enabled) {
     updateBadge(Boolean(changes.enabled.newValue));
   }
+});
+
+function isCapturableUrl(rawUrl) {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function sendOrReinjectMessage(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch (_) {
+    // Le content script peut être orphelin après un rechargement de l'extension : on le réinjecte proprement
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js'],
+      });
+      await sleep(280);
+      return await chrome.tabs.sendMessage(tabId, message);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+async function handleSetEnabled(nextEnabled) {
+  const isOn = Boolean(nextEnabled);
+  await chrome.storage.local.set({ enabled: isOn });
+  await updateBadge(isOn);
+
+  // Notifier tous les onglets web ouverts (et réinjecter l'onglet actif si orphelin en mode ON)
+  let activeTabId = null;
+  try {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active?.id && isCapturableUrl(active.url)) {
+      activeTabId = active.id;
+    }
+  } catch (_) {}
+
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const tab of tabs) {
+      if (!tab.id || !isCapturableUrl(tab.url)) continue;
+      if (isOn && tab.id === activeTabId) {
+        await sendOrReinjectMessage(tab.id, { type: 'ENABLED_CHANGED', enabled: true });
+      } else {
+        chrome.tabs.sendMessage(tab.id, { type: 'ENABLED_CHANGED', enabled: isOn }).catch(() => {});
+      }
+    }
+  } catch (_) {}
+}
+
+async function handleForceCaptureActiveTab() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab?.id || !isCapturableUrl(tab.url)) return false;
+  await sendOrReinjectMessage(tab.id, { type: 'FORCE_CAPTURE' });
+  return true;
+}
+
+// Détection SPA fiable au niveau navigateur (contourne l'Isolated World sur Leboncoin / SeLoger / Bien'ici)
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!changeInfo.url && changeInfo.status !== 'complete') return;
+  const targetUrl = changeInfo.url || tab?.url || '';
+  if (!isCapturableUrl(targetUrl)) return;
+  // Ne pas interférer avec les onglets de la fenêtre de collecte assistée
+  if (activeCrawl && tab?.windowId === activeCrawl.windowId) return;
+
+  chrome.storage.local.get(['enabled']).then(({ enabled }) => {
+    if (!enabled) return;
+    chrome.tabs
+      .sendMessage(tabId, { type: 'TAB_URL_CHANGED', url: targetUrl })
+      .catch(() => {});
+  });
 });
 
 chrome.windows.onRemoved.addListener((winId) => {
@@ -43,6 +127,18 @@ chrome.windows.onRemoved.addListener((winId) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'SET_ENABLED') {
+    handleSetEnabled(msg.enabled)
+      .then(() => sendResponse({ ok: true, enabled: Boolean(msg.enabled) }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+  if (msg?.type === 'FORCE_CAPTURE_ACTIVE_TAB') {
+    handleForceCaptureActiveTab()
+      .then((ok) => sendResponse({ ok }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
   if (msg?.type === 'INGEST_LISTING') {
     handleIngest(msg.payload)
       .then((res) => sendResponse({ ok: true, data: res }))
@@ -56,7 +152,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg?.type === 'START_CRAWL_JOB' && msg.jobId) {
-    startCrawlJob(msg.jobId, msg.endpoint || DEFAULT_ENDPOINT, sender?.tab?.id)
+    startCrawlJob(msg.jobId, msg.endpoint || DEFAULT_ENDPOINT, sender?.tab?.id, msg.localToken || '')
       .then(() => sendResponse({ ok: true }))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
@@ -69,6 +165,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
+async function getAuthHeaders(extra = {}, explicitToken = null) {
+  let token = explicitToken && explicitToken.trim() ? explicitToken.trim() : '';
+  if (!token) {
+    const stored = await chrome.storage.local.get(['localToken']);
+    token = (stored.localToken || '').trim();
+  }
+  const headers = { ...extra };
+  if (token) {
+    headers['X-Local-Token'] = token;
+  }
+  return headers;
+}
+
 async function handleHealth() {
   const { endpoint } = await chrome.storage.local.get(['endpoint']);
   const base = (endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
@@ -80,10 +189,7 @@ async function handleHealth() {
 async function handleIngest(payload) {
   const { endpoint, localToken } = await chrome.storage.local.get(['endpoint', 'localToken']);
   const base = (endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
-  const headers = { 'Content-Type': 'application/json' };
-  if (localToken && localToken.trim()) {
-    headers['X-Local-Token'] = localToken.trim();
-  }
+  const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, localToken);
   const resp = await fetch(`${base}/api/listings/ingest`, {
     method: 'POST',
     headers,
@@ -120,9 +226,10 @@ async function reportCrawlStatus(ctx, patch) {
   if (!ctx) return;
   Object.assign(ctx.job, patch);
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, ctx.localToken);
     const resp = await fetch(`${ctx.base}/api/crawl/${encodeURIComponent(ctx.job.id)}/status`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(patch),
     });
     if (resp.ok) {
@@ -138,7 +245,10 @@ async function reportCrawlStatus(ctx, patch) {
 async function syncRemoteControl(ctx) {
   if (!ctx || ctx.windowClosed) return 'stopped';
   try {
-    const resp = await fetch(`${ctx.base}/api/crawl/${encodeURIComponent(ctx.job.id)}`);
+    const headers = await getAuthHeaders({}, ctx.localToken);
+    const resp = await fetch(`${ctx.base}/api/crawl/${encodeURIComponent(ctx.job.id)}`, {
+      headers,
+    });
     if (resp.ok) {
       const detail = await resp.json();
       const st = detail?.job?.status;
@@ -166,9 +276,10 @@ async function handleCrawlHudAction(action) {
     ctx.stopRequested = true;
   }
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, ctx.localToken);
     await fetch(`${ctx.base}/api/crawl/${encodeURIComponent(ctx.job.id)}/control`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ action }),
     });
   } catch (_) {}
@@ -255,17 +366,23 @@ async function waitWhilePaused(ctx, tabId) {
   return false;
 }
 
-async function startCrawlJob(jobId, endpoint, launchTabId) {
+async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
   const base = (endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
-  const resp = await fetch(`${base}/api/crawl/${encodeURIComponent(jobId)}`);
+  const cleanPassed = String(passedToken || '').trim();
+  if (cleanPassed) {
+    await chrome.storage.local.set({ localToken: cleanPassed, endpoint: base });
+  }
+  const headers = await getAuthHeaders({}, cleanPassed);
+  const resp = await fetch(`${base}/api/crawl/${encodeURIComponent(jobId)}`, { headers });
   if (!resp.ok) throw new Error(`Collecte introuvable (HTTP ${resp.status})`);
   const detail = await resp.json();
 
+  const resolvedToken = (detail.local_token || cleanPassed || '').trim();
   // Auto-appairage du jeton local si non encore configuré dans l'extension
-  if (detail.local_token) {
+  if (resolvedToken) {
     const stored = await chrome.storage.local.get(['localToken']);
-    if (!stored.localToken || !stored.localToken.trim()) {
-      await chrome.storage.local.set({ localToken: detail.local_token, endpoint: base });
+    if (!stored.localToken || stored.localToken.trim() !== resolvedToken) {
+      await chrome.storage.local.set({ localToken: resolvedToken, endpoint: base });
     }
   }
 
@@ -291,6 +408,7 @@ async function startCrawlJob(jobId, endpoint, launchTabId) {
 
   const ctx = {
     base,
+    localToken: resolvedToken,
     windowId: win.id,
     searchTabId,
     activeTabId: searchTabId,

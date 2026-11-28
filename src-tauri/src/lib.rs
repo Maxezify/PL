@@ -26,10 +26,27 @@ pub fn run() {
 
             // Démarre le moteur Rust + serveur local 127.0.0.1:8787 avant d'ouvrir la fenêtre WebView2
             let bound_addr = tauri::async_runtime::block_on(async move {
-                let (addr, _handle) = maxence_immo_server::start_server(db_path, port)
-                    .await
-                    .expect("Impossible de démarrer le moteur local Maxence-Immo sur 127.0.0.1");
-                addr
+                match maxence_immo_server::start_server(db_path.clone(), port).await {
+                    Ok((addr, _handle)) => addr,
+                    Err(_) => {
+                        // Si le port 8787 est déjà occupé par une instance Maxence-Immo existante, on s'y reconnecte
+                        // sinon on démarre proprement sur un port local disponible.
+                        let existing = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                        if std::net::TcpStream::connect_timeout(
+                            &existing,
+                            std::time::Duration::from_millis(300),
+                        )
+                        .is_ok()
+                        {
+                            existing
+                        } else {
+                            let (addr, _handle) = maxence_immo_server::start_server(db_path, 0)
+                                .await
+                                .expect("Impossible de démarrer le moteur local Maxence-Immo");
+                            addr
+                        }
+                    }
+                }
             });
 
             let url: tauri::Url = format!("http://{}", bound_addr)

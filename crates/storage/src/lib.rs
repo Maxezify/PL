@@ -164,8 +164,9 @@ impl Storage {
         let mut out = Vec::new();
         for r in rows {
             let s = r?;
-            if let Ok(item) = serde_json::from_str::<Listing>(&s) {
-                out.push(item);
+            match serde_json::from_str::<Listing>(&s) {
+                Ok(item) => out.push(item),
+                Err(err) => eprintln!("[storage] Annonce JSON invalide ignorée : {}", err),
             }
         }
         Ok(out)
@@ -335,8 +336,9 @@ impl Storage {
         let mut out = Vec::new();
         for r in rows {
             let s = r?;
-            if let Ok(item) = serde_json::from_str::<ChecklistItem>(&s) {
-                out.push(item);
+            match serde_json::from_str::<ChecklistItem>(&s) {
+                Ok(item) => out.push(item),
+                Err(err) => eprintln!("[storage] Élément checklist JSON invalide ignoré : {}", err),
             }
         }
         Ok(out)
@@ -423,7 +425,12 @@ impl Storage {
         }
 
         tx.execute("DELETE FROM checklist", [])?;
-        for (idx, item) in bundle.checklist.iter().enumerate() {
+        let checklist_to_store: Vec<ChecklistItem> = if bundle.checklist.is_empty() {
+            default_lbp_checklist()
+        } else {
+            bundle.checklist.clone()
+        };
+        for (idx, item) in checklist_to_store.iter().enumerate() {
             let json = serde_json::to_string(item)?;
             tx.execute(
                 "INSERT INTO checklist (id, sort_order, payload_json) VALUES (?1, ?2, ?3)",

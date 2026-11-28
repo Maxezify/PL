@@ -1,7 +1,8 @@
 use anyhow::Result;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
@@ -35,12 +36,15 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -95,6 +99,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub crawl_jobs: Arc<tokio::sync::RwLock<HashMap<String, CrawlJob>>>,
     pub tax_cache: Arc<tokio::sync::RwLock<HashMap<String, MunicipalTaxInfo>>>,
+    pub isochrone_sync_running: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -145,8 +150,22 @@ impl AppState {
         let weights = self.storage.get_weights()?;
         let stations = self.build_stations_with_cache();
         let listings = self.storage.list_listings()?;
+        let speed_m_per_min = (profile.walking_speed_kmh.clamp(3.5, 6.0) * 1000.0) / 60.0;
 
         for mut listing in listings {
+            if matches!(
+                listing.geo.confidence,
+                maxence_immo_domain::AddressConfidence::Exact
+                    | maxence_immo_domain::AddressConfidence::AdemeResolved
+            ) {
+                if let Some(dist_m) = listing.geo.walk_distance_m {
+                    let mins = ((dist_m as f64) / speed_m_per_min * 10.0).round() / 10.0;
+                    listing.geo.walk_minutes = Some(mins);
+                    listing.geo.walk_minutes_min = Some(mins);
+                    listing.geo.walk_minutes_max = Some(mins);
+                    listing.geo.within_10_min = Some(mins <= profile.max_walk_minutes as f64);
+                }
+            }
             if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
                 if let Some(st) = stations.iter().find(|s| s.id == st_id) {
                     listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
@@ -167,9 +186,38 @@ impl AppState {
     }
 }
 
+fn is_allowed_cors_origin(origin: &str) -> bool {
+    origin.starts_with("http://127.0.0.1:")
+        || origin == "http://127.0.0.1"
+        || origin.starts_with("http://localhost:")
+        || origin == "http://localhost"
+        || origin == "http://tauri.localhost"
+        || origin == "tauri://localhost"
+        || origin.starts_with("chrome-extension://")
+}
+
+async fn require_local_or_token(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, String)> {
+    let path = req.uri().path();
+    // /api/health reste accessible à l'extension pour afficher l'état de connexion
+    if path.starts_with("/api/") && path != "/api/health" && req.method() != Method::OPTIONS {
+        let expected = state.storage.get_local_token().map_err(internal_err)?;
+        check_extension_token(req.headers(), &expected)?;
+    }
+    Ok(next.run(req).await)
+}
+
 pub fn build_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(AllowOrigin::predicate(|origin, _| {
+            origin
+                .to_str()
+                .map(is_allowed_cors_origin)
+                .unwrap_or(false)
+        }))
         .allow_methods([
             Method::GET,
             Method::POST,
@@ -217,6 +265,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/crawl/:id/control", post(api_crawl_control))
         .route("/api/events", get(api_sse_events))
         .fallback(serve_ui_asset)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_local_or_token,
+        ))
         .layer(cors)
         .with_state(state)
 }
@@ -226,27 +278,30 @@ pub async fn start_server(
     db_path: PathBuf,
     port: u16,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
-    let data_dir = db_path
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let data_dir = match db_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
     ensure_extension_synced_on_startup(&data_dir);
     let storage = Arc::new(Storage::open(db_path)?);
     let (events_tx, _) = broadcast::channel::<String>(64);
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let bound = listener.local_addr()?;
+
     let state = AppState {
         storage,
         http: build_http_client(),
         events_tx,
-        port,
+        port: bound.port(),
         data_dir,
         crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        isochrone_sync_running: Arc::new(AtomicBool::new(false)),
     };
 
     let router = build_router(state);
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
     info!("Maxence-Immo local engine listening on http://{}", bound);
 
     let handle = tokio::spawn(async move {
@@ -284,13 +339,20 @@ async fn serve_ui_asset(uri: Uri) -> Response {
 
 fn check_extension_token(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, String)> {
     // Les appels internes depuis 127.0.0.1 / Tauri n'ont pas d'en-tête Origin externe ou correspondent au localhost.
-    // Les appels depuis une extension navigateur (chrome-extension://) ou un domaine externe doivent fournir X-Local-Token.
+    // Les appels depuis une extension navigateur (chrome-extension://) doivent fournir X-Local-Token.
+    // Toute autre origine externe est refusée (403).
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         let is_local_ui = origin.starts_with("http://127.0.0.1:")
             || origin.starts_with("http://localhost:")
             || origin == "http://tauri.localhost"
             || origin == "tauri://localhost";
         if !is_local_ui {
+            if !origin.starts_with("chrome-extension://") {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "Origine externe non autorisée.".to_string(),
+                ));
+            }
             let provided = headers
                 .get("x-local-token")
                 .and_then(|v| v.to_str().ok())
@@ -431,26 +493,55 @@ async fn api_sync_isochrones(
     let profile = state.storage.get_profile().map_err(internal_err)?;
     let stations = default_east_paris_stations();
     let total = stations.len();
+    if state
+        .isochrone_sync_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(Json(SyncIsochronesResponse {
+            started: false,
+            total_stations: total,
+        }));
+    }
+
     let walk_minutes = profile.max_walk_minutes.clamp(5, 15);
     let state_bg = state.clone();
 
     tokio::spawn(async move {
+        struct ResetFlag(Arc<AtomicBool>);
+        impl Drop for ResetFlag {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = ResetFlag(state_bg.isochrone_sync_running.clone());
+
+        let existing_cache = state_bg
+            .storage
+            .list_cached_isochrones()
+            .unwrap_or_default();
         let mut ign_ok = 0usize;
         for (idx, st) in stations.iter().enumerate() {
             if let Ok((geom, source)) =
                 fetch_ign_pedestrian_isochrone(&state_bg.http, st.coord, walk_minutes).await
             {
-                if source.starts_with("ign_") {
+                let is_ign = source.starts_with("ign_");
+                if is_ign {
                     ign_ok += 1;
                 }
-                let _ = state_bg
-                    .storage
-                    .upsert_cached_isochrone(&CachedStationIsochrone {
-                        station_id: st.id.clone(),
-                        isochrone_10m_geojson: geom,
-                        source,
-                        updated_at: Utc::now(),
-                    });
+                let already_has_valid_ign = existing_cache
+                    .iter()
+                    .any(|c| c.station_id == st.id && c.source.starts_with("ign_"));
+                if is_ign || !already_has_valid_ign {
+                    let _ = state_bg
+                        .storage
+                        .upsert_cached_isochrone(&CachedStationIsochrone {
+                            station_id: st.id.clone(),
+                            isochrone_10m_geojson: geom,
+                            source,
+                            updated_at: Utc::now(),
+                        });
+                }
             }
             state_bg.emit_event(
                 "isochrone_progress",
@@ -461,7 +552,7 @@ async fn api_sync_isochrones(
                     "ign_ok": ign_ok
                 }),
             );
-            // Respect strict de la limite IGN 5 req/s (250ms entre chaque appel)
+            // Respect strict de la limite IGN 5 req/s (260ms entre chaque appel)
             tokio::time::sleep(Duration::from_millis(260)).await;
         }
         state_bg.emit_event(
@@ -524,6 +615,7 @@ fn postal_code_to_insee_and_fallback(postal_code: &str) -> Option<MunicipalTaxFa
         "94360" => Some(MunicipalTaxFallback { insee: "94015", commune: "Bry-sur-Marne", tfb_pct: 35.40, teom_pct: 7.10 }),
         "94370" => Some(MunicipalTaxFallback { insee: "94071", commune: "Sucy-en-Brie", tfb_pct: 36.90, teom_pct: 7.40 }),
         "94380" => Some(MunicipalTaxFallback { insee: "94011", commune: "Bonneuil-sur-Marne", tfb_pct: 39.80, teom_pct: 7.50 }),
+        "94400" => Some(MunicipalTaxFallback { insee: "94081", commune: "Vitry-sur-Seine", tfb_pct: 35.80, teom_pct: 7.50 }),
         "94410" => Some(MunicipalTaxFallback { insee: "94069", commune: "Saint-Maurice", tfb_pct: 31.80, teom_pct: 7.00 }),
         "94420" => Some(MunicipalTaxFallback { insee: "94059", commune: "Le Plessis-Trévise", tfb_pct: 37.50, teom_pct: 7.30 }),
         "94430" => Some(MunicipalTaxFallback { insee: "94019", commune: "Chennevières-sur-Marne", tfb_pct: 38.10, teom_pct: 7.30 }),
@@ -719,9 +811,11 @@ async fn resolve_municipal_taxe_fonciere(
     commune: &str,
 ) -> MunicipalTaxInfo {
     let cp = postal_code.trim();
+    let commune_key = commune.trim().to_lowercase();
+    let composite_key = format!("{}::{}", cp, commune_key);
     if !cp.is_empty() {
         let cache = state.tax_cache.read().await;
-        if let Some(hit) = cache.get(cp) {
+        if let Some(hit) = cache.get(&composite_key) {
             return hit.clone();
         }
     }
@@ -813,10 +907,11 @@ async fn resolve_municipal_taxe_fonciere(
         source_label: "Référentiel DGFiP 2025 (hors-ligne)".to_string(),
     });
 
-    {
+    // Ne met en cache que les réponses DGFiP live (un échec réseau transitoire ne doit pas figer le fallback)
+    if final_info.live_dgfip {
         let mut cache = state.tax_cache.write().await;
         if !cp.is_empty() {
-            cache.insert(cp.to_string(), final_info.clone());
+            cache.insert(composite_key, final_info.clone());
         }
         if !final_info.insee_code.is_empty() {
             cache.insert(final_info.insee_code.clone(), final_info.clone());
@@ -1034,7 +1129,11 @@ pub fn infer_property_type_from_text(
         "frais de notaire réduits",
         "frais de notaire reduits",
         "frais de notaire offerts",
-        "livraison 202",
+        "livraison 2025",
+        "livraison 2026",
+        "livraison 2027",
+        "livraison 2028",
+        "livraison 2029",
         "livraison 203",
         "livraison t1",
         "livraison t2",
@@ -1043,13 +1142,24 @@ pub fn infer_property_type_from_text(
         "re 2020",
         "re2020",
         "prix direct promoteur",
-        "éligible ptz",
-        "eligible ptz",
-        "éligible au ptz",
-        "eligible au ptz",
     ];
 
+    let ptz_positive = ["éligible ptz", "eligible ptz", "éligible au ptz", "eligible au ptz"]
+        .iter()
+        .any(|m| {
+            clean_text.match_indices(m).any(|(idx, _)| {
+                let prefix_start = idx.saturating_sub(14);
+                let mut safe_start = prefix_start;
+                while safe_start < idx && !clean_text.is_char_boundary(safe_start) {
+                    safe_start += 1;
+                }
+                let prefix = &clean_text[safe_start..idx];
+                !prefix.contains("non ") && !prefix.contains("pas ")
+            })
+        });
+
     let is_new_text = new_markers.iter().any(|m| clean_text.contains(m))
+        || ptz_positive
         || contains_ascii_word(&clean_text, "vefa")
         || contains_ascii_word(&clean_text, "promoteur");
 
@@ -1090,6 +1200,7 @@ fn commune_for_postal_code(postal_code: &str) -> Option<&'static str> {
         "94360" => Some("Bry-sur-Marne"),
         "94370" => Some("Sucy-en-Brie"),
         "94380" => Some("Bonneuil-sur-Marne"),
+        "94400" => Some("Vitry-sur-Seine"),
         "94410" => Some("Saint-Maurice"),
         "94420" => Some("Le Plessis-Trévise"),
         "94430" => Some("Chennevières-sur-Marne"),
@@ -1262,8 +1373,33 @@ fn canonicalize_listing_url(raw: &str) -> String {
     };
     parsed.set_fragment(None);
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    if host.contains("seloger.com") && parsed.path().to_ascii_lowercase().contains("/annonce") {
+    let path_low = parsed.path().to_ascii_lowercase();
+    if (host.contains("seloger.com") && path_low.contains("/annonce"))
+        || (host.contains("leboncoin.fr") && path_low.starts_with("/ad/"))
+    {
         parsed.set_query(None);
+    } else if host.contains("bienici.com") || host.contains("selogerneuf.com") {
+        let kept: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| {
+                let kl = k.to_ascii_lowercase();
+                !kl.starts_with("utm_")
+                    && !kl.starts_with("at_")
+                    && kl != "fbclid"
+                    && kl != "gclid"
+                    && kl != "xtor"
+            })
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            parsed.set_query(None);
+        } else {
+            let mut pairs = parsed.query_pairs_mut();
+            pairs.clear();
+            for (k, v) in kept {
+                pairs.append_pair(&k, &v);
+            }
+        }
     }
     parsed.to_string()
 }
@@ -1292,7 +1428,22 @@ fn normalize_text_spaces(raw: &str) -> String {
         .join(" ")
 }
 
-/// Trouve le premier montant français (ex: `1 455 €`, `3 000 €`, `595 €`, `121,50 €`)
+fn normalize_french_number_token(tok: &str) -> String {
+    // Gère le séparateur de milliers par point ("1.080" -> "1080") tout en préservant "121,50" -> "121.50"
+    if tok.contains('.') && !tok.contains(',') {
+        let segs: Vec<&str> = tok.split('.').collect();
+        if segs.len() == 2
+            && (1..=2).contains(&segs[0].len())
+            && segs[1].len() == 3
+            && segs.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return format!("{}{}", segs[0], segs[1]);
+        }
+    }
+    tok.replace(',', ".")
+}
+
+/// Trouve le premier montant français (ex: `1 455 €`, `1.080 €`, `3 000 €`, `595 €`, `121,50 €`)
 /// dans une fenêtre de `max_bytes` octets, en ignorant les nombres non suivis de `€` (ex: année `2025`).
 fn parse_next_euro_amount(slice: &str, max_bytes: usize) -> Option<(f64, usize)> {
     let limit = slice
@@ -1330,10 +1481,10 @@ fn parse_next_euro_amount(slice: &str, max_bytes: usize) -> Option<(f64, usize)>
             if last_int.len() == 3 && (1..=2).contains(&prev.len()) && prev.bytes().all(|b| b.is_ascii_digit()) {
                 format!("{}{}", prev, last).replace(',', ".")
             } else {
-                last.replace(',', ".")
+                normalize_french_number_token(last)
             }
         } else if parts.len() == 1 {
-            parts[0].replace(',', ".")
+            normalize_french_number_token(parts[0])
         } else {
             String::new()
         };
@@ -1543,7 +1694,13 @@ pub fn extract_annual_tax_from_text(raw: &str) -> Option<Decimal> {
         let mut offset = 0;
         while let Some(pos) = low[offset..].find(anchor) {
             let start = offset + pos + anchor.len();
-            if let Some((amt, _)) = parse_next_euro_amount(&low[start..], 55) {
+            let mut slice = &low[start..];
+            for stop in ["charges", "copro", "loyer", "facture"] {
+                if let Some(stop_pos) = slice.find(stop) {
+                    slice = &slice[..stop_pos];
+                }
+            }
+            if let Some((amt, _)) = parse_next_euro_amount(slice, 55) {
                 if (200.0..=5500.0).contains(&amt) {
                     return Some(Decimal::from(amt.round() as i64));
                 }
@@ -1619,11 +1776,13 @@ async fn api_ingest_listing(
         }
     }
 
+    let mut tax_is_estimated = false;
     if payload.annual_property_tax.is_none() && !is_manual && !payload.postal_code.trim().is_empty() {
         let tax_info = resolve_municipal_taxe_fonciere(&state, &payload.postal_code, &payload.commune).await;
         let (est_annual, _) =
             estimate_annual_property_tax(&tax_info, &payload.postal_code, payload.surface_m2);
         payload.annual_property_tax = Some(Decimal::from(est_annual));
+        tax_is_estimated = true;
     }
 
     let profile = state.storage.get_profile().map_err(internal_err)?;
@@ -1662,11 +1821,17 @@ async fn api_ingest_listing(
             if payload.price < prev.price {
                 dropped = true;
             }
-            prev.price_history.push(PriceHistoryEntry {
-                price: payload.price,
-                observed_at: now,
-                source: payload.source_portal.clone(),
-            });
+            let same_as_last = prev
+                .price_history
+                .last()
+                .map_or(false, |e| e.price == payload.price && e.source == payload.source_portal);
+            if !same_as_last {
+                prev.price_history.push(PriceHistoryEntry {
+                    price: payload.price,
+                    observed_at: now,
+                    source: payload.source_portal.clone(),
+                });
+            }
             // On conserve le prix le plus bas observé entre agences
             if payload.price < prev.price {
                 prev.price = payload.price;
@@ -1702,12 +1867,25 @@ async fn api_ingest_listing(
         }
         if prev.dpe_letter.is_none() && payload.dpe_letter.is_some() {
             prev.dpe_letter = payload.dpe_letter.as_ref().map(|s| s.trim().to_uppercase());
+            geo_needs_refresh = true;
         }
         if prev.dpe_kwh.is_none() && payload.dpe_kwh.is_some() {
             prev.dpe_kwh = payload.dpe_kwh;
+            geo_needs_refresh = true;
+        }
+        if prev.ges_letter.is_none() && payload.ges_letter.is_some() {
+            prev.ges_letter = payload.ges_letter.as_ref().map(|s| s.trim().to_uppercase());
         }
         if prev.ges_kg.is_none() && payload.ges_kg.is_some() {
             prev.ges_kg = payload.ges_kg;
+            geo_needs_refresh = true;
+        }
+        if prev.dpe_number.is_none() && payload.dpe_number.is_some() {
+            prev.dpe_number = payload.dpe_number.clone();
+            geo_needs_refresh = true;
+        }
+        if prev.dpe_date.is_none() && payload.dpe_date.is_some() {
+            prev.dpe_date = payload.dpe_date.clone();
         }
         if prev.rooms.is_none() && payload.rooms.is_some() {
             prev.rooms = payload.rooms;
@@ -1715,11 +1893,30 @@ async fn api_ingest_listing(
         if prev.bedrooms.is_none() && payload.bedrooms.is_some() {
             prev.bedrooms = payload.bedrooms;
         }
+        if prev.floor.is_none() && payload.floor.is_some() {
+            prev.floor = payload.floor.clone();
+        }
+        if prev.construction_year.is_none() && payload.construction_year.is_some() {
+            prev.construction_year = payload.construction_year;
+        }
+        if !prev.has_balcony_or_terrace && payload.has_balcony_or_terrace {
+            prev.has_balcony_or_terrace = true;
+        }
+        if prev.has_elevator.is_none() && payload.has_elevator.is_some() {
+            prev.has_elevator = payload.has_elevator;
+        }
+        if !prev.has_parking && payload.has_parking {
+            prev.has_parking = true;
+        }
         if prev.monthly_copro_charges.is_none() && payload.monthly_copro_charges.is_some() {
             prev.monthly_copro_charges = payload.monthly_copro_charges;
         }
-        if prev.annual_property_tax.is_none() && payload.annual_property_tax.is_some() {
+        if payload.annual_property_tax.is_some()
+            && (prev.annual_property_tax.is_none()
+                || (prev.annual_property_tax_is_estimated && !tax_is_estimated))
+        {
             prev.annual_property_tax = payload.annual_property_tax;
+            prev.annual_property_tax_is_estimated = tax_is_estimated;
         }
         if prev.monthly_brs_fee.is_none() && payload.monthly_brs_fee.is_some() {
             prev.monthly_brs_fee = payload.monthly_brs_fee;
@@ -1730,22 +1927,99 @@ async fn api_ingest_listing(
         if prev.annual_energy_cost_max.is_none() && payload.annual_energy_cost_max.is_some() {
             prev.annual_energy_cost_max = payload.annual_energy_cost_max;
         }
+        if prev.description.as_deref().map_or(0, str::len)
+            < payload.description.as_deref().map_or(0, str::len)
+        {
+            prev.description = payload.description.clone();
+        }
+        if prev.image_url.is_none() && payload.image_url.is_some() {
+            prev.image_url = payload.image_url.clone();
+        }
         if prev.raw_address.is_none() && payload.raw_address.is_some() {
             prev.raw_address = payload.raw_address.clone();
             geo_needs_refresh = true;
         }
-        if prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact && payload.coord.is_some() {
+        let prev_is_resolved = matches!(
+            prev.geo.confidence,
+            maxence_immo_domain::AddressConfidence::Exact
+                | maxence_immo_domain::AddressConfidence::AdemeResolved
+        );
+        if !prev_is_resolved && payload.coord.is_some() {
+            geo_needs_refresh = true;
+        } else if prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact
+            && payload.coord.is_some()
+            && payload.coord_is_exact
+        {
             geo_needs_refresh = true;
         }
+
+        // Recalcule l'empreinte et la validation T2 (1 chambre) à partir des champs fusionnés
+        let merged_synth = IngestListingPayload {
+            title: prev.title.clone(),
+            url: prev.url.clone(),
+            source_portal: prev.source_portal.clone(),
+            property_type: prev.property_type,
+            price: prev.price,
+            surface_m2: prev.surface_m2,
+            rooms: prev.rooms,
+            bedrooms: prev.bedrooms,
+            commune: prev.commune.clone(),
+            postal_code: prev.postal_code.clone(),
+            raw_address: prev.raw_address.clone(),
+            coord: if payload.coord_is_exact || !prev_is_resolved {
+                payload.coord.or(prev.geo.coord)
+            } else {
+                prev.geo.coord
+            },
+            coord_is_exact: payload.coord_is_exact
+                || prev.geo.confidence == maxence_immo_domain::AddressConfidence::Exact,
+            dpe_letter: prev.dpe_letter.clone(),
+            dpe_kwh: prev.dpe_kwh,
+            ges_letter: prev.ges_letter.clone(),
+            ges_kg: prev.ges_kg,
+            dpe_number: prev.dpe_number.clone(),
+            dpe_date: prev.dpe_date.clone(),
+            floor: prev.floor.clone(),
+            construction_year: prev.construction_year,
+            has_balcony_or_terrace: prev.has_balcony_or_terrace,
+            has_elevator: prev.has_elevator,
+            has_parking: prev.has_parking,
+            monthly_copro_charges: prev.monthly_copro_charges,
+            annual_property_tax: prev.annual_property_tax,
+            monthly_brs_fee: prev.monthly_brs_fee,
+            annual_energy_cost_min: prev.annual_energy_cost_min,
+            annual_energy_cost_max: prev.annual_energy_cost_max,
+            description: prev.description.clone(),
+            image_url: prev.image_url.clone(),
+        };
+        let (merged_1b, merged_1b_note) = evaluate_one_bedroom(&merged_synth);
+        prev.is_valid_one_bedroom = merged_1b;
+        prev.one_bedroom_note = merged_1b_note;
+        prev.fingerprint = compute_dedup_fingerprint(
+            &prev.postal_code,
+            prev.surface_m2,
+            prev.rooms,
+            prev.dpe_letter.as_deref(),
+        );
+
         if geo_needs_refresh {
-            prev.geo = resolve_listing_geo(
+            let candidate_geo = resolve_listing_geo(
                 &state.http,
-                &payload,
+                &merged_synth,
                 &stations,
                 profile.walking_speed_kmh,
                 profile.max_walk_minutes,
             )
             .await;
+            let conf_rank = |c: maxence_immo_domain::AddressConfidence| match c {
+                maxence_immo_domain::AddressConfidence::Exact => 4,
+                maxence_immo_domain::AddressConfidence::AdemeResolved => 3,
+                maxence_immo_domain::AddressConfidence::MultipleCandidates => 2,
+                maxence_immo_domain::AddressConfidence::Approximate => 1,
+            };
+            if conf_rank(candidate_geo.confidence) >= conf_rank(prev.geo.confidence) {
+                prev.geo = candidate_geo;
+            }
         }
         prev.updated_at = now;
         (prev, false, true, dropped)
@@ -1788,6 +2062,7 @@ async fn api_ingest_listing(
             has_parking: payload.has_parking,
             monthly_copro_charges: payload.monthly_copro_charges,
             annual_property_tax: payload.annual_property_tax,
+            annual_property_tax_is_estimated: tax_is_estimated,
             monthly_brs_fee: payload.monthly_brs_fee,
             annual_energy_cost_min: payload.annual_energy_cost_min,
             annual_energy_cost_max: payload.annual_energy_cost_max,
@@ -1879,6 +2154,7 @@ async fn api_reclassify_all_listings(
 
     for mut listing in listings {
         let mut changed = false;
+        let is_manual = listing.source_portal.eq_ignore_ascii_case("Saisie manuelle");
 
         if let Some(u) = listing.url.as_deref() {
             let canon = canonicalize_listing_url(u);
@@ -1888,17 +2164,19 @@ async fn api_reclassify_all_listings(
             }
         }
 
-        let inferred_pt = infer_property_type_from_text(
-            listing.property_type,
-            &listing.title,
-            listing.description.as_deref().unwrap_or(""),
-            listing.url.as_deref(),
-            &listing.source_portal,
-            listing.construction_year,
-        );
-        if inferred_pt != listing.property_type {
-            listing.property_type = inferred_pt;
-            changed = true;
+        if !is_manual {
+            let inferred_pt = infer_property_type_from_text(
+                listing.property_type,
+                &listing.title,
+                listing.description.as_deref().unwrap_or(""),
+                listing.url.as_deref(),
+                &listing.source_portal,
+                listing.construction_year,
+            );
+            if inferred_pt != listing.property_type {
+                listing.property_type = inferred_pt;
+                changed = true;
+            }
         }
 
         let (clean_commune, clean_postal) = sanitize_commune_and_postal(
@@ -1915,18 +2193,20 @@ async fn api_reclassify_all_listings(
             changed = true;
         }
 
-        let cleaned_title = clean_megatitle(
-            &listing.title,
-            listing.property_type,
-            listing.rooms,
-            listing.bedrooms,
-            listing.surface_m2,
-            &listing.commune,
-            &listing.postal_code,
-        );
-        if cleaned_title != listing.title {
-            listing.title = cleaned_title;
-            changed = true;
+        if !is_manual {
+            let cleaned_title = clean_megatitle(
+                &listing.title,
+                listing.property_type,
+                listing.rooms,
+                listing.bedrooms,
+                listing.surface_m2,
+                &listing.commune,
+                &listing.postal_code,
+            );
+            if cleaned_title != listing.title {
+                listing.title = cleaned_title;
+                changed = true;
+            }
         }
 
         if let Some(desc) = listing.description.as_deref() {
@@ -1936,10 +2216,15 @@ async fn api_reclassify_all_listings(
                     changed = true;
                 }
             }
-            if let Some(real_tax) = extract_annual_tax_from_text(desc) {
-                if listing.annual_property_tax != Some(real_tax) {
-                    listing.annual_property_tax = Some(real_tax);
-                    changed = true;
+            if listing.annual_property_tax.is_none() || listing.annual_property_tax_is_estimated {
+                if let Some(real_tax) = extract_annual_tax_from_text(desc) {
+                    if listing.annual_property_tax != Some(real_tax)
+                        || listing.annual_property_tax_is_estimated
+                    {
+                        listing.annual_property_tax = Some(real_tax);
+                        listing.annual_property_tax_is_estimated = false;
+                        changed = true;
+                    }
                 }
             }
             if listing.annual_energy_cost_min.is_none() || listing.annual_energy_cost_max.is_none() {
@@ -1951,12 +2236,13 @@ async fn api_reclassify_all_listings(
             }
         }
 
-        if listing.annual_property_tax.is_none() && !listing.postal_code.trim().is_empty() {
+        if listing.annual_property_tax.is_none() && !is_manual && !listing.postal_code.trim().is_empty() {
             let tax_info =
                 resolve_municipal_taxe_fonciere(&state, &listing.postal_code, &listing.commune).await;
             let (est_annual, _) =
                 estimate_annual_property_tax(&tax_info, &listing.postal_code, listing.surface_m2);
             listing.annual_property_tax = Some(Decimal::from(est_annual));
+            listing.annual_property_tax_is_estimated = true;
             changed = true;
         }
 
@@ -1971,6 +2257,7 @@ async fn api_reclassify_all_listings(
             .await
             {
                 changed = true;
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
 
@@ -2015,15 +2302,28 @@ async fn api_reclassify_all_listings(
     }))
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
 #[derive(Deserialize)]
 struct PatchListingRequest {
     status: Option<ListingStatus>,
     user_notes: Option<String>,
-    monthly_copro_charges: Option<Decimal>,
-    annual_property_tax: Option<Decimal>,
-    monthly_brs_fee: Option<Decimal>,
-    annual_energy_cost_min: Option<Decimal>,
-    annual_energy_cost_max: Option<Decimal>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    monthly_copro_charges: Option<Option<Decimal>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    annual_property_tax: Option<Option<Decimal>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    monthly_brs_fee: Option<Option<Decimal>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    annual_energy_cost_min: Option<Option<Decimal>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    annual_energy_cost_max: Option<Option<Decimal>>,
     price: Option<Decimal>,
     property_type: Option<maxence_immo_domain::PropertyType>,
     title: Option<String>,
@@ -2048,20 +2348,21 @@ async fn api_patch_listing(
     if let Some(n) = req.user_notes {
         listing.user_notes = n;
     }
-    if req.monthly_copro_charges.is_some() {
-        listing.monthly_copro_charges = req.monthly_copro_charges;
+    if let Some(v) = req.monthly_copro_charges {
+        listing.monthly_copro_charges = v;
     }
-    if req.annual_property_tax.is_some() {
-        listing.annual_property_tax = req.annual_property_tax;
+    if let Some(v) = req.annual_property_tax {
+        listing.annual_property_tax = v;
+        listing.annual_property_tax_is_estimated = false;
     }
-    if req.monthly_brs_fee.is_some() {
-        listing.monthly_brs_fee = req.monthly_brs_fee;
+    if let Some(v) = req.monthly_brs_fee {
+        listing.monthly_brs_fee = v;
     }
-    if req.annual_energy_cost_min.is_some() {
-        listing.annual_energy_cost_min = req.annual_energy_cost_min;
+    if let Some(v) = req.annual_energy_cost_min {
+        listing.annual_energy_cost_min = v;
     }
-    if req.annual_energy_cost_max.is_some() {
-        listing.annual_energy_cost_max = req.annual_energy_cost_max;
+    if let Some(v) = req.annual_energy_cost_max {
+        listing.annual_energy_cost_max = v;
     }
     if let Some(p) = req.price {
         if p > Decimal::ZERO && p != listing.price {
@@ -2104,8 +2405,10 @@ async fn api_patch_listing(
 
 #[derive(Deserialize)]
 struct ResolveAddressRequest {
-    raw_address: Option<String>,
-    dpe_number: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    raw_address: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    dpe_number: Option<Option<String>>,
 }
 
 async fn api_resolve_listing_address(
@@ -2124,11 +2427,25 @@ async fn api_resolve_listing_address(
     let weights = state.storage.get_weights().map_err(internal_err)?;
     let stations = state.build_stations_with_cache();
 
-    if req.raw_address.as_deref().map_or(false, |s| !s.trim().is_empty()) {
-        listing.raw_address = req.raw_address.clone();
+    if let Some(addr_opt) = req.raw_address {
+        listing.raw_address = addr_opt.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
     }
-    if req.dpe_number.as_deref().map_or(false, |s| !s.trim().is_empty()) {
-        listing.dpe_number = req.dpe_number.clone();
+    if let Some(dpe_opt) = req.dpe_number {
+        listing.dpe_number = dpe_opt.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
     }
 
     let synth = IngestListingPayload {
@@ -2144,6 +2461,7 @@ async fn api_resolve_listing_address(
         postal_code: listing.postal_code.clone(),
         raw_address: listing.raw_address.clone(),
         coord: None,
+        coord_is_exact: false,
         dpe_letter: listing.dpe_letter.clone(),
         dpe_kwh: listing.dpe_kwh,
         ges_letter: listing.ges_letter.clone(),
@@ -2322,12 +2640,17 @@ const ALLOWED_PORTAL_HOSTS: &[&str] = &[
     "logic-immo.com",
     "www.logic-immo.com",
     "immobilier.lefigaro.fr",
+    "www.immobilier.lefigaro.fr",
+    "moteurimmo.fr",
+    "www.moteurimmo.fr",
     "orpi.com",
     "www.orpi.com",
     "century21.fr",
     "www.century21.fr",
     "laforet.com",
     "www.laforet.com",
+    "guy-hoquet.com",
+    "www.guy-hoquet.com",
     "foncia.com",
     "www.foncia.com",
     "nexity.fr",
@@ -2336,6 +2659,12 @@ const ALLOWED_PORTAL_HOSTS: &[&str] = &[
     "www.bouygues-immobilier.com",
     "kaufmanbroad.fr",
     "www.kaufmanbroad.fr",
+    "cogedim.com",
+    "www.cogedim.com",
+    "coopfonciere.com",
+    "www.coopfonciere.com",
+    "icade-immobilier.com",
+    "www.icade-immobilier.com",
     "vinci-immobilier.com",
     "www.vinci-immobilier.com",
     "eiffage-immobilier.fr",
@@ -2702,7 +3031,7 @@ async fn api_install_update(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
 
-    let (installer, _, _) = find_release_assets(&release);
+    let (installer, _, manifest_asset) = find_release_assets(&release);
     let installer = installer.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
@@ -2718,6 +3047,21 @@ async fn api_install_update(
             StatusCode::BAD_REQUEST,
             "URL d'installeur GitHub invalide.".to_string(),
         ));
+    }
+
+    let mut version = release.tag_name.trim_start_matches('v').to_string();
+    if let Some(m_asset) = manifest_asset {
+        if m_asset.browser_download_url.starts_with(&expected_prefix) {
+            if let Ok(resp) = state.http.get(&m_asset.browser_download_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(manifest) = resp.json::<UpdateManifest>().await {
+                        if let Some(v) = manifest.version.filter(|v| !v.trim().is_empty()) {
+                            version = v.trim_start_matches('v').to_string();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // 1. Sauvegarde automatique de sécurité avant la mise à jour (toutes vos données locales)
@@ -2783,16 +3127,23 @@ async fn api_install_update(
         ));
     }
 
-    let safe_name = installer
+    let safe_stem = installer
         .name
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE")
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect::<String>();
-    let target_exe = std::env::temp_dir().join(if safe_name.ends_with(".exe") {
-        safe_name
-    } else {
-        "Maxence-Immo-Setup-x64.exe".to_string()
-    });
+    let unique_name = format!(
+        "{}-{}.exe",
+        if safe_stem.is_empty() {
+            "Maxence-Immo-Setup-x64"
+        } else {
+            &safe_stem
+        },
+        Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    let target_exe = std::env::temp_dir().join(unique_name);
 
     std::fs::write(&target_exe, &bytes).map_err(|e| {
         (
@@ -2808,7 +3159,6 @@ async fn api_install_update(
     #[cfg(not(target_os = "windows"))]
     let started = false;
 
-    let version = release.tag_name.trim_start_matches('v').to_string();
     let message = if started {
         format!(
             "Installeur Maxence-Immo v{} téléchargé et lancé ! Suivez l'assistant Windows : toutes vos données locales ont été sauvegardées.",
@@ -3041,9 +3391,9 @@ async fn fetch_live_bdf_usury(http: &Client) -> Option<(String, Decimal, Decimal
 async fn api_sync_baremes(
     State(state): State<AppState>,
 ) -> Result<Json<BaremesSyncResponse>, (StatusCode, String)> {
-    let mut baremes = Baremes2026::default();
+    let mut baremes = state.storage.get_baremes().unwrap_or_default();
     let mut sources: Vec<String> = Vec::new();
-    let mut period_label = "Barèmes officiels 2026 intégrés (mode hors-ligne)".to_string();
+    let mut period_label = "Barèmes actuels conservés (mode hors-ligne)".to_string();
     let mut live_official_json_ok = false;
     let mut live_bdf_ok = false;
 
@@ -3085,17 +3435,17 @@ async fn api_sync_baremes(
             ),
         );
         if !live_official_json_ok {
-            period_label = format!("{} + Barèmes 2026 intégrés", bdf_label);
+            period_label = format!("{} + barèmes enregistrés", bdf_label);
         }
     }
 
-    if sources.is_empty() {
-        sources.push("Barèmes officiels T4 2026 embarqués (DGFiP, Banque de France, ANIL, Action Logement)".to_string());
+    if live_official_json_ok || live_bdf_ok {
+        state.storage.save_baremes(&baremes).map_err(internal_err)?;
+        state.recalculate_all_listings().map_err(internal_err)?;
+        state.emit_event("baremes_synced", serde_json::json!({ "live_bdf_ok": live_bdf_ok }));
+    } else if sources.is_empty() {
+        sources.push("Sources en ligne indisponibles — vos barèmes enregistrés ont été conservés intacts.".to_string());
     }
-
-    state.storage.save_baremes(&baremes).map_err(internal_err)?;
-    state.recalculate_all_listings().map_err(internal_err)?;
-    state.emit_event("baremes_synced", serde_json::json!({ "live_bdf_ok": live_bdf_ok }));
 
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
     Ok(Json(BaremesSyncResponse {
@@ -3491,15 +3841,36 @@ async fn api_extension_sync(
                 }
             }
         } else {
-            let n = sync_embedded_extension_to_dir(&target_dir).map_err(internal_err)?;
-            (
-                "embedded".to_string(),
-                n,
-                format!(
-                    "Extension Web Chrome v{} à jour et synchronisée dans votre dossier local !",
-                    embedded_ver
-                ),
-            )
+            let all_files_present = EXTENSION_FILES
+                .iter()
+                .all(|rel| target_dir.join(rel).exists());
+            let disk_is_newer_or_equal = current_disk.as_deref().map_or(false, |dv| {
+                match (parse_semver_tuple(dv), parse_semver_tuple(&embedded_ver)) {
+                    (Some(d), Some(e)) => d >= e,
+                    _ => dv == embedded_ver,
+                }
+            });
+            if all_files_present && disk_is_newer_or_equal {
+                let dv = current_disk.unwrap_or_else(|| embedded_ver.clone());
+                (
+                    "disk".to_string(),
+                    0usize,
+                    format!(
+                        "Extension Web Chrome v{} déjà à jour dans votre dossier local (aucun fichier écrasé).",
+                        dv
+                    ),
+                )
+            } else {
+                let n = sync_embedded_extension_to_dir(&target_dir).map_err(internal_err)?;
+                (
+                    "embedded".to_string(),
+                    n,
+                    format!(
+                        "Extension Web Chrome v{} à jour et synchronisée dans votre dossier local !",
+                        embedded_ver
+                    ),
+                )
+            }
         }
     };
 
@@ -3657,6 +4028,7 @@ async fn serve_crawl_launch_page(
         jobs.get(&job_id).cloned()
     };
 
+    let local_token = state.storage.get_local_token().unwrap_or_default();
     let (portal_lbl, target_url, safe_job_id) = match job_opt {
         Some(j) => (j.portal, j.url, j.id),
         None => (
@@ -3684,7 +4056,7 @@ async fn serve_crawl_launch_page(
   </style>
 </head>
 <body>
-  <div class="card" data-maxence-crawl-job="{job_id}">
+  <div class="card" data-maxence-crawl-job="{job_id}" data-maxence-local-token="{local_token}">
     <span class="kicker">Maxence-Immo · Collecte assistée</span>
     <h1>Ouverture de la fenêtre dédiée ({portal})…</h1>
     <p id="status-msg">Transmission de la recherche à votre Extension Web Chrome. Cet onglet se fermera automatiquement dès que la fenêtre de collecte s'ouvre.</p>
@@ -3705,6 +4077,7 @@ async fn serve_crawl_launch_page(
 </html>"#,
         ver = env!("CARGO_PKG_VERSION"),
         job_id = html_escape_minimal(&safe_job_id),
+        local_token = html_escape_minimal(&local_token),
         portal = html_escape_minimal(&portal_lbl),
         manual_link = if !target_url.is_empty() {
             format!(
@@ -3884,7 +4257,7 @@ async fn api_crawl_control(
                 job.current_action = "Arrêt demandé par l'utilisateur.".to_string();
             }
             "pause" => {
-                if job.status == "running" {
+                if job.status == "running" || job.status == "pending" {
                     job.status = "paused".to_string();
                     job.current_action = "Collecte mise en pause.".to_string();
                 }

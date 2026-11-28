@@ -166,6 +166,7 @@ impl Default for BorrowerProfile {
 
 /// Barèmes réglementaires 2026 (éditables depuis l'interface).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Baremes2026 {
     /// Plafond HCSF légal (0.35 = 35%).
     pub hcsf_max_debt_ratio: Decimal,
@@ -622,6 +623,9 @@ pub struct Listing {
     pub has_parking: bool,
     pub monthly_copro_charges: Option<Decimal>,
     pub annual_property_tax: Option<Decimal>,
+    /// Vrai lorsque `annual_property_tax` provient d'une estimation automatique DGFiP (et non d'une valeur réelle de l'annonce ou saisie).
+    #[serde(default)]
+    pub annual_property_tax_is_estimated: bool,
     pub monthly_brs_fee: Option<Decimal>,
     #[serde(default)]
     pub annual_energy_cost_min: Option<Decimal>,
@@ -658,6 +662,9 @@ pub struct IngestListingPayload {
     pub postal_code: String,
     pub raw_address: Option<String>,
     pub coord: Option<CoordWgs84>,
+    /// Vrai uniquement si `coord` correspond à une adresse exacte vérifiée (et non au cercle approximatif Leboncoin/SeLoger).
+    #[serde(default)]
+    pub coord_is_exact: bool,
     pub dpe_letter: Option<String>,
     pub dpe_kwh: Option<f64>,
     pub ges_letter: Option<String>,

@@ -81,7 +81,7 @@
         <div class="engine-pill">
           <span class="status-dot ok" id="sse-dot"></span>
           <div>
-            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.10</span></div>
+            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.11</span></div>
             <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
           </div>
         </div>
@@ -98,6 +98,24 @@
     <!-- Zone de travail principale -->
     <main class="workspace">
       <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+      <div id="crawl-live-banner" class="crawl-live-banner hidden">
+        <div class="crawl-live-top">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="tag tag-info" id="crawl-status-tag">Collecte en cours</span>
+            <strong id="crawl-live-title">Collecte assistée</strong>
+            <span class="mono" id="crawl-live-counts" style="font-size:12px;color:var(--ink-secondary);">0 capturée · Page 1</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm hidden" id="btn-crawl-resume">Reprendre</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-crawl-pause">Pause</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-crawl-stop">Arrêter</button>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-crawl-view-listings" data-jump="listings">Voir les annonces →</button>
+          </div>
+        </div>
+        <div class="crawl-live-action" id="crawl-live-action">Initialisation…</div>
+        <div class="progress-track small" style="margin:8px 0 0;"><div class="progress-fill" id="crawl-progress-fill"></div></div>
+      </div>
 
       <!-- ==================== VUE 1 : VUE D'ENSEMBLE ==================== -->
       <section class="view active" id="view-overview">
@@ -216,27 +234,9 @@
           </div>
         </header>
 
-        <div id="crawl-live-banner" class="crawl-live-banner hidden">
-          <div class="crawl-live-top">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="tag tag-info" id="crawl-status-tag">Collecte en cours</span>
-              <strong id="crawl-live-title">Collecte assistée</strong>
-              <span class="mono" id="crawl-live-counts" style="font-size:12px;color:var(--ink-secondary);">0 capturée · Page 1</span>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm hidden" id="btn-crawl-resume">Reprendre</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-crawl-pause">Pause</button>
-              <button type="button" class="btn btn-danger btn-sm" id="btn-crawl-stop">Arrêter</button>
-              <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-crawl-view-listings" data-jump="listings">Voir les annonces →</button>
-            </div>
-          </div>
-          <div class="crawl-live-action" id="crawl-live-action">Initialisation…</div>
-          <div class="progress-track small" style="margin:8px 0 0;"><div class="progress-fill" id="crawl-progress-fill"></div></div>
-        </div>
-
         <div class="extension-tip-banner">
           <div>
-            <strong>Collecte assistée (Extension Web Chrome v0.2.10) :</strong> en mode <strong>Collecte auto</strong>, tous vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches chirurgicales par gare et carte) ouvrent une <strong>fenêtre dédiée Chrome</strong>, capturent <strong>toutes les annonces disponibles</strong> page après page (avec pause auto en cas de CAPTCHA), puis ferment la fenêtre à la fin.
+            <strong>Collecte assistée (Extension Web Chrome v0.2.11) :</strong> en mode <strong>Collecte auto</strong>, tous vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches chirurgicales par gare et carte) ouvrent une <strong>fenêtre dédiée Chrome</strong>, capturent <strong>toutes les annonces disponibles</strong> page après page (avec pause auto en cas de CAPTCHA), puis ferment la fenêtre à la fin.
           </div>
           <button class="btn btn-secondary btn-sm" data-jump="extension">Extension Chrome</button>
         </div>
@@ -431,6 +431,8 @@
                   <option value="1">1 personne (achat seul)</option>
                   <option value="2">2 personnes (couple)</option>
                   <option value="3">3 personnes</option>
+                  <option value="4">4 personnes</option>
+                  <option value="5">5 personnes et +</option>
                 </select>
               </label>
             </div>
@@ -584,7 +586,7 @@
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h2>Téléchargement &amp; Mise à jour automatique</h2>
-                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.10</span>
+                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.11</span>
               </div>
               <p class="panel-sub" id="ext-status-sub">
                 Maxence-Immo maintient automatiquement le dossier de l'extension à jour sur votre PC à chaque mise à jour de l'application (et sur demande depuis GitHub).
@@ -826,11 +828,11 @@
           </label>
           <label class="field">
             <span>Charges copro (€ / mois)</span>
-            <input type="number" step="0.01" name="monthly_copro_charges" placeholder="145.50" />
+            <input type="number" step="0.01" min="0" name="monthly_copro_charges" placeholder="145.50" />
           </label>
           <label class="field">
             <span>Taxe foncière (€ / an)</span>
-            <input type="number" step="0.01" name="annual_property_tax" placeholder="950.00" />
+            <input type="number" step="0.01" min="0" name="annual_property_tax" placeholder="950.00" />
           </label>
           <label class="field span-2">
             <span>Lien URL de l'annonce</span>

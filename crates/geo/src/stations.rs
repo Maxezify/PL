@@ -544,7 +544,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             lat: 48.823987,
             lon: 2.526383,
             lines: &["M15 Sud"],
-            existing_conn: &["RER E (future gare)"],
+            existing_conn: &[],
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (+ correspondance RER E)",
             min_paris: 25,

@@ -531,23 +531,32 @@ pub async fn resolve_listing_geo(
         }
     }
 
-    if let Some(coord) = payload.coord {
-        return build_resolved_geo(
-            client,
-            AddressConfidence::Exact,
-            "Coordonnées exactes fournies".to_string(),
-            payload.raw_address.clone(),
-            coord,
-            Vec::new(),
-            stations,
-            walking_speed_kmh,
-            max_walk_minutes,
-        )
-        .await;
+    let valid_payload_coord = payload.coord.filter(|c| {
+        c.lat.is_finite()
+            && c.lon.is_finite()
+            && (41.0..=52.0).contains(&c.lat)
+            && (-6.0..=10.0).contains(&c.lon)
+    });
+
+    if payload.coord_is_exact {
+        if let Some(coord) = valid_payload_coord {
+            return build_resolved_geo(
+                client,
+                AddressConfidence::Exact,
+                "Coordonnées exactes fournies".to_string(),
+                payload.raw_address.clone(),
+                coord,
+                Vec::new(),
+                stations,
+                walking_speed_kmh,
+                max_walk_minutes,
+            )
+            .await;
+        }
     }
 
     // Niveau 2 : Croisement Open Data ADEME DPE (si kWh ou lettre + surface)
-    let cands = search_ademe_dpe_candidates(
+    let mut cands = search_ademe_dpe_candidates(
         client,
         None,
         &payload.postal_code,
@@ -559,6 +568,27 @@ pub async fn resolve_listing_geo(
         walking_speed_kmh,
     )
     .await;
+
+    // Si le portail (ex. Leboncoin / SeLoger) fournit une zone approximative, on s'en sert pour départager les candidats ADEME
+    if let Some(approx_c) = valid_payload_coord {
+        if cands.len() >= 2 {
+            let near: Vec<AdemeCandidate> = cands
+                .iter()
+                .filter(|c| haversine_meters(approx_c, c.coord) <= 1200.0)
+                .cloned()
+                .collect();
+            if !near.is_empty() {
+                cands = near;
+                for c in &mut cands {
+                    let dist = haversine_meters(approx_c, c.coord);
+                    if dist <= 500.0 {
+                        c.match_score_pct = c.match_score_pct.saturating_add(8).min(99);
+                    }
+                }
+                cands.sort_by(|a, b| b.match_score_pct.cmp(&a.match_score_pct));
+            }
+        }
+    }
 
     if cands.len() == 1 || (cands.len() >= 2 && cands[0].match_score_pct >= 85 && same_building(&cands)) {
         let best = &cands[0];
@@ -609,6 +639,12 @@ pub async fn resolve_listing_geo(
         if min_w.is_finite() {
             res.walk_minutes_min = Some(min_w);
             res.walk_minutes_max = Some(max_w);
+            if (max_w - min_w) > 1.0 {
+                // Ne pas présenter le candidat #1 comme un temps de marche exact confirmé
+                res.walk_minutes = None;
+                res.walk_distance_m = None;
+                res.route_geojson = None;
+            }
             if max_w <= max_walk_minutes as f64 {
                 res.within_10_min = Some(true);
             } else if min_w > max_walk_minutes as f64 {
@@ -620,7 +656,32 @@ pub async fn resolve_listing_geo(
         return res;
     }
 
-    // Niveau 3 & 4 : Repli sur commune / indices textuels (à confirmer par téléphone)
+    // Niveau 3 : Zone approximative portail (cercle Leboncoin/SeLoger) — sans jamais fabriquer un faux temps piéton "exact"
+    if let Some(approx_c) = valid_payload_coord {
+        let nearest = find_nearest_station(approx_c, stations);
+        return GeoResolution {
+            confidence: AddressConfidence::Approximate,
+            confidence_label: "Zone approximative portail (cercle non exact) — adresse ou n° DPE à demander".to_string(),
+            resolved_address: Some(format!("{} ({}) — zone approximative portail", payload.commune, payload.postal_code)),
+            coord: Some(approx_c),
+            nearest_station_id: nearest.map(|(s, _)| s.id.clone()),
+            nearest_station_name: nearest.map(|(s, _)| s.name.clone()),
+            nearest_station_lines: nearest.map(|(s, _)| s.lines.clone()).unwrap_or_default(),
+            walk_minutes: None,
+            walk_distance_m: None,
+            walk_minutes_min: None,
+            walk_minutes_max: None,
+            within_10_min: None,
+            route_geojson: None,
+            ademe_candidates: cands,
+            georisques_flood_alert: nearest
+                .map(|(s, _)| s.flood_risk == maxence_immo_domain::FloodRiskLevel::EleveMarneSeine)
+                .unwrap_or(false),
+            georisques_summary: nearest.map(|(s, _)| s.flood_note.clone()),
+        };
+    }
+
+    // Niveau 4 : Repli sur commune / indices textuels (à confirmer par téléphone)
     let fallback_query = format!("{} {}", payload.postal_code, payload.commune);
     if let Some(hit) = geocode_ban(client, &fallback_query, Some(&payload.postal_code)).await {
         let nearest = find_nearest_station(hit.coord, stations);
@@ -743,6 +804,13 @@ pub async fn refresh_geo_nearest_station(
     walking_speed_kmh: f64,
     max_walk_minutes: u8,
 ) -> bool {
+    // Ne jamais fabriquer de temps de marche exact sur une localisation approximative ou multi-candidats
+    if !matches!(
+        geo.confidence,
+        AddressConfidence::Exact | AddressConfidence::AdemeResolved
+    ) {
+        return false;
+    }
     let Some(coord) = geo.coord else {
         return false;
     };

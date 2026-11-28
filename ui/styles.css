@@ -78,6 +78,8 @@ html, body {
   padding: 20px 14px 16px;
   border-right: 1px solid rgba(255, 255, 255, 0.06);
   user-select: none;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .brand {
@@ -1664,8 +1666,15 @@ html, body {
   margin-bottom: 3px;
 }
 
+.stat-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
 @media (max-width: 1200px) {
   .envelopes-grid { grid-template-columns: repeat(2, 1fr); }
+  .stat-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split-2col, .finance-grid, .search-hero-grid, .station-search-grid { grid-template-columns: 1fr; }
   .search-controls-grid { grid-template-columns: 1fr; }
   .search-kpi-strip { grid-template-columns: repeat(2, 1fr); }
