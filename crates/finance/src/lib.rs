@@ -1101,6 +1101,18 @@ fn solve_envelope_for_monthly_cap(
     }
 }
 
+/// Estime la redevance foncière mensuelle BRS (OFS Île-de-France / Zone A ≈ 2,00 €/m²/mois)
+/// lorsque l'annonce BRS ne précise pas encore le montant exact.
+pub fn estimate_monthly_brs_fee(surface_m2: f64) -> Decimal {
+    let surf = if surface_m2.is_finite() && surface_m2 >= 18.0 {
+        surface_m2
+    } else {
+        42.0
+    };
+    let raw = (surf * 2.0).round().clamp(45.0, 250.0) as i64;
+    Decimal::from(raw)
+}
+
 fn compute_envelope_inner(
     profile: &BorrowerProfile,
     baremes: &Baremes2026,
@@ -1115,9 +1127,9 @@ fn compute_envelope_inner(
     let duration_months = duration_years * 12;
     let down_payment = (profile.total_savings - profile.safety_cushion).max(Decimal::ZERO);
 
-    // Redevance foncière BRS estimée (ex: ~2,20 €/m² × 42 m² ≈ 95 €/mois) déduite de la capacité mensuelle
+    // Redevance foncière BRS estimée proportionnellement à la surface cible (~2,00 €/m²/mois en Zone A IDF)
     let estimated_brs_fee = if kind == EnvelopeKind::NeufBrs {
-        dec!(95)
+        estimate_monthly_brs_fee(profile.min_surface_m2.max(38.0))
     } else {
         Decimal::ZERO
     };
@@ -1460,10 +1472,15 @@ pub fn compute_property_plan(
     let total_project_cost =
         round2(listing.price + notary.total + guar.upfront + profile.lbp_dossier_fees);
     let down_payment_used = down_payment_available.min(total_project_cost);
-    let monthly_brs_fee = if kind == EnvelopeKind::NeufBrs {
-        listing.monthly_brs_fee.unwrap_or(dec!(95))
+    let (monthly_brs_fee, brs_fee_is_estimated) = if kind == EnvelopeKind::NeufBrs {
+        match listing.monthly_brs_fee {
+            Some(v) if v > Decimal::ZERO => (round2(v), false),
+            _ => (estimate_monthly_brs_fee(listing.surface_m2), true),
+        }
+    } else if let Some(v) = listing.monthly_brs_fee.filter(|v| *v > Decimal::ZERO) {
+        (round2(v), false)
     } else {
-        Decimal::ZERO
+        (Decimal::ZERO, false)
     };
 
     let sched = solve_monthly_for_principal(
@@ -1631,6 +1648,12 @@ pub fn compute_property_plan(
                 .to_string(),
         );
     }
+    if brs_fee_is_estimated && monthly_brs_fee > Decimal::ZERO {
+        warnings.push(format!(
+            "Redevance foncière BRS estimée à {:.0} €/mois (~2 €/m²/mois × {:.0} m²) : confirmez le barème OFS exact.",
+            monthly_brs_fee, listing.surface_m2
+        ));
+    }
 
     let monthly_energy_cost = match (listing.annual_energy_cost_min, listing.annual_energy_cost_max) {
         (Some(lo), Some(hi)) if lo > Decimal::ZERO && hi >= lo => {
@@ -1684,6 +1707,7 @@ pub fn compute_property_plan(
         copro_is_estimated,
         tax_is_estimated,
         monthly_brs_fee,
+        brs_fee_is_estimated,
         total_monthly_housing_cost: total_monthly_housing,
         monthly_energy_cost,
         total_monthly_with_energy,
@@ -1843,5 +1867,109 @@ mod tests {
             "HCSF dépassé sur profil serré : {} %",
             env_tight.debt_ratio_pct
         );
+    }
+
+    #[test]
+    fn brs_redevance_scales_with_surface_and_impacts_hcsf_and_monthly_cost() {
+        use chrono::Utc;
+        use maxence_immo_domain::{AddressConfidence, GeoResolution, ListingScore, ListingStatus};
+        let baremes = Baremes2026::default();
+        let mut profile = BorrowerProfile::default();
+        profile.rfr_n_minus_2 = Some(dec!(30000));
+
+        assert_eq!(estimate_monthly_brs_fee(55.0), dec!(110));
+        assert_eq!(estimate_monthly_brs_fee(36.0), dec!(72));
+
+        let now = Utc::now();
+        let mut listing = Listing {
+            id: "brs-1".to_string(),
+            fingerprint: "fp".to_string(),
+            title: "T3 BRS 55 m²".to_string(),
+            url: None,
+            source_portal: "SeLoger".to_string(),
+            property_type: PropertyType::NeufBrs,
+            price: dec!(185000),
+            surface_m2: 55.0,
+            rooms: Some(3),
+            bedrooms: Some(2),
+            is_valid_one_bedroom: true,
+            one_bedroom_note: String::new(),
+            commune: "Montreuil".to_string(),
+            postal_code: "93100".to_string(),
+            raw_address: None,
+            dpe_letter: Some("B".to_string()),
+            dpe_kwh: Some(80.0),
+            ges_letter: None,
+            ges_kg: None,
+            dpe_number: None,
+            dpe_date: None,
+            floor: None,
+            construction_year: Some(2027),
+            heating_type: None,
+            has_balcony_or_terrace: true,
+            has_elevator: Some(true),
+            has_parking: false,
+            monthly_copro_charges: Some(dec!(120)),
+            annual_property_tax: Some(dec!(960)),
+            annual_property_tax_is_estimated: false,
+            monthly_brs_fee: None,
+            annual_energy_cost_min: None,
+            annual_energy_cost_max: None,
+            description: None,
+            image_url: None,
+            status: ListingStatus::Nouveau,
+            user_notes: String::new(),
+            price_history: Vec::new(),
+            alternate_urls: Vec::new(),
+            dvf_local_median_m2: None,
+            dvf_diff_pct: None,
+            geo: GeoResolution {
+                confidence: AddressConfidence::Approximate,
+                confidence_label: String::new(),
+                resolved_address: None,
+                coord: None,
+                nearest_station_id: None,
+                nearest_station_name: None,
+                nearest_station_lines: Vec::new(),
+                walk_minutes: None,
+                walk_distance_m: None,
+                walk_minutes_min: None,
+                walk_minutes_max: None,
+                within_10_min: None,
+                route_geojson: None,
+                ademe_candidates: Vec::new(),
+                georisques_flood_alert: false,
+                georisques_summary: None,
+            },
+            financing: None,
+            score: ListingScore {
+                total: 0,
+                transit_score: 0,
+                finance_score: 0,
+                dvf_score: 0,
+                quality_score: 0,
+                risk_score: 0,
+                verdict: String::new(),
+                strengths: Vec::new(),
+                warnings: Vec::new(),
+                phone_questions: Vec::new(),
+            },
+            created_at: now,
+            updated_at: now,
+        };
+
+        let plan_est = compute_property_plan(&profile, &baremes, &listing);
+        assert_eq!(plan_est.monthly_brs_fee, dec!(110));
+        assert!(plan_est.brs_fee_is_estimated);
+
+        listing.monthly_brs_fee = Some(dec!(145));
+        let plan_real = compute_property_plan(&profile, &baremes, &listing);
+        assert_eq!(plan_real.monthly_brs_fee, dec!(145));
+        assert!(!plan_real.brs_fee_is_estimated);
+        assert_eq!(
+            plan_real.total_monthly_housing_cost - plan_est.total_monthly_housing_cost,
+            dec!(35)
+        );
+        assert!(plan_real.debt_ratio_pct > plan_est.debt_ratio_pct);
     }
 }

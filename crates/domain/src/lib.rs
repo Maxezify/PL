@@ -397,6 +397,8 @@ pub struct PropertyFinancingPlan {
     #[serde(default)]
     pub tax_is_estimated: bool,
     pub monthly_brs_fee: Decimal,
+    #[serde(default)]
+    pub brs_fee_is_estimated: bool,
     pub total_monthly_housing_cost: Decimal,
     #[serde(default)]
     pub monthly_energy_cost: Option<Decimal>,

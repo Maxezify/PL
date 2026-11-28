@@ -477,6 +477,54 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
   });
 }
 
+function buildFallbackNextPageUrl(rawUrl, nextPage) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    const target = Math.max(2, parseInt(nextPage, 10) || 2);
+    if (host.includes('leboncoin.fr')) {
+      u.searchParams.set('page', String(target));
+      return u.toString();
+    }
+    if (host.includes('seloger.com')) {
+      if (u.pathname.toLowerCase().includes('/list.htm')) {
+        u.searchParams.set('LISTING-LISTpg', String(target));
+      } else {
+        u.searchParams.set('page', String(target));
+      }
+      return u.toString();
+    }
+    if (host.includes('selogerneuf.com')) {
+      u.searchParams.set('LISTING-LISTpg', String(target));
+      return u.toString();
+    }
+    if (host.includes('bienici.com')) {
+      u.searchParams.set('page', String(target));
+      return u.toString();
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function waitForPageCardsChange(tabId, prevFirstCardUrl, timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const sig = await chrome.tabs.sendMessage(tabId, { type: 'CRAWL_GET_PAGE_SIGNATURE' });
+      if (sig?.captcha) return { changed: true, captcha: true };
+      if (sig?.firstCardUrl && sig.firstCardUrl !== prevFirstCardUrl) {
+        return { changed: true, captcha: false, url: sig.url };
+      }
+    } catch (_) {
+      // Onglet en cours de rechargement complet (navigation non-SPA) -> attendre
+    }
+    await sleep(450);
+  }
+  return { changed: false, captcha: false };
+}
+
 async function runCrawlLoop(ctx) {
   const unlimitedListings = !ctx.job.max_listings || ctx.job.max_listings <= 0;
   const unlimitedPages = !ctx.job.max_pages || ctx.job.max_pages <= 0;
@@ -506,6 +554,7 @@ async function runCrawlLoop(ctx) {
       });
       scanRes = await sendTabMessageWithRetry(ctx.searchTabId, {
         type: 'CRAWL_SCAN_SEARCH_PAGE',
+        currentPage: page,
         hud: ctx.job,
       });
 
@@ -541,6 +590,8 @@ async function runCrawlLoop(ctx) {
       });
       break;
     }
+
+    const prevFirstCardUrl = cards[0]?.url || '';
 
     let cardPos = 0;
     for (const card of cards) {
@@ -652,25 +703,35 @@ async function runCrawlLoop(ctx) {
     if (!unlimitedListings && ctx.job.captured_count >= ctx.job.max_listings) break;
     if (page >= pageCap || !scanRes.hasNextPage) break;
 
-    // 3. Passage à la page suivante
+    // 3. Passage fiable à la page suivante (gère les SPA Next.js SeLoger & Leboncoin + fallback URL explicite)
     await reportCrawlStatus(ctx, {
       current_action: `Passage à la ${fmtPage(page + 1)}…`,
     });
-    let prevUrl = '';
     try {
       const tabInfo = await chrome.tabs.get(ctx.searchTabId);
-      prevUrl = tabInfo.url || '';
+      const prevUrl = tabInfo.url || '';
       await chrome.tabs.update(ctx.searchTabId, { active: true });
       const nextRes = await sendTabMessageWithRetry(ctx.searchTabId, {
         type: 'CRAWL_GO_NEXT_PAGE',
+        currentPage: page,
       });
-      await sleep(1800);
-      const afterTab = await chrome.tabs.get(ctx.searchTabId);
-      if (nextRes?.href && afterTab.url === prevUrl) {
-        await chrome.tabs.update(ctx.searchTabId, { url: nextRes.href });
+
+      // Attend réellement le renouvellement des cartes dans le DOM (SPA SeLoger / Leboncoin) ou la navigation
+      let transition = await waitForPageCardsChange(ctx.searchTabId, prevFirstCardUrl, 5500);
+      if (!transition.changed) {
+        const targetUrl =
+          nextRes?.href ||
+          scanRes.nextPageHref ||
+          buildFallbackNextPageUrl(prevUrl, page + 1);
+        if (targetUrl && targetUrl !== prevUrl) {
+          await chrome.tabs.update(ctx.searchTabId, { url: targetUrl });
+          await waitForTabComplete(ctx.searchTabId);
+          transition = await waitForPageCardsChange(ctx.searchTabId, prevFirstCardUrl, 6500);
+        }
+      } else {
+        await waitForTabComplete(ctx.searchTabId);
       }
-      await waitForTabComplete(ctx.searchTabId);
-      await sleep(1500);
+      await sleep(900);
     } catch (_) {
       break;
     }

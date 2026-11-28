@@ -421,7 +421,6 @@
         const y = parseInt(m[1], 10);
         if (y >= 1800 && y <= 2035) {
           out.construction_year = y;
-          if (y >= 2025) out.is_new = true;
         }
       }
       return;
@@ -795,15 +794,13 @@
         }
       }
 
-      // Indicateurs Neuf / Première occupation / TVA / BRS
+      // Indicateurs Neuf explicites uniquement (NE PAS utiliser node.isNew qui signifie "Nouveauté / récent" sur les portails !)
       if (
-        node.isNew === true ||
         node.isNewConstruction === true ||
         node.isNewBuild === true ||
         node.isFirstOccupation === true ||
         node.firstOccupation === true ||
-        node.isProgram === true ||
-        /^(new|neuf|vefa|program|new_build)$/i.test(String(node.estateCondition || node.condition || node.buildingType || node.projectType || node.transactionType || ''))
+        /^(neuf|vefa|new_build)$/i.test(String(node.estateCondition || node.buildingType || node.projectType || ''))
       ) {
         out.is_new = true;
       }
@@ -884,7 +881,6 @@
         const yNum = typeof rawCy === 'number' ? rawCy : parseInt(String(rawCy).match(/\b(18\d{2}|19\d{2}|20[0-3]\d)\b/)?.[1] || '', 10);
         if (Number.isFinite(yNum) && yNum >= 1800 && yNum <= 2035) {
           out.construction_year = yNum;
-          if (yNum >= 2025) out.is_new = true;
         }
       }
 
@@ -916,7 +912,6 @@
             const y = parseInt(ym[1], 10);
             if (y >= 1800 && y <= 2035) {
               out.construction_year = y;
-              if (y >= 2025) out.is_new = true;
             }
           }
         }
@@ -1262,7 +1257,7 @@
       .replace(/(?:^|[^a-zà-ÿ])[àa]\s+neuf\b/gi, ' ');
   }
 
-  function detectPropertyType(fullText, title, url, structured, constructionYear) {
+  function detectPropertyType(fullText, title, url, structured, _constructionYear) {
     const cleanText = stripRenovationFalsePositives(`${title}\n${fullText}`);
     const lowUrl = String(url || '').toLowerCase();
     const combined = `${cleanText} ${lowUrl}`;
@@ -1275,43 +1270,39 @@
       combined.includes('organisme foncier solidaire') ||
       combined.includes('redevance foncière') ||
       combined.includes('redevance fonciere') ||
+      combined.includes('redevance ofs') ||
+      combined.includes('redevance brs') ||
       combined.includes('coopfonciere') ||
       /\bbrs\b/.test(combined)
     ) {
       return 'neuf_brs';
     }
 
-    // 2. TVA 5,5 % réduite (ANRU / QPV / GPE)
+    // 2. TVA 5,5 % réduite explicite
     if (
       structured.is_tva55 ||
       /tva\s*(?:[àa]\s*)?5[.,]5\s*%?/.test(combined) ||
-      /tva\s+r[ée]duite/.test(combined) ||
-      /\bzone\s+anru\b/.test(combined)
+      /tva\s+r[ée]duite/.test(combined)
     ) {
       return 'neuf_tva55';
     }
 
-    // 3. Neuf / VEFA / Première occupation / Promoteur
+    // 3. Neuf / VEFA : uniquement si la mention « neuf » / « VEFA » / « première occupation » est explicite
+    // sur la fiche (ou portail exclusivement neuf). Sinon -> strictement Ancien.
     const isNewUrl =
       lowUrl.includes('selogerneuf') ||
-      /\/(neuf|programmes?-neufs?|programme)\b/.test(lowUrl) ||
+      /\/(neuf|programmes?-neufs?)\b/.test(lowUrl) ||
       /(nexity|bouygues-immobilier|kaufmanbroad|cogedim|vinci-immobilier|eiffage-immobilier|icade-immobilier|marignan|altarea|pichet|ogic)\./.test(lowUrl);
 
     const isNewText =
       /[•·|\-–]\s*neuf\b/.test(cleanText) ||
-      /\b(?:appartement|logement|programme|immobilier|achat|bien|immeuble|r[ée]sidence)\s+neuf\b/.test(cleanText) ||
+      /\b(?:appartement|logement|programme|immobilier|achat|bien|immeuble|r[ée]sidence|type\s+de\s+vente)\s*[:\-]?\s*neuf\b/.test(cleanText) ||
       /\b(?:construction|r[ée]sidence)\s+neuve\b/.test(cleanText) ||
       /\bpremi[èe]re\s+occupation\b/.test(cleanText) ||
       /\bvefa\b/.test(cleanText) ||
-      /vente\s+en\s+l['’][ée]tat\s+futur/.test(cleanText) ||
-      /frais\s+de\s+notaire\s+(?:r[ée]duits|offerts)/.test(cleanText) ||
-      /livraison\s*(?:pr[ée]vue\s*)?(?:en\s*|au\s*)?(?:t[1-4]|1er|2[èe]me|3[èe]me|4[èe]me|trimestre|202[5-9]|203\d)/.test(cleanText) ||
-      /\bre\s*2020\b/.test(cleanText) ||
-      /\bpromoteur\b/.test(cleanText) ||
-      /prix\s+direct\s+promoteur/.test(cleanText) ||
-      /[ée]ligible\s+(?:au\s+)?ptz\b/.test(cleanText);
+      /vente\s+en\s+l['’][ée]tat\s+futur/.test(cleanText);
 
-    if (structured.is_new || isNewUrl || isNewText || (constructionYear && constructionYear >= 2025)) {
+    if (structured.is_new || isNewUrl || isNewText) {
       return 'neuf_vefa';
     }
 
@@ -1627,7 +1618,6 @@
     const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${analysisText}`);
     const heating_type = parseHeatingFromText(`${rawTitle}\n${analysisText}`, structured);
     const dpe = parseDpeInfo(analysisText, structured);
-    const property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structured, construction_year);
 
     let coord = structured.coord;
     let coord_is_exact = Boolean(structured.coord_is_exact);
@@ -1645,9 +1635,12 @@
     const monthly_copro_charges = parseCoproCharges(analysisText, structured);
     const annual_property_tax = parsePropertyTax(analysisText, structured);
     const energyBill = parseEnergyBill(analysisText, structured);
+    const monthly_brs_fee = parseBrsFee(analysisText, surface_m2);
 
-    const brsFeeMatch = analysisText.match(/redevance\s+(?:fonci[èe]re|brs|ofs)[^€\n]{0,30}?(\d{2,3}(?:[.,]\d{1,2})?)\s*€/i);
-    const monthly_brs_fee = brsFeeMatch ? brsFeeMatch[1].replace(',', '.') : null;
+    let property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structured, construction_year);
+    if (monthly_brs_fee && property_type !== 'neuf_brs') {
+      property_type = 'neuf_brs';
+    }
 
     const title = buildCleanTitle(rawTitle, {
       property_type,
@@ -1688,7 +1681,11 @@
         ? Boolean(structured.has_parking)
         : Boolean(parkingFromText === true);
 
-    const storedDescription = (structured.description || bodyText).slice(0, 6000);
+    let storedDescription = (structured.description || bodyText).slice(0, 6000);
+    // Préserve le critère structuré "Type de vente : Neuf" (ex: Leboncoin immo_sell_type=new) pour le serveur
+    if (structured.is_new && !/\bneuf\b|vefa|premi[èe]re\s+occupation/i.test(`${title} ${storedDescription}`)) {
+      storedDescription = `Type de vente : Neuf.\n${storedDescription}`.slice(0, 6000);
+    }
 
     return {
       title,
@@ -1724,6 +1721,71 @@
       description: storedDescription,
       image_url: structured.image_url || document.querySelector('meta[property="og:image"]')?.content || null,
     };
+  }
+
+  /**
+   * Extrait la redevance foncière mensuelle BRS (€/mois) :
+   * - Directe mensuelle : "Redevance foncière : 85 €/mois", "Redevance mensuelle OFS : 72,50 €"
+   * - Au m²/mois : "Redevance : 1,90 €/m²/mois" -> multipliée par surfaceM2
+   * - Annuelle : "Redevance foncière annuelle : 1 080 €/an" -> divisée par 12
+   */
+  function parseBrsFee(text, surfaceM2) {
+    const s = String(text || '');
+    const amtPat = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{1,4}(?:[.,]\\d{1,2})?)';
+    const re = new RegExp(
+      `(?:redevance(?:\\s+(?:fonci[èe]re|brs|ofs|mensuelle|annuelle|bail\\s+r[ée]el)){0,2}|loyer\\s+(?:foncier|du\\s+terrain))[^€\\n]{0,42}?${amtPat}\\s*€(\\s*(?:\\/\\s*m[²2]|par\\s+m[²2]|au\\s+m[²2]|\\/\\s*an|par\\s+an|annuel(?:le)?|\\\/\\s*mois|par\\s+mois|mensuel(?:le)?))?`,
+      'gi'
+    );
+    for (const m of s.matchAll(re)) {
+      const fullMatch = (m[0] || '').toLowerCase();
+      const val = parseFrenchAmount(m[1]);
+      if (!val || val <= 0) continue;
+      const unit = (m[2] || '').toLowerCase();
+      if (/m[²2]/.test(unit) && val >= 0.4 && val <= 6.5) {
+        const surf = Number.isFinite(surfaceM2) && surfaceM2 >= 15 ? surfaceM2 : 42;
+        const monthly = val * surf;
+        if (monthly >= 15 && monthly <= 500) return monthly.toFixed(2);
+      } else if ((/an|annuel/.test(unit) || fullMatch.includes('annuelle')) && val >= 200 && val <= 5400) {
+        return (val / 12).toFixed(2);
+      } else if (val >= 15 && val <= 450) {
+        return val.toFixed(2);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Construit l'URL exacte de la page suivante (page `nextPage`) pour SeLoger, Leboncoin, Bien'ici et SeLoger Neuf.
+   */
+  function buildNextPageUrl(rawUrl, nextPage) {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.toLowerCase();
+      const target = Math.max(2, parseInt(nextPage, 10) || 2);
+      if (host.includes('leboncoin.fr')) {
+        u.searchParams.set('page', String(target));
+        return u.toString();
+      }
+      if (host.includes('seloger.com')) {
+        if (u.pathname.toLowerCase().includes('/list.htm')) {
+          u.searchParams.set('LISTING-LISTpg', String(target));
+        } else {
+          u.searchParams.set('page', String(target));
+        }
+        return u.toString();
+      }
+      if (host.includes('selogerneuf.com')) {
+        u.searchParams.set('LISTING-LISTpg', String(target));
+        return u.toString();
+      }
+      if (host.includes('bienici.com')) {
+        u.searchParams.set('page', String(target));
+        return u.toString();
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function showFloatingBadge(result, errorMsg = null) {
@@ -1845,11 +1907,13 @@
       parseCoproCharges,
       parsePropertyTax,
       parseEnergyBill,
+      parseBrsFee,
       parsePostalAndCommune,
       detectPropertyType,
       parseConstructionYear,
       parseHeatingFromText,
       formatHeatingType,
+      buildNextPageUrl,
     };
     return;
   }
@@ -1912,7 +1976,7 @@
       const host = u.hostname.toLowerCase();
       const path = u.pathname.toLowerCase();
       if (host.includes('seloger.com')) {
-        return /\/annonces?\/(achat|neuf)\//.test(path) && !path.includes('classified-search');
+        return /\/annonces?\/(achat|neuf|vente|appartement)/.test(path) && !path.includes('classified-search');
       }
       if (host.includes('selogerneuf.com')) {
         return /\/(annonces\/neuf|programme)\//.test(path);
@@ -1932,35 +1996,92 @@
     }
   }
 
-  function findNextPageControl() {
+  function isControlDisabled(el) {
+    if (!el) return true;
+    if (el.disabled) return true;
+    if (el.getAttribute('aria-disabled') === 'true') return true;
+    const cls = String(el.className || '');
+    if (/\bdisabled\b/i.test(cls) && el.tagName === 'BUTTON') return true;
+    return false;
+  }
+
+  function findNextPageControl(currentPage = 1) {
+    const nextNum = Math.max(2, (parseInt(currentPage, 10) || 1) + 1);
     const selectors = [
       'a[rel="next"]',
-      'a[aria-label*="suivant" i]',
-      'button[aria-label*="suivant" i]',
+      '[data-qa-id="pagination-next"]',
+      '[data-qa-id*="pagination-next" i]',
+      '[data-testid*="Paging.next" i]',
+      '[data-testid*="nextButton" i]',
       '[data-testid*="pagination-next" i]',
       '[data-testid*="next-page" i]',
-      '[data-qa-id*="pagination-next" i]',
+      'a[aria-label*="Page suivante" i]',
+      'button[aria-label*="Page suivante" i]',
+      'a[aria-label*="suivant" i]',
+      'button[aria-label*="suivant" i]',
+      'a[aria-label*="next" i]',
+      'button[aria-label*="next" i]',
       'a[title*="Page suivante" i]',
       'button[title*="Page suivante" i]',
+      'a[title*="Suivant" i]',
+      'button[title*="Suivant" i]',
     ];
     for (const sel of selectors) {
-      const el = document.querySelector(sel);
-      if (el && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
-        return { el, href: el.href || null };
+      const nodes = Array.from(document.querySelectorAll(sel));
+      for (const el of nodes) {
+        if (!isControlDisabled(el)) {
+          const anchor = el.tagName === 'A' ? el : el.closest('a');
+          return { el, href: anchor?.href || null };
+        }
       }
     }
+
+    // Recherche du lien numéroté (page N+1) dans la barre de pagination SeLoger / Leboncoin
+    const navs = Array.from(
+      document.querySelectorAll(
+        'nav, [aria-label*="pagination" i], [data-qa-id*="pagination" i], [data-testid*="pagination" i], [data-testid*="Paging" i], [class*="pagination" i], [class*="paging" i]'
+      )
+    );
+    for (const nav of navs) {
+      const items = Array.from(nav.querySelectorAll('a, button'));
+      for (const el of items) {
+        if (isControlDisabled(el)) continue;
+        const txt = (el.innerText || el.textContent || '').trim();
+        const href = el.tagName === 'A' ? el.href || '' : '';
+        if (
+          txt === String(nextNum) ||
+          new RegExp(`[?&](?:page|LISTING-LISTpg)=${nextNum}(?:&|$)`, 'i').test(href)
+        ) {
+          return { el, href: href || null };
+        }
+      }
+    }
+
     const candidates = Array.from(document.querySelectorAll('a, button'));
     for (const el of candidates) {
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (isControlDisabled(el)) continue;
       const txt = (el.innerText || el.textContent || '').trim();
-      if (/^(suivant|page\s+suivante|›|»|→)$/i.test(txt)) {
-        return { el, href: el.href || null };
+      if (/^(suivant|page\s+suivante|›|»|→|next)$/i.test(txt)) {
+        const anchor = el.tagName === 'A' ? el : el.closest('a');
+        return { el, href: anchor?.href || null };
       }
     }
     return null;
   }
 
-  function extractSearchResultCards() {
+  function detectHigherPageInDom(currentPage = 1) {
+    const cur = parseInt(currentPage, 10) || 1;
+    // Motif "Page 1 sur 4" / "Page 1 / 4"
+    const bodyTail = (document.body?.innerText || '').slice(-4500);
+    const m = bodyTail.match(/page\s+(\d{1,3})\s*(?:sur|\/)\s*(\d{1,3})/i);
+    if (m) {
+      const total = parseInt(m[2], 10);
+      if (Number.isFinite(total) && total > cur) return true;
+    }
+    return false;
+  }
+
+  function extractSearchResultCards(currentPage = 1) {
     // Nettoyer d'éventuels marqueurs précédents
     document.querySelectorAll('[data-maxence-card-idx]').forEach((el) => {
       el.removeAttribute('data-maxence-card-idx');
@@ -1997,12 +2118,17 @@
       cards.push({ idx, url: canon, priceText });
     }
 
-    const nextCtrl = findNextPageControl();
+    const nextCtrl = findNextPageControl(currentPage);
+    const hasHigherPage = Boolean(nextCtrl) || detectHigherPageInDom(currentPage);
+    const nextPageHref =
+      nextCtrl?.href ||
+      (hasHigherPage ? buildNextPageUrl(window.location.href, (parseInt(currentPage, 10) || 1) + 1) : null);
+
     return {
       captcha: false,
       cards,
-      hasNextPage: Boolean(nextCtrl),
-      nextPageHref: nextCtrl?.href || null,
+      hasNextPage: hasHigherPage,
+      nextPageHref,
     };
   }
 
@@ -2221,6 +2347,22 @@
       sendResponse({ ok: true });
       return;
     }
+    if (msg?.type === 'CRAWL_GET_PAGE_SIGNATURE') {
+      const captcha = detectCaptchaOnPage();
+      let firstCardUrl = null;
+      let cardCount = 0;
+      const seen = new Set();
+      for (const a of document.querySelectorAll('a[href]')) {
+        if (!isIndividualListingHref(a.href)) continue;
+        const c = canonicalizeListingUrl(a.href);
+        if (seen.has(c)) continue;
+        seen.add(c);
+        if (!firstCardUrl) firstCardUrl = c;
+        cardCount += 1;
+      }
+      sendResponse({ url: window.location.href, firstCardUrl, cardCount, captcha });
+      return;
+    }
     if (msg?.type === 'CRAWL_SCAN_SEARCH_PAGE') {
       (async () => {
         if (msg.hud) renderCrawlHud(msg.hud);
@@ -2228,12 +2370,19 @@
           sendResponse({ captcha: true, cards: [], hasNextPage: false });
           return;
         }
-        // Léger scroll pour charger les cartes visibles sur la page de résultats
-        window.scrollTo({ top: 400, behavior: 'smooth' });
-        await new Promise((r) => setTimeout(r, 550));
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        await new Promise((r) => setTimeout(r, 350));
-        sendResponse(extractSearchResultCards());
+        // Défilement progressif jusqu'en bas pour charger TOUTES les cartes lazy-loaded ET la barre de pagination SeLoger/Leboncoin
+        const totalH = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        if (totalH > 300) {
+          for (const frac of [0.35, 0.7, 1.0]) {
+            window.scrollTo({ top: Math.round(totalH * frac), behavior: 'smooth' });
+            await new Promise((r) => setTimeout(r, 480));
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          await new Promise((r) => setTimeout(r, 380));
+        } else {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        sendResponse(extractSearchResultCards(msg.currentPage || 1));
       })();
       return true;
     }
@@ -2255,20 +2404,29 @@
       return;
     }
     if (msg?.type === 'CRAWL_GO_NEXT_PAGE') {
-      const nextCtrl = findNextPageControl();
-      if (!nextCtrl) {
-        sendResponse({ clicked: false, href: null });
-        return;
-      }
-      nextCtrl.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const href = nextCtrl.href;
-      setTimeout(() => {
+      (async () => {
+        const curPage = msg.currentPage || 1;
+        let nextCtrl = findNextPageControl(curPage);
+        if (!nextCtrl) {
+          // Scroll en bas pour monter une pagination lazy-loaded
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+          await new Promise((r) => setTimeout(r, 650));
+          nextCtrl = findNextPageControl(curPage);
+        }
+        const fallbackHref = buildNextPageUrl(window.location.href, curPage + 1);
+        if (!nextCtrl) {
+          sendResponse({ clicked: false, href: fallbackHref });
+          return;
+        }
+        nextCtrl.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        await new Promise((r) => setTimeout(r, 250));
+        const href = nextCtrl.href || fallbackHref;
         try {
           nextCtrl.el.click();
         } catch (_) {}
-      }, 250);
-      sendResponse({ clicked: true, href });
-      return;
+        sendResponse({ clicked: true, href });
+      })();
+      return true;
     }
     if (msg?.type === 'CRAWL_CAPTURE_DETAIL') {
       if (msg.hud) renderCrawlHud(msg.hud);

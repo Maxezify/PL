@@ -1091,15 +1091,19 @@ fn contains_ascii_word(haystack: &str, word: &str) -> bool {
 }
 
 /// Déduit ou affine le type d'opération (`NeufBrs`, `NeufTva55`, `NeufVefa`, `Ancien`)
-/// à partir du titre, de la description, de l'URL et de l'année de livraison, en ignorant
-/// les faux positifs de type « refait à neuf » / « rénové à neuf ».
+/// à partir du titre, de la description et de l'URL :
+/// - BRS si mention explicite BRS / Bail Réel Solidaire / OFS / Redevance foncière.
+/// - TVA 5,5 % si mention explicite TVA 5,5 % / TVA réduite.
+/// - Neuf VEFA UNIQUEMENT si la mention « neuf » / « VEFA » / « première occupation » est explicitement
+///   indiquée dans la fiche (ou sur un portail neuf dédié), en ignorant « refait à neuf » / « rénové à neuf ».
+/// - Sinon : strictement `Ancien`.
 pub fn infer_property_type_from_text(
     current: maxence_immo_domain::PropertyType,
     title: &str,
     description: &str,
     url: Option<&str>,
     source_portal: &str,
-    construction_year: Option<u16>,
+    _construction_year: Option<u16>,
 ) -> maxence_immo_domain::PropertyType {
     use maxence_immo_domain::PropertyType;
 
@@ -1115,13 +1119,15 @@ pub fn infer_property_type_from_text(
         || combined.contains("organisme foncier solidaire")
         || combined.contains("redevance foncière")
         || combined.contains("redevance fonciere")
+        || combined.contains("redevance ofs")
+        || combined.contains("redevance brs")
         || combined.contains("coopfonciere")
         || contains_ascii_word(&combined, "brs")
     {
         return PropertyType::NeufBrs;
     }
 
-    // 2. TVA 5,5 % réduite
+    // 2. TVA 5,5 % réduite explicite
     if current == PropertyType::NeufTva55
         || combined.contains("tva 5,5")
         || combined.contains("tva 5.5")
@@ -1129,20 +1135,17 @@ pub fn infer_property_type_from_text(
         || combined.contains("tva a 5,5")
         || combined.contains("tva réduite")
         || combined.contains("tva reduite")
-        || combined.contains("zone anru")
     {
         return PropertyType::NeufTva55;
     }
 
-    if current == PropertyType::NeufVefa {
-        return PropertyType::NeufVefa;
-    }
-
-    // 3. Neuf / VEFA / Première occupation / Promoteur
+    // 3. Neuf / VEFA : uniquement si explicitement indiqué « neuf » / « VEFA » / « première occupation »
+    // ou issu d'un portail exclusivement neuf. Sans mention explicite de neuf -> Ancien.
     let is_new_url = low_url.contains("selogerneuf")
         || low_portal.contains("seloger neuf")
         || low_url.contains("/neuf/")
-        || low_url.contains("/programme")
+        || low_url.contains("/programme-neuf")
+        || low_url.contains("/programmes-neufs")
         || low_url.contains("nexity.fr")
         || low_url.contains("bouygues-immobilier")
         || low_url.contains("kaufmanbroad")
@@ -1155,6 +1158,9 @@ pub fn infer_property_type_from_text(
         "· neuf",
         "- neuf",
         "– neuf",
+        "type de vente : neuf",
+        "type de vente: neuf",
+        "type de vente\nneuf",
         "appartement neuf",
         "logement neuf",
         "programme neuf",
@@ -1169,44 +1175,12 @@ pub fn infer_property_type_from_text(
         "premiere occupation",
         "vente en l'état futur",
         "vente en l'etat futur",
-        "frais de notaire réduits",
-        "frais de notaire reduits",
-        "frais de notaire offerts",
-        "livraison 2025",
-        "livraison 2026",
-        "livraison 2027",
-        "livraison 2028",
-        "livraison 2029",
-        "livraison 203",
-        "livraison t1",
-        "livraison t2",
-        "livraison t3",
-        "livraison t4",
-        "re 2020",
-        "re2020",
-        "prix direct promoteur",
     ];
 
-    let ptz_positive = ["éligible ptz", "eligible ptz", "éligible au ptz", "eligible au ptz"]
-        .iter()
-        .any(|m| {
-            clean_text.match_indices(m).any(|(idx, _)| {
-                let prefix_start = idx.saturating_sub(14);
-                let mut safe_start = prefix_start;
-                while safe_start < idx && !clean_text.is_char_boundary(safe_start) {
-                    safe_start += 1;
-                }
-                let prefix = &clean_text[safe_start..idx];
-                !prefix.contains("non ") && !prefix.contains("pas ")
-            })
-        });
-
     let is_new_text = new_markers.iter().any(|m| clean_text.contains(m))
-        || ptz_positive
-        || contains_ascii_word(&clean_text, "vefa")
-        || contains_ascii_word(&clean_text, "promoteur");
+        || contains_ascii_word(&clean_text, "vefa");
 
-    if is_new_url || is_new_text || construction_year.map_or(false, |y| y >= 2025) {
+    if is_new_url || is_new_text {
         return PropertyType::NeufVefa;
     }
 
@@ -1943,6 +1917,88 @@ pub fn extract_heating_from_text(raw: &str) -> Option<String> {
     }
 }
 
+/// Extrait la redevance foncière mensuelle BRS (€/mois) depuis le texte d'une annonce :
+/// - Mensuelle directe : "Redevance foncière : 85 €/mois", "Redevance mensuelle OFS : 72,50 €"
+/// - Au m²/mois : "Redevance : 1,85 €/m²/mois" -> multipliée automatiquement par `surface_m2`
+/// - Annuelle : "Redevance BRS annuelle : 960 €/an" -> divisée par 12
+pub fn extract_monthly_brs_fee_from_text(raw: &str, surface_m2: f64) -> Option<Decimal> {
+    let lower = raw.to_lowercase();
+    let anchors = [
+        "redevance foncière mensuelle",
+        "redevance fonciere mensuelle",
+        "redevance mensuelle brs",
+        "redevance mensuelle ofs",
+        "redevance mensuelle",
+        "redevance foncière annuelle",
+        "redevance fonciere annuelle",
+        "redevance annuelle",
+        "redevance foncière",
+        "redevance fonciere",
+        "redevance brs",
+        "redevance ofs",
+        "redevance bail réel",
+        "redevance bail reel",
+        "loyer foncier",
+        "loyer du terrain",
+        "redevance :",
+        "redevance de ",
+    ];
+
+    for anchor in anchors {
+        let mut offset = 0usize;
+        while let Some(pos) = lower[offset..].find(anchor) {
+            let start = offset + pos + anchor.len();
+            let tail = &lower[start..];
+            let max_end = tail
+                .char_indices()
+                .nth(70)
+                .map(|(i, _)| i)
+                .unwrap_or(tail.len());
+            let mut slice = &tail[..max_end];
+            if let Some(nl) = slice.find('\n') {
+                if nl > 28 {
+                    slice = &slice[..nl];
+                }
+            }
+            if let Some((amt, after_euro)) = parse_next_euro_amount(slice, 50) {
+                let after = slice[after_euro..].trim_start();
+                let is_per_m2 = after.starts_with("/m2")
+                    || after.starts_with("/m²")
+                    || after.starts_with("/ m2")
+                    || after.starts_with("/ m²")
+                    || after.starts_with("par m2")
+                    || after.starts_with("par m²")
+                    || after.starts_with("au m2")
+                    || after.starts_with("au m²");
+                let is_annual = anchor.contains("annuelle")
+                    || after.starts_with("/an")
+                    || after.starts_with("/ an")
+                    || after.starts_with("par an")
+                    || after.starts_with("annuel");
+
+                if is_per_m2 && (0.4..=6.5).contains(&amt) {
+                    let surf = if surface_m2.is_finite() && surface_m2 >= 15.0 {
+                        surface_m2
+                    } else {
+                        42.0
+                    };
+                    let monthly = amt * surf;
+                    if (15.0..=500.0).contains(&monthly) {
+                        return Some(Decimal::from_i128_with_scale((monthly * 100.0).round() as i128, 2));
+                    }
+                } else if is_annual && (200.0..=5400.0).contains(&amt) {
+                    let monthly = amt / 12.0;
+                    return Some(Decimal::from_i128_with_scale((monthly * 100.0).round() as i128, 2));
+                } else if (15.0..=450.0).contains(&amt) {
+                    return Some(Decimal::from_i128_with_scale((amt * 100.0).round() as i128, 2));
+                }
+            }
+            offset = start;
+        }
+    }
+    None
+}
+
 async fn api_ingest_listing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1999,6 +2055,14 @@ async fn api_ingest_listing(
         }
         if payload.annual_property_tax.is_none() {
             payload.annual_property_tax = extract_annual_tax_from_text(desc);
+        }
+        if payload.monthly_brs_fee.is_none() {
+            if let Some(brs_fee) = extract_monthly_brs_fee_from_text(desc, payload.surface_m2) {
+                payload.monthly_brs_fee = Some(brs_fee);
+                if !is_manual {
+                    payload.property_type = maxence_immo_domain::PropertyType::NeufBrs;
+                }
+            }
         }
         if payload.annual_energy_cost_min.is_none() || payload.annual_energy_cost_max.is_none() {
             if let Some((lo, hi)) = extract_energy_bill_from_text(desc) {
@@ -2447,6 +2511,11 @@ async fn api_reclassify_all_listings(
                 listing.construction_year,
             );
             if inferred_pt != listing.property_type {
+                if inferred_pt == maxence_immo_domain::PropertyType::Ancien
+                    && listing.title.contains(" Neuf · ")
+                {
+                    listing.title = listing.title.replace(" Neuf · ", " Ancien · ");
+                }
                 listing.property_type = inferred_pt;
                 changed = true;
             }
@@ -2501,6 +2570,15 @@ async fn api_reclassify_all_listings(
                     }
                 }
             }
+            if listing.monthly_brs_fee.is_none() {
+                if let Some(brs_fee) = extract_monthly_brs_fee_from_text(desc, listing.surface_m2) {
+                    listing.monthly_brs_fee = Some(brs_fee);
+                    if !is_manual && listing.property_type != maxence_immo_domain::PropertyType::NeufBrs {
+                        listing.property_type = maxence_immo_domain::PropertyType::NeufBrs;
+                    }
+                    changed = true;
+                }
+            }
             if listing.annual_energy_cost_min.is_none() || listing.annual_energy_cost_max.is_none() {
                 if let Some((lo, hi)) = extract_energy_bill_from_text(desc) {
                     listing.annual_energy_cost_min = Some(lo);
@@ -2529,6 +2607,48 @@ async fn api_reclassify_all_listings(
             }
         }
 
+        // Recalcule la validation "1 chambre minimum" (permet de valider les 2 chambres / T3 existants)
+        let synth_for_eval = IngestListingPayload {
+            title: listing.title.clone(),
+            url: listing.url.clone(),
+            source_portal: listing.source_portal.clone(),
+            property_type: listing.property_type,
+            price: listing.price,
+            surface_m2: listing.surface_m2,
+            rooms: listing.rooms,
+            bedrooms: listing.bedrooms,
+            commune: listing.commune.clone(),
+            postal_code: listing.postal_code.clone(),
+            raw_address: listing.raw_address.clone(),
+            coord: listing.geo.coord,
+            coord_is_exact: false,
+            dpe_letter: listing.dpe_letter.clone(),
+            dpe_kwh: listing.dpe_kwh,
+            ges_letter: listing.ges_letter.clone(),
+            ges_kg: listing.ges_kg,
+            dpe_number: listing.dpe_number.clone(),
+            dpe_date: listing.dpe_date.clone(),
+            floor: listing.floor.clone(),
+            construction_year: listing.construction_year,
+            heating_type: listing.heating_type.clone(),
+            has_balcony_or_terrace: listing.has_balcony_or_terrace,
+            has_elevator: listing.has_elevator,
+            has_parking: listing.has_parking,
+            monthly_copro_charges: listing.monthly_copro_charges,
+            annual_property_tax: listing.annual_property_tax,
+            monthly_brs_fee: listing.monthly_brs_fee,
+            annual_energy_cost_min: listing.annual_energy_cost_min,
+            annual_energy_cost_max: listing.annual_energy_cost_max,
+            description: listing.description.clone(),
+            image_url: listing.image_url.clone(),
+        };
+        let (valid_1b, note_1b) = evaluate_one_bedroom(&synth_for_eval);
+        if valid_1b != listing.is_valid_one_bedroom || note_1b != listing.one_bedroom_note {
+            listing.is_valid_one_bedroom = valid_1b;
+            listing.one_bedroom_note = note_1b;
+            changed = true;
+        }
+
         if ademe_clues_improved
             && !matches!(
                 listing.geo.confidence,
@@ -2536,40 +2656,7 @@ async fn api_reclassify_all_listings(
                     | maxence_immo_domain::AddressConfidence::AdemeResolved
             )
         {
-            let synth = IngestListingPayload {
-                title: listing.title.clone(),
-                url: listing.url.clone(),
-                source_portal: listing.source_portal.clone(),
-                property_type: listing.property_type,
-                price: listing.price,
-                surface_m2: listing.surface_m2,
-                rooms: listing.rooms,
-                bedrooms: listing.bedrooms,
-                commune: listing.commune.clone(),
-                postal_code: listing.postal_code.clone(),
-                raw_address: listing.raw_address.clone(),
-                coord: listing.geo.coord,
-                coord_is_exact: false,
-                dpe_letter: listing.dpe_letter.clone(),
-                dpe_kwh: listing.dpe_kwh,
-                ges_letter: listing.ges_letter.clone(),
-                ges_kg: listing.ges_kg,
-                dpe_number: listing.dpe_number.clone(),
-                dpe_date: listing.dpe_date.clone(),
-                floor: listing.floor.clone(),
-                construction_year: listing.construction_year,
-                heating_type: listing.heating_type.clone(),
-                has_balcony_or_terrace: listing.has_balcony_or_terrace,
-                has_elevator: listing.has_elevator,
-                has_parking: listing.has_parking,
-                monthly_copro_charges: listing.monthly_copro_charges,
-                annual_property_tax: listing.annual_property_tax,
-                monthly_brs_fee: listing.monthly_brs_fee,
-                annual_energy_cost_min: listing.annual_energy_cost_min,
-                annual_energy_cost_max: listing.annual_energy_cost_max,
-                description: listing.description.clone(),
-                image_url: listing.image_url.clone(),
-            };
+            let synth = synth_for_eval;
             let candidate_geo = resolve_listing_geo(
                 &state.http,
                 &synth,
@@ -4971,6 +5058,49 @@ mod tests {
         assert_eq!(
             extract_heating_from_text("Cuisine équipée avec plaques électriques et volets roulants électriques."),
             None
+        );
+    }
+
+    #[test]
+    fn defaults_to_ancien_without_explicit_neuf_and_extracts_brs_fee() {
+        use maxence_immo_domain::PropertyType;
+
+        // Sans mention explicite « neuf » / VEFA -> DOIT rester Ancien (même si current=NeufVefa ou année récente ou PTZ)
+        let ancien_no_neuf = infer_property_type_from_text(
+            PropertyType::NeufVefa,
+            "Appartement 3 pièces 52 m² Montreuil",
+            "Résidence récente RE 2020, frais de notaire réduits, éligible PTZ, livraison rapide.",
+            Some("https://www.leboncoin.fr/ad/ventes_immobilieres/2890001234"),
+            "Leboncoin",
+            Some(2026),
+        );
+        assert_eq!(ancien_no_neuf, PropertyType::Ancien);
+
+        // Mention explicite « Type de vente : Neuf » -> NeufVefa
+        let explicit_neuf = infer_property_type_from_text(
+            PropertyType::Ancien,
+            "Appartement T2 40 m²",
+            "Type de vente : Neuf. Balcon plein sud.",
+            Some("https://www.leboncoin.fr/ad/ventes_immobilieres/2890005678"),
+            "Leboncoin",
+            None,
+        );
+        assert_eq!(explicit_neuf, PropertyType::NeufVefa);
+
+        // Redevance BRS mensuelle directe
+        assert_eq!(
+            extract_monthly_brs_fee_from_text("Bail Réel Solidaire — Redevance foncière mensuelle : 82,50 €/mois.", 45.0),
+            Some(Decimal::new(8250, 2))
+        );
+        // Redevance BRS au m²/mois (1,90 €/m²/mois × 42 m² = 79,80 €/mois)
+        assert_eq!(
+            extract_monthly_brs_fee_from_text("Redevance OFS : 1,90 €/m²/mois payable au trimestre.", 42.0),
+            Some(Decimal::new(7980, 2))
+        );
+        // Redevance BRS annuelle (1 080 €/an = 90 €/mois)
+        assert_eq!(
+            extract_monthly_brs_fee_from_text("Redevance foncière annuelle : 1 080 € / an.", 50.0),
+            Some(Decimal::new(9000, 2))
         );
     }
 }

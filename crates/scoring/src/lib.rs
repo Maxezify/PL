@@ -326,7 +326,7 @@ fn contains_apartment_code(text: &str, code: &str) -> bool {
     false
 }
 
-/// Vérifie rigoureusement le critère « 1 chambre » (T2 véritable).
+/// Vérifie rigoureusement le critère « 1 chambre minimum » (T2, T3+ avec 1, 2 chambres ou plus).
 pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
     let text = format!(
         "{} {}",
@@ -346,15 +346,15 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
     }
 
     if let Some(beds) = payload.bedrooms {
-        if beds == 1 {
-            return (true, "1 chambre confirmée dans l'annonce.".to_string());
-        }
         if beds == 0 {
             return (false, "0 chambre déclarée (studio / T1).".to_string());
         }
+        if beds == 1 {
+            return (true, "1 chambre confirmée dans l'annonce (≥ 1 ch. ✓).".to_string());
+        }
         return (
-            false,
-            format!("{} chambres déclarées (au-delà du critère 1 chambre).", beds),
+            true,
+            format!("{} chambres confirmées (critère ≥ 1 chambre respecté ✓).", beds),
         );
     }
 
@@ -369,28 +369,27 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
                     "2 pièces décrit comme double séjour sans chambre mentionnée.".to_string(),
                 );
             }
-            return (true, "T2 (2 pièces) compatible critère 1 chambre.".to_string());
+            return (true, "T2 (2 pièces) compatible critère ≥ 1 chambre.".to_string());
         }
         if rooms >= 3 {
-            if text.contains("1 chambre") || text.contains("une chambre") {
-                return (true, format!("{} pièces configuré avec 1 chambre.", rooms));
-            }
             return (
-                false,
-                format!(
-                    "{} pièces déclaré (probablement 2 chambres ou plus — vérifier le plan).",
-                    rooms
-                ),
+                true,
+                format!("T{} ({} pièces) compatible critère ≥ 1 chambre.", rooms, rooms),
             );
         }
     }
 
     if text.contains("1 chambre")
         || text.contains("une chambre")
+        || text.contains("2 chambres")
+        || text.contains("deux chambres")
+        || text.contains("3 chambres")
         || contains_apartment_code(&text, "t2")
         || contains_apartment_code(&text, "f2")
+        || contains_apartment_code(&text, "t3")
+        || contains_apartment_code(&text, "f3")
     {
-        (true, "1 chambre / T2 détecté dans la description.".to_string())
+        (true, "≥ 1 chambre (T2/T3+) détecté dans la description.".to_string())
     } else if text.contains("studio") || contains_apartment_code(&text, "t1") {
         (false, "Studio / T1 détecté.".to_string())
     } else {
@@ -840,6 +839,9 @@ pub fn score_listing(
         AddressConfidence::MultipleCandidates => risk_raw -= 18.0,
         AddressConfidence::Approximate => risk_raw -= 25.0,
     }
+    if listing.property_type == maxence_immo_domain::PropertyType::NeufBrs && listing.monthly_brs_fee.is_none() {
+        phone_questions.push("Quel est le montant exact de la redevance foncière BRS (€/m²/mois) et son indice de révision annuel ?".to_string());
+    }
     if listing.monthly_copro_charges.is_none() {
         phone_questions.push("Quel est le montant exact des charges mensuelles de copropriété et que comprennent-elles (chauffage/eau) ?".to_string());
     }
@@ -1156,7 +1158,7 @@ mod tests {
         );
         assert!(is_strict_duplicate(&existing, &cross_portal_dup));
 
-        // 6. evaluate_one_bedroom ne doit pas confondre "livraison T2 2027" sur un studio ni approuver un 3 pièces sans mention 1 chambre
+        // 6. evaluate_one_bedroom : 1 chambre minimum (accepte 1 ch., 2 ch., T3+, rejette studio / 0 ch.)
         let mut studio_vefa = sample_payload("SeLoger", PropertyType::NeufVefa, dec!(180000), 28.0, None, None, None, None);
         studio_vefa.rooms = None;
         studio_vefa.bedrooms = None;
@@ -1167,6 +1169,17 @@ mod tests {
         three_rooms.rooms = Some(3);
         three_rooms.bedrooms = None;
         three_rooms.title = "Appartement 3 pièces lumineux".to_string();
-        assert!(!evaluate_one_bedroom(&three_rooms).0);
+        assert!(evaluate_one_bedroom(&three_rooms).0);
+
+        let mut two_beds = sample_payload("SeLoger", PropertyType::Ancien, dec!(235000), 58.0, None, None, None, None);
+        two_beds.rooms = Some(3);
+        two_beds.bedrooms = Some(2);
+        two_beds.title = "Appartement T3 2 chambres".to_string();
+        assert!(evaluate_one_bedroom(&two_beds).0);
+
+        let mut zero_beds = sample_payload("SeLoger", PropertyType::Ancien, dec!(160000), 30.0, None, None, None, None);
+        zero_beds.rooms = Some(1);
+        zero_beds.bedrooms = Some(0);
+        assert!(!evaluate_one_bedroom(&zero_beds).0);
     }
 }

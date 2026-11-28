@@ -1152,11 +1152,11 @@
         tokens.push(token);
       }
     }
-    return `https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=${tokens.join(',')}&price=min-${Math.round(maxPrice)}&rooms=2-3&square=${Math.round(minM2)}-max`;
+    return `https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=${tokens.join(',')}&price=min-${Math.round(maxPrice)}&rooms=2-max&square=${Math.round(minM2)}-max`;
   }
 
   function buildBieniciUrl(st, maxPrice, minM2, mode) {
-    let url = `https://www.bienici.com/recherche/achat/${st.commune_slug}-${st.postal_code}/appartement/2-pieces?prix-max=${Math.round(maxPrice)}&surface-min=${Math.round(minM2)}&tri=publication-desc`;
+    let url = `https://www.bienici.com/recherche/achat/${st.commune_slug}-${st.postal_code}/appartement/2-pieces-et-plus?prix-max=${Math.round(maxPrice)}&surface-min=${Math.round(minM2)}&tri=publication-desc`;
     if (mode === 'neuf' || mode === 'brs_tva') {
       url += '&neuf=oui';
     } else if (mode === 'ancien') {
@@ -1173,7 +1173,7 @@
   }
 
   function buildSelogerNeufUrl(st) {
-    return `https://www.selogerneuf.com/immobilier/achat/immo-${selogerNeufSlug(st.commune_slug)}-${st.department}/bien-appartement/2-pieces/`;
+    return `https://www.selogerneuf.com/immobilier/achat/immo-${selogerNeufSlug(st.commune_slug)}-${st.department}/bien-appartement/`;
   }
 
   function buildSelogerNeufTva55Url(st) {
@@ -1332,7 +1332,7 @@
         <div class="search-criteria-tags">
           <span class="tag tag-neutral">Ventes immo · Appartement</span>
           <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
-          <span class="tag tag-neutral">≥ ${minM2} m² · 2–3 pièces</span>
+          <span class="tag tag-neutral">≥ ${minM2} m² · 2 pièces+ (1 ch. min)</span>
           <span class="tag tag-ok">${Math.min(ops.length, 8)} zones GPS 1 km</span>
         </div>
 
@@ -1579,7 +1579,13 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
             ${confidenceBadge(l.geo.confidence)}
             <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
-            <span class="tag ${l.is_valid_one_bedroom ? 'tag-ok' : 'tag-danger'}">${l.is_valid_one_bedroom ? '1 chambre validé' : 'Vérifier 1 chambre'}</span>
+            <span class="tag ${l.is_valid_one_bedroom ? 'tag-ok' : 'tag-danger'}">${
+              l.is_valid_one_bedroom
+                ? l.bedrooms != null && l.bedrooms >= 2
+                  ? `${l.bedrooms} chambres validé`
+                  : '≥ 1 chambre validé'
+                : 'Vérifier ≥ 1 chambre'
+            }</span>
             ${l.dpe_letter ? `<span class="tag tag-neutral">DPE ${esc(l.dpe_letter)}${l.dpe_kwh ? ` (${l.dpe_kwh} kWh)` : ''}</span>` : ''}
             ${l.construction_year ? `<span class="tag tag-neutral">Construit en ${esc(l.construction_year)}</span>` : ''}
             ${l.heating_type ? `<span class="tag tag-neutral">Chauffage : ${esc(l.heating_type)}</span>` : ''}
@@ -1616,7 +1622,7 @@
       <div class="stat-grid-4">
         <div class="stat-box"><span>Accès transport</span><strong>${esc(walkText)}</strong></div>
         <div class="stat-box"><span>Positionnement DVF</span><strong>${esc(dvfText)}</strong></div>
-        <div class="stat-box"><span>Mensualité crédit LBP</span><strong>${plan ? fmtEur(plan.monthly_credit_with_insurance) + '/m' : '—'}</strong></div>
+        <div class="stat-box"><span>Mensualité crédit LBP${Number(plan?.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${plan ? fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0)) + '/m' : '—'}</strong></div>
         <div class="stat-box"><span>Coût mensuel global</span><strong>${plan ? fmtEur(plan.total_monthly_housing_cost) + '/m' : '—'}</strong></div>
       </div>
 
@@ -1653,7 +1659,11 @@
                  <div class="stat-box"><span>Saut réel vs locataire</span><strong>${Number(plan.saut_de_charge) >= 0 ? '+' : ''}${fmtEur(plan.saut_de_charge)}/m</strong></div>
                </div>
                <p style="font-size:12px;color:var(--ink-secondary);margin:6px 0 0;">
-                 Détail charges proprio/mois : Copro <strong>${fmtEur(plan.monthly_copro_charges)}</strong>${plan.copro_is_estimated ? ' (est.)' : ' (annonce)'} · Taxe foncière <strong>${fmtEur(plan.monthly_property_tax)}</strong>${plan.tax_is_estimated ? ' (est.)' : ''} · MRH <strong>${fmtEur(plan.monthly_home_insurance)}</strong> · Entretien <strong>${fmtEur(plan.monthly_maintenance)}</strong>.
+                 Détail charges proprio/mois : ${
+                   Number(plan.monthly_brs_fee) > 0
+                     ? `Redevance BRS <strong>${fmtEur(plan.monthly_brs_fee)}</strong>${plan.brs_fee_is_estimated ? ' (est. ~2 €/m²)' : ' (annonce)'} · `
+                     : ''
+                 }Copro <strong>${fmtEur(plan.monthly_copro_charges)}</strong>${plan.copro_is_estimated ? ' (est.)' : ' (annonce)'} · Taxe foncière <strong>${fmtEur(plan.monthly_property_tax)}</strong>${plan.tax_is_estimated ? ' (est.)' : ''} · MRH <strong>${fmtEur(plan.monthly_home_insurance)}</strong> · Entretien <strong>${fmtEur(plan.monthly_maintenance)}</strong>.
                </p>
                ${
                  plan.monthly_energy_cost != null
