@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maxence-Immo — Assistant d'Achat Immobilier Est Parisien &amp; La Banque Postale</title>
+  <meta name="description" content="Application locale d'aide à l'achat immobilier primo-accédant en Est parisien (RER A & Grand Paris Express ≤ 10 min à pied) avec simulateur La Banque Postale." />
+  <link rel="icon" type="image/png" href="/assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Rail de navigation gauche (bleu de Prusse) -->
+    <aside class="sidebar" aria-label="Navigation principale">
+      <div class="brand">
+        <img src="/assets/logo.png" alt="Logo Maxence-Immo" class="brand-logo" />
+        <div class="brand-text">
+          <div class="brand-name">Maxence-Immo</div>
+          <div class="brand-sub">Est Parisien · LBP</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="overview" id="nav-overview">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </span>
+          <span>Vue d'ensemble</span>
+        </button>
+
+        <button class="nav-item" data-view="map" id="nav-map">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15M15 6v15"/></svg>
+          </span>
+          <span>Carte 44 Gares</span>
+          <span class="nav-badge" id="nav-badge-stations">44</span>
+        </button>
+
+        <button class="nav-item" data-view="listings" id="nav-listings">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+          </span>
+          <span>Annonces &amp; Score</span>
+          <span class="nav-badge" id="nav-badge-listings">0</span>
+        </button>
+
+        <button class="nav-item" data-view="finance" id="nav-finance">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 21h18M4 18h16M6 18V9m4 9V9m4 9V9m4 9V9M2 9l10-6 10 6"/></svg>
+          </span>
+          <span>Crédit &amp; Dossier LBP</span>
+        </button>
+
+        <button class="nav-item" data-view="extension" id="nav-extension">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/><circle cx="12" cy="12" r="3.5"/></svg>
+          </span>
+          <span>Extension Helium</span>
+        </button>
+
+        <button class="nav-item" data-view="backup" id="nav-backup">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </span>
+          <span>Sauvegarde &amp; Barèmes</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="engine-pill">
+          <span class="status-dot ok" id="sse-dot"></span>
+          <div>
+            <div class="engine-title">Moteur Rust local</div>
+            <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
+          </div>
+        </div>
+        <button class="btn-sidebar-export" id="quick-export-btn" title="Exporter une sauvegarde complète (.json)">
+          Exporter sauvegarde (.json)
+        </button>
+      </div>
+    </aside>
+
+    <!-- Zone de travail principale -->
+    <main class="workspace">
+      <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+      <!-- ==================== VUE 1 : VUE D'ENSEMBLE ==================== -->
+      <section class="view active" id="view-overview">
+        <header class="view-header">
+          <div>
+            <h1>Synthèse de votre projet immobilier</h1>
+            <p class="view-lead">Primo-accédant · 1 chambre · Est Parisien (RER A &amp; Grand Paris Express ≤ <span id="ov-walk-limit">10</span> min à pied)</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-open-manual-modal">+ Ajouter une annonce</button>
+            <a class="btn btn-primary" href="/api/dossier/feasibility" target="_blank" rel="noopener">Dossier RDV LBP (PDF)</a>
+          </div>
+        </header>
+
+        <div class="section-label">Vos 4 enveloppes d'achat estimées — La Banque Postale</div>
+        <div class="envelopes-grid" id="overview-envelopes"></div>
+
+        <div class="split-2col">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Meilleures gares Est pour votre budget</h2>
+                <p class="panel-sub">Croisement de vos enveloppes LBP avec les prix médians DVF des T2</p>
+              </div>
+              <button class="btn-link" data-jump="map">Explorer les 44 gares →</button>
+            </div>
+            <div id="overview-top-stations" class="ranked-list"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Annonces prioritaires</h2>
+                <p class="panel-sub">Capturées depuis Helium ou ajoutées manuellement</p>
+              </div>
+              <button class="btn-link" data-jump="listings">Tout voir →</button>
+            </div>
+            <div id="overview-top-listings" class="ranked-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VUE 2 : CARTE 44 GARES ==================== -->
+      <section class="view" id="view-map">
+        <header class="view-header compact">
+          <div>
+            <h1>Carte stratégique — 44 gares Est Parisien</h1>
+            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est + Grand Paris Express (M15 Sud, M15 Est, M16)</p>
+          </div>
+          <div class="header-actions">
+            <span class="iso-status mono" id="iso-status-text">0/44 isochrones IGN</span>
+            <button class="btn btn-primary" id="btn-sync-isochrones">Synchroniser isochrones IGN</button>
+          </div>
+        </header>
+
+        <div class="map-toolbar">
+          <div class="filter-group" id="map-filter-pills">
+            <button class="pill active" data-filter="all">Toutes (44)</button>
+            <button class="pill" data-filter="interchange">Pôles RER A + GPE (3)</button>
+            <button class="pill" data-filter="rer_a">RER A immédiat</button>
+            <button class="pill" data-filter="m15_sud">GPE M15 Sud (2027)</button>
+            <button class="pill" data-filter="m15_est_16">GPE M15 Est &amp; M16</button>
+            <button class="pill" data-filter="affordable">Accessibles à mon budget</button>
+          </div>
+          <div class="map-legend">
+            <span class="legend-item"><i class="dot dot-interchange"></i>Pôle RER A + GPE</span>
+            <span class="legend-item"><i class="dot dot-rera"></i>RER A</span>
+            <span class="legend-item"><i class="dot dot-gpe"></i>Grand Paris Express</span>
+            <span class="legend-item"><i class="dot dot-listing"></i>Annonce</span>
+          </div>
+        </div>
+
+        <div id="iso-progress-wrap" class="progress-banner hidden">
+          <div class="progress-text" id="iso-progress-label">Synchronisation IGN en cours…</div>
+          <div class="progress-track"><div class="progress-fill" id="iso-progress-fill"></div></div>
+        </div>
+
+        <div class="map-workspace">
+          <div id="leaflet-map" class="leaflet-container-box"></div>
+          <aside class="map-inspector" id="station-inspector">
+            <div class="inspector-empty">
+              <h3>Sélectionnez une gare sur la carte</h3>
+              <p>Cliquez sur n'importe quelle station RER A ou Grand Paris Express pour afficher la surface achetable avec vos enveloppes LBP, le prix DVF local, le temps vers Paris centre et le risque inondation PPRI.</p>
+              <div id="inspector-top-list" class="mini-station-list"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ==================== VUE 3 : ANNONCES & SCORING ==================== -->
+      <section class="view" id="view-listings">
+        <header class="view-header compact">
+          <div>
+            <h1>Annonces capturées &amp; Scoring</h1>
+            <p class="view-lead">Résolution d'adresse ADEME DPE · Trajet piéton réel IGN · Plan de financement LBP par bien</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-seed-demo">Importer un exemple</button>
+            <button class="btn btn-primary" id="btn-open-manual-modal-2">+ Ajouter une annonce</button>
+          </div>
+        </header>
+
+        <div class="listings-toolbar">
+          <input type="search" id="listings-search" class="input-search" placeholder="Filtrer par ville, gare, titre, code postal…" />
+          <div class="filter-group" id="listings-status-filters">
+            <button class="pill active" data-status="all">Toutes</button>
+            <button class="pill" data-status="nouveau">Nouvelles</button>
+            <button class="pill" data-status="a_appeler">À appeler</button>
+            <button class="pill" data-status="visite">Visitées</button>
+            <button class="pill" data-status="favori">Favorites</button>
+            <button class="pill" data-status="ecarte">Écartées</button>
+          </div>
+        </div>
+
+        <div class="listings-master-detail">
+          <div class="listings-list" id="listings-list"></div>
+          <div class="listing-detail" id="listing-detail">
+            <div class="empty-state">
+              <h3>Sélectionnez une annonce</h3>
+              <p>Activez l'interrupteur <strong>ON</strong> de votre extension Helium pendant vos recherches ou cliquez sur « Ajouter une annonce » pour lancer l'analyse complète (ADEME, IGN, DVF, LBP).</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VUE 4 : CRÉDIT & DOSSIER LBP ==================== -->
+      <section class="view" id="view-finance">
+        <header class="view-header">
+          <div>
+            <h1>Simulateur &amp; Dossier La Banque Postale</h1>
+            <p class="view-lead">Calcul décimal exact · Normes HCSF 35 % · Lissage PTZ 2026 + Action Logement · Crédit Logement Initio / Classic</p>
+          </div>
+          <div class="header-actions">
+            <a class="btn btn-primary" href="/api/dossier/feasibility" target="_blank" rel="noopener">Générer Dossier Faisabilité LBP (PDF)</a>
+          </div>
+        </header>
+
+        <div class="finance-grid">
+          <form class="panel form-panel" id="profile-form">
+            <div class="panel-head">
+              <div>
+                <h2>Votre profil financier local</h2>
+                <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément les 44 gares et toutes les annonces</p>
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-save-profile">Enregistrer &amp; Recalculer</button>
+            </div>
+
+            <div class="form-section-title">1. Informations de base (6 champs essentiels)</div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Prénom / Nom sur le dossier</span>
+                <input type="text" name="display_name" required />
+              </label>
+              <label class="field">
+                <span>Revenu mensuel net avant impôt (€)</span>
+                <input type="number" step="50" min="0" name="monthly_net_before_tax" required />
+                <small>Ligne « Net à payer avant impôt sur le revenu » sur votre fiche de paie</small>
+              </label>
+              <label class="field">
+                <span>Épargne totale disponible (€)</span>
+                <input type="number" step="500" min="0" name="total_savings" required />
+                <small>Livret A, LDDS, PEL, PEE, épargne mobilisable</small>
+              </label>
+              <label class="field">
+                <span>Épargne de précaution à conserver (€)</span>
+                <input type="number" step="500" min="0" name="safety_cushion" required />
+                <small>Matelas gardé sur vos comptes après l'achat</small>
+              </label>
+              <label class="field">
+                <span>Crédits en cours (€ / mois)</span>
+                <input type="number" step="10" min="0" name="existing_monthly_debt" required />
+              </label>
+              <label class="field">
+                <span>Loyer actuel (€ / mois)</span>
+                <input type="number" step="10" min="0" name="current_rent" required />
+                <small>Utilisé pour calculer le saut de charge LBP</small>
+              </label>
+              <label class="field">
+                <span>Votre tranche d'âge</span>
+                <select name="age_bracket">
+                  <option value="under36">Moins de 36 ans (bonification LBP + Initio)</option>
+                  <option value="age36">36 ans (Crédit Logement Initio)</option>
+                  <option value="over36">37 ans et plus (Crédit Logement Classic)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Occupants du logement</span>
+                <select name="household_size">
+                  <option value="1">1 personne (achat seul)</option>
+                  <option value="2">2 personnes (couple)</option>
+                  <option value="3">3 personnes</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="form-section-title">2. Aides primo-accédant (PTZ 0 %, TVA 5,5 %, BRS, Action Logement)</div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Revenu Fiscal de Référence N-2 (€)</span>
+                <input type="number" step="500" min="0" name="rfr_n_minus_2" placeholder="Ex : 34000" />
+                <small>1re page de votre dernier avis d'imposition (Zone A : PTZ ≤ 49 k€, BRS ≤ 38 884 €)</small>
+              </label>
+              <label class="field checkbox-field">
+                <input type="checkbox" name="private_sector_action_logement" />
+                <span><strong>Salarié privé (entreprise ≥ 10 salariés)</strong><br><small>Éligible au Prêt Accession Action Logement (jusqu'à 30 000 € à 1 % dans le neuf)</small></span>
+              </label>
+              <label class="field checkbox-field">
+                <input type="checkbox" name="is_first_time_buyer" />
+                <span><strong>Primo-accédant (1er achat résidence principale)</strong><br><small>Exonération hausse DMTO ancien (5,81 %) + accès PTZ neuf</small></span>
+              </label>
+            </div>
+
+            <div class="form-section-title">3. Paramètres du crédit La Banque Postale &amp; critères recherche</div>
+            <div class="form-grid-3">
+              <label class="field">
+                <span>Durée du prêt (ans)</span>
+                <select name="target_duration_years">
+                  <option value="15">15 ans</option>
+                  <option value="20">20 ans</option>
+                  <option value="25">25 ans (max HCSF)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Taux nominal LBP (%)</span>
+                <input type="number" step="0.05" min="0.5" max="7" name="lbp_nominal_rate_pct" required />
+              </label>
+              <label class="field">
+                <span>Assurance groupe CNP (%)</span>
+                <input type="number" step="0.01" min="0.05" max="1.5" name="insurance_rate_pct" required />
+              </label>
+              <label class="field">
+                <span>Délégation Loi Lemoine (%)</span>
+                <input type="number" step="0.01" min="0.05" max="1.0" name="delegation_insurance_rate_pct" required />
+              </label>
+              <label class="field">
+                <span>Frais de dossier LBP (€)</span>
+                <input type="number" step="100" min="0" name="lbp_dossier_fees" required />
+              </label>
+              <label class="field">
+                <span>Garantie</span>
+                <select name="guarantee_type">
+                  <option value="credit_logement_auto">Crédit Logement (Auto Initio/Classic)</option>
+                  <option value="credit_logement_initio">Crédit Logement Initio (&lt; 37 ans)</option>
+                  <option value="credit_logement_classic">Crédit Logement Classic</option>
+                  <option value="hypotheque_ppd">Hypothèque / PPD</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Marche max (minutes)</span>
+                <input type="number" min="5" max="15" name="max_walk_minutes" required />
+              </label>
+              <label class="field">
+                <span>Vitesse de marche (km/h)</span>
+                <input type="number" step="0.1" min="3.5" max="6.0" name="walking_speed_kmh" required />
+              </label>
+              <label class="field">
+                <span>Surface T2 min (m²)</span>
+                <input type="number" step="1" min="20" max="70" name="min_surface_m2" required />
+              </label>
+            </div>
+          </form>
+
+          <div class="finance-side">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Amortissement &amp; Lissage des paliers</h2>
+                  <p class="panel-sub">Visualisez le capital restant dû et l'impact du différé PTZ</p>
+                </div>
+                <select id="amort-envelope-select" class="select-compact"></select>
+              </div>
+              <div id="amort-chart-box" class="chart-box"></div>
+              <div id="amort-steps-table"></div>
+              <div id="amort-advisor-notes" class="advisor-notes"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Checklist des pièces La Banque Postale</h2>
+                  <p class="panel-sub" id="checklist-progress-text">0 / 11 pièces prêtes</p>
+                </div>
+              </div>
+              <div class="progress-track small"><div class="progress-fill" id="checklist-progress-fill"></div></div>
+              <div id="checklist-container" class="checklist-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VUE 5 : EXTENSION HELIUM ==================== -->
+      <section class="view" id="view-extension">
+        <header class="view-header">
+          <div>
+            <h1>Extension Helium (Interrupteur ON/OFF)</h1>
+            <p class="view-lead">Capturez automatiquement vos annonces pendant votre navigation — zéro scraping serveur, zéro CAPTCHA</p>
+          </div>
+        </header>
+
+        <div class="split-2col">
+          <div class="panel">
+            <h2>1. Jeton de connexion local</h2>
+            <p class="panel-sub">Ce code secret empêche tout site externe d'accéder à Maxence-Immo. Collez-le une seule fois dans le popup de votre extension Helium.</p>
+            <div class="token-box">
+              <code class="mono" id="local-token-display">MI-…</code>
+              <button class="btn btn-primary" id="btn-copy-token">Copier le jeton</button>
+            </div>
+            <div class="endpoint-info">
+              <span>Endpoint local :</span> <code class="mono" id="local-endpoint-display">http://127.0.0.1:8787</code>
+            </div>
+
+            <h2 style="margin-top:24px;">2. Installation dans Helium (30 secondes)</h2>
+            <ol class="steps-list">
+              <li>Ouvrez <code class="mono">chrome://extensions</code> dans Helium.</li>
+              <li>Activez le <strong>Mode développeur</strong> (bouton en haut à droite).</li>
+              <li>Cliquez sur <strong>Charger l'extension non empaquetée</strong> et sélectionnez le dossier <code class="mono">extension/</code>.</li>
+              <li>Cliquez sur l'icône <strong>Maxence-Immo</strong> dans la barre Helium, collez le jeton ci-dessus et basculez l'interrupteur sur <strong>ON</strong>.</li>
+            </ol>
+          </div>
+
+          <div class="panel">
+            <h2>Comment l'extension travaille pour vous</h2>
+            <ul class="feature-list">
+              <li><strong>Interrupteur ON / OFF instantané :</strong> lorsqu'il est sur OFF, l'extension ne lit strictement aucune page.</li>
+              <li><strong>Détection automatique SPA :</strong> compatible SeLoger, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs &amp; OFS BRS.</li>
+              <li><strong>Enrichissement temps réel :</strong> dès que vous ouvrez une annonce, Maxence-Immo tente la résolution d'adresse <strong>ADEME DPE</strong>, calcule le <strong>trajet piéton IGN</strong>, l'écart <strong>DVF</strong> et votre <strong>mensualité LBP</strong>.</li>
+              <li><strong>Bandeau discret sur la page :</strong> affiche le score /100 et le verdict directement dans Helium tout en ajoutant la fiche en direct dans cette fenêtre Windows.</li>
+            </ul>
+            <div class="demo-callout">
+              <div>
+                <strong>Tester le pipeline dès maintenant</strong>
+                <p>Simule une capture d'annonce T2 proche de Val de Fontenay pour voir le scoring, le trajet IGN et le dossier LBP.</p>
+              </div>
+              <button class="btn btn-secondary" id="btn-seed-demo-2">Simuler une capture</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VUE 6 : SAUVEGARDE & BARÈMES ==================== -->
+      <section class="view" id="view-backup">
+        <header class="view-header">
+          <div>
+            <h1>Sauvegarde portable &amp; Barèmes 2026</h1>
+            <p class="view-lead">Exportez toutes vos données dans un seul fichier JSON pour réinstaller l'application sans jamais rien perdre</p>
+          </div>
+        </header>
+
+        <div class="split-2col">
+          <div class="panel">
+            <h2>Export &amp; Restauration complète</h2>
+            <p class="panel-sub">Le fichier exporté contient : votre profil financier LBP, vos barèmes, toutes vos annonces et historiques de prix, vos notes, votre checklist LBP et le cache d'isochrones IGN.</p>
+
+            <div class="backup-card">
+              <div>
+                <strong>Exporter toutes mes données</strong>
+                <p>Télécharge un fichier <code class="mono">maxence-immo-backup-AAAA-MM-JJ.json</code> à garder de côté (clé USB, cloud personnel, dossier Documents).</p>
+              </div>
+              <button class="btn btn-primary" id="btn-export-backup">Télécharger la sauvegarde</button>
+            </div>
+
+            <div class="backup-card restore">
+              <div>
+                <strong>Restaurer depuis un fichier de sauvegarde</strong>
+                <p>Remplace proprement (en transaction sécurisée) les données actuelles par celles du fichier sélectionné.</p>
+              </div>
+              <label class="btn btn-secondary file-btn">
+                Choisir un fichier .json
+                <input type="file" id="input-import-backup" accept="application/json,.json" hidden />
+              </label>
+            </div>
+            <div id="import-preview" class="import-preview hidden"></div>
+          </div>
+
+          <form class="panel form-panel" id="baremes-form">
+            <div class="panel-head">
+              <div>
+                <h2>Barèmes réglementaires 2026</h2>
+                <p class="panel-sub">Pré-calibrés fin 2026 (DGFiP, Banque de France T4 2026) · Éditables à chaque mise à jour officielle</p>
+              </div>
+              <button type="submit" class="btn btn-primary">Mettre à jour</button>
+            </div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>DMTO Ancien primo-accédant (%)</span>
+                <input type="number" step="0.01" name="dmto_ancien_primo_pct" required />
+              </label>
+              <label class="field">
+                <span>DMTO Ancien standard (%)</span>
+                <input type="number" step="0.01" name="dmto_ancien_standard_pct" required />
+              </label>
+              <label class="field">
+                <span>Taux d'usure ≥ 20 ans (%)</span>
+                <input type="number" step="0.01" name="usury_20y_plus_pct" required />
+              </label>
+              <label class="field">
+                <span>Taux d'usure 10 à &lt; 20 ans (%)</span>
+                <input type="number" step="0.01" name="usury_10_to_20y_pct" required />
+              </label>
+              <label class="field">
+                <span>Plafond RFR BRS 1 pers. (€)</span>
+                <input type="number" step="100" name="brs_rfr_cap_1p" required />
+              </label>
+              <label class="field">
+                <span>Plafond RFR BRS 2 pers. (€)</span>
+                <input type="number" step="100" name="brs_rfr_cap_2p" required />
+              </label>
+              <label class="field">
+                <span>Action Logement max (€)</span>
+                <input type="number" step="1000" name="action_logement_max_eur" required />
+              </label>
+              <label class="field">
+                <span>Reste à vivre min. 1 pers. IDF (€)</span>
+                <input type="number" step="50" name="min_reste_a_vivre_1p" required />
+              </label>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modale ajout manuel d'une annonce -->
+  <div class="modal-backdrop hidden" id="manual-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="manual-modal-title">
+      <div class="modal-head">
+        <h2 id="manual-modal-title">Ajouter &amp; analyser une annonce</h2>
+        <button class="btn-icon" id="btn-close-manual-modal" aria-label="Fermer">✕</button>
+      </div>
+      <form id="manual-listing-form">
+        <div class="form-grid-2">
+          <label class="field span-2">
+            <span>Titre de l'annonce</span>
+            <input type="text" name="title" placeholder="Ex : T2 lumineux 41 m² balcon — Proche RER A" required />
+          </label>
+          <label class="field">
+            <span>Type d'opération</span>
+            <select name="property_type">
+              <option value="ancien">Ancien (DMTO primo 5,81 %)</option>
+              <option value="neuf_vefa">Neuf VEFA (+ PTZ)</option>
+              <option value="neuf_tva55">Neuf TVA 5,5 % (ANRU/GPE)</option>
+              <option value="neuf_brs">Bail Réel Solidaire (BRS)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Portail / Agence</span>
+            <input type="text" name="source_portal" value="Saisie manuelle" required />
+          </label>
+          <label class="field">
+            <span>Prix FAI / Promoteur (€)</span>
+            <input type="number" step="500" min="30000" name="price" placeholder="225000" required />
+          </label>
+          <label class="field">
+            <span>Surface Carrez (m²)</span>
+            <input type="number" step="0.5" min="15" name="surface_m2" placeholder="41" required />
+          </label>
+          <label class="field">
+            <span>Commune</span>
+            <input type="text" name="commune" placeholder="Fontenay-sous-Bois" required />
+          </label>
+          <label class="field">
+            <span>Code postal</span>
+            <input type="text" name="postal_code" placeholder="94120" maxlength="5" required />
+          </label>
+          <label class="field">
+            <span>Pièces</span>
+            <input type="number" name="rooms" value="2" min="1" max="6" />
+          </label>
+          <label class="field">
+            <span>Chambres</span>
+            <input type="number" name="bedrooms" value="1" min="0" max="5" />
+          </label>
+          <label class="field">
+            <span>Lettre DPE</span>
+            <select name="dpe_letter">
+              <option value="">Non précisé</option>
+              <option value="A">A</option><option value="B">B</option><option value="C">C</option>
+              <option value="D" selected>D</option><option value="E">E</option><option value="F">F</option><option value="G">G</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Conso DPE (kWh/m²/an — aide matching ADEME)</span>
+            <input type="number" name="dpe_kwh" placeholder="Ex : 214" />
+          </label>
+          <label class="field">
+            <span>GES (kg CO₂/m²/an)</span>
+            <input type="number" name="ges_kg" placeholder="Ex : 24" />
+          </label>
+          <label class="field">
+            <span>N° DPE ADEME (13 car., si connu)</span>
+            <input type="text" name="dpe_number" placeholder="Optionnel" />
+          </label>
+          <label class="field span-2">
+            <span>Adresse / Rue (si connue — ex. programme neuf ou après appel)</span>
+            <input type="text" name="raw_address" placeholder="Ex : 18 avenue du Maréchal Joffre" />
+          </label>
+          <label class="field">
+            <span>Charges copro (€ / mois)</span>
+            <input type="number" name="monthly_copro_charges" placeholder="145" />
+          </label>
+          <label class="field">
+            <span>Taxe foncière (€ / an)</span>
+            <input type="number" name="annual_property_tax" placeholder="950" />
+          </label>
+          <label class="field span-2">
+            <span>Lien URL de l'annonce</span>
+            <input type="url" name="url" placeholder="https://…" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-manual-modal">Annuler</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-manual">Analyser &amp; Enregistrer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/app.js"></script>
+</body>
+</html>

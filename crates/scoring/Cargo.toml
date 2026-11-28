@@ -1,0 +1,9 @@
+[package]
+name = "maxence-immo-scoring"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+maxence-immo-domain = { path = "../domain" }
+rust_decimal.workspace = true
+rust_decimal_macros.workspace = true

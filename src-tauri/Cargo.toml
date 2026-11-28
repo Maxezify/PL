@@ -1,0 +1,21 @@
+[package]
+name = "maxence-immo-desktop"
+version = "0.1.0"
+description = "Maxence-Immo — Application Windows native d'achat immobilier Est Parisien & La Banque Postale"
+authors = ["Maxence"]
+edition = "2021"
+
+[workspace]
+
+[lib]
+name = "maxence_immo_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+maxence-immo-server = { path = "../crates/server" }
+tauri = { version = "2", features = [] }
+tokio = { version = "1.41", features = ["rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

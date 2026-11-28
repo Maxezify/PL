@@ -1,0 +1,9 @@
+/target
+/src-tauri/target
+**/*.rs.bk
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+Thumbs.db
+*.log

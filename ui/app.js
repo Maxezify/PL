@@ -1,0 +1,1195 @@
+(() => {
+  const state = {
+    data: null,
+    activeView: 'overview',
+    mapFilter: 'all',
+    selectedStationId: null,
+    listingsFilter: 'all',
+    listingsSearch: '',
+    selectedListingId: null,
+    selectedEnvelopeKind: 'neuf_vefa',
+    map: null,
+    mapLayers: { isochrones: null, stations: null, listings: null, route: null },
+    pendingBackup: null,
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  function fmtEur(val) {
+    const n = Number(val ?? 0);
+    if (!Number.isFinite(n)) return '—';
+    return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(n)) + ' €';
+  }
+
+  function fmtPct(val, dp = 1) {
+    const n = Number(val ?? 0);
+    if (!Number.isFinite(n)) return '—';
+    return n.toFixed(dp).replace('.', ',') + ' %';
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+  }
+
+  function scoreClass(score) {
+    if (score >= 76) return 'score-high';
+    if (score >= 55) return 'score-mid';
+    return 'score-low';
+  }
+
+  function toast(msg, kind = 'info') {
+    const stack = $('#toast-stack');
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    stack.appendChild(el);
+    setTimeout(() => el.remove(), 4200);
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || `Erreur HTTP ${res.status}`);
+    }
+    if (res.status === 204) return null;
+    return res.json();
+  }
+
+  async function loadBootstrap() {
+    state.data = await api('/api/bootstrap');
+    renderAll();
+  }
+
+  function switchView(viewName) {
+    state.activeView = viewName;
+    $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${viewName}`));
+    $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === viewName));
+    if (viewName === 'map') {
+      ensureMapInitialized();
+      setTimeout(() => {
+        if (state.map) state.map.invalidateSize();
+        renderMap();
+      }, 60);
+    }
+  }
+
+  function renderAll() {
+    const d = state.data;
+    if (!d) return;
+
+    $('#nav-badge-stations').textContent = d.station_opportunities.length;
+    $('#nav-badge-listings').textContent = d.listings.length;
+    $('#engine-meta').textContent = `127.0.0.1:${d.port}`;
+    $('#ov-walk-limit').textContent = d.profile.max_walk_minutes;
+    $('#local-token-display').textContent = d.local_token;
+    $('#local-endpoint-display').textContent = `http://127.0.0.1:${d.port}`;
+    $('#iso-status-text').textContent = `${d.ign_isochrones_cached_count}/${d.station_opportunities.length} isochrones IGN en cache`;
+
+    renderOverview();
+    renderListings();
+    renderFinance();
+    renderBaremesForm();
+    if (state.activeView === 'map' && state.map) {
+      renderMap();
+    }
+  }
+
+  /* ==================== VUE 1 : OVERVIEW ==================== */
+  function renderOverview() {
+    const d = state.data;
+    const envGrid = $('#overview-envelopes');
+    envGrid.innerHTML = d.envelopes
+      .map((env) => {
+        const badge = env.eligible
+          ? `<span class="tag tag-ok">Éligible</span>`
+          : `<span class="tag tag-warn">Plafond RFR</span>`;
+        const ptzTxt = Number(env.ptz_amount) > 0
+          ? `${fmtEur(env.ptz_amount)} (T${env.ptz_tranche})`
+          : '0 €';
+        const monthly = Number(env.monthly_loan_payment) + Number(env.estimated_brs_fee || 0);
+        return `
+          <article class="envelope-card ${env.eligible ? '' : 'disabled'}">
+            <div class="env-top">
+              <div>
+                <div class="env-title">${esc(env.title)}</div>
+                <div class="env-sub">${esc(env.subtitle)}</div>
+              </div>
+              ${badge}
+            </div>
+            <div class="env-price">${fmtEur(env.max_purchase_price)}</div>
+            <div class="env-metrics">
+              <div class="env-metric"><span>Mensualité max</span><strong>${fmtEur(monthly)}/m</strong></div>
+              <div class="env-metric"><span>HCSF / TAEG</span><strong>${fmtPct(env.debt_ratio_pct)} · ${fmtPct(env.taeg_pct, 2)}</strong></div>
+              <div class="env-metric"><span>Frais notaire</span><strong>${fmtEur(env.notary_fees)}</strong></div>
+              <div class="env-metric"><span>PTZ 0 % inclus</span><strong>${ptzTxt}</strong></div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    const topStations = d.station_opportunities.slice(0, 6);
+    $('#overview-top-stations').innerHTML = topStations
+      .map((op) => {
+        const st = op.station;
+        const lines = st.lines.join(' · ');
+        const m2Summary = op.buyable_m2_brs
+          ? `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_brs} m² BRS`
+          : `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf`;
+        return `
+          <div class="ranked-row" data-open-station="${esc(st.id)}">
+            <div class="score-chip ${scoreClass(op.score)}">${op.score}</div>
+            <div class="row-main">
+              <div class="row-title">${esc(st.name)} <span style="font-weight:400;color:var(--ink-muted)">(${esc(st.department)})</span></div>
+              <div class="row-meta">
+                <span class="tag ${st.is_interchange_rer_a_gpe ? 'tag-warn' : st.has_rer_a ? 'tag-danger' : 'tag-info'}">${esc(lines)}</span>
+                <span>${esc(m2Summary)}</span>
+              </div>
+            </div>
+            <div class="row-right">
+              <div class="row-figure">${fmtEur(st.median_t2_price_per_m2)}/m²</div>
+              <div class="row-subfig">${st.minutes_to_paris_center} min Paris</div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    $$('[data-open-station]').forEach((el) => {
+      el.addEventListener('click', () => {
+        state.selectedStationId = el.dataset.openStation;
+        switchView('map');
+        focusStation(state.selectedStationId);
+      });
+    });
+
+    const topListings = d.listings.filter((l) => l.status !== 'ecarte').slice(0, 6);
+    if (!topListings.length) {
+      $('#overview-top-listings').innerHTML = `
+        <div class="empty-state" style="padding:28px 12px;">
+          <h3>Aucune annonce capturée pour le moment</h3>
+          <p>Activez votre extension <strong>Helium (ON)</strong> en naviguant ou cliquez sur <strong>« Ajouter une annonce »</strong>.</p>
+        </div>
+      `;
+    } else {
+      $('#overview-top-listings').innerHTML = topListings
+        .map((l) => {
+          const walk = l.geo.walk_minutes != null
+            ? `${l.geo.walk_minutes.toFixed(0)} min → ${l.geo.nearest_station_name || 'Gare'}`
+            : 'Adresse à confirmer';
+          const monthly = l.financing ? `${fmtEur(l.financing.monthly_credit_with_insurance)}/m` : '—';
+          return `
+            <div class="ranked-row" data-open-listing="${esc(l.id)}">
+              <div class="score-chip ${scoreClass(l.score.total)}">${l.score.total}</div>
+              <div class="row-main">
+                <div class="row-title">${esc(l.title)}</div>
+                <div class="row-meta">
+                  <span>${esc(l.commune)}</span> · <span>${l.surface_m2} m²</span> · <span>${esc(walk)}</span>
+                </div>
+              </div>
+              <div class="row-right">
+                <div class="row-figure">${fmtEur(l.price)}</div>
+                <div class="row-subfig">LBP ${monthly}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      $$('[data-open-listing]').forEach((el) => {
+        el.addEventListener('click', () => {
+          state.selectedListingId = el.dataset.openListing;
+          switchView('listings');
+          renderListings();
+        });
+      });
+    }
+  }
+
+  /* ==================== VUE 2 : CARTE 44 GARES ==================== */
+  function ensureMapInitialized() {
+    if (state.map || typeof L === 'undefined') return;
+    state.map = L.map('leaflet-map', { zoomControl: true }).setView([48.842, 2.525], 12);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap &copy; CARTO · Isochrones IGN BD TOPO',
+      maxZoom: 18,
+    }).addTo(state.map);
+
+    state.mapLayers.isochrones = L.layerGroup().addTo(state.map);
+    state.mapLayers.stations = L.layerGroup().addTo(state.map);
+    state.mapLayers.listings = L.layerGroup().addTo(state.map);
+    state.mapLayers.route = L.layerGroup().addTo(state.map);
+  }
+
+  function filterStations(list) {
+    switch (state.mapFilter) {
+      case 'interchange':
+        return list.filter((o) => o.station.is_interchange_rer_a_gpe);
+      case 'rer_a':
+        return list.filter((o) => o.station.has_rer_a);
+      case 'm15_sud':
+        return list.filter((o) => o.station.lines.includes('M15 Sud'));
+      case 'm15_est_16':
+        return list.filter((o) => o.station.lines.includes('M15 Est') || o.station.lines.includes('M16'));
+      case 'affordable':
+        return list.filter((o) => o.accessible_ancien || o.accessible_neuf || o.accessible_brs);
+      default:
+        return list;
+    }
+  }
+
+  function renderMap() {
+    if (!state.map || !state.data) return;
+    const ops = filterStations(state.data.station_opportunities);
+    state.mapLayers.isochrones.clearLayers();
+    state.mapLayers.stations.clearLayers();
+    state.mapLayers.listings.clearLayers();
+
+    ops.forEach((op) => {
+      const st = op.station;
+      const isSelected = state.selectedStationId === st.id;
+      const color = st.is_interchange_rer_a_gpe
+        ? '#c45d3a'
+        : st.has_rer_a
+          ? '#c8323b'
+          : '#1b6ca8';
+
+      if (st.isochrone_10m_geojson) {
+        L.geoJSON(st.isochrone_10m_geojson, {
+          style: {
+            color,
+            weight: isSelected ? 2.4 : 1,
+            opacity: isSelected ? 0.9 : 0.42,
+            fillColor: color,
+            fillOpacity: isSelected ? 0.22 : 0.08,
+          },
+        }).addTo(state.mapLayers.isochrones);
+      }
+
+      const marker = L.circleMarker([st.coord.lat, st.coord.lon], {
+        radius: st.is_interchange_rer_a_gpe ? 8 : isSelected ? 8 : 6,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: color,
+        fillOpacity: 0.95,
+      });
+      marker.bindTooltip(
+        `<strong>${esc(st.name)}</strong><br>${esc(st.lines.join(' · '))} · Score ${op.score}/100<br>${fmtEur(st.median_t2_price_per_m2)}/m²`,
+        { direction: 'top' }
+      );
+      marker.on('click', () => {
+        state.selectedStationId = st.id;
+        renderStationInspector(op);
+        renderMap();
+      });
+      marker.addTo(state.mapLayers.stations);
+    });
+
+    // Afficher aussi les annonces localisées sur la carte
+    state.data.listings.forEach((l) => {
+      if (!l.geo.coord) return;
+      const m = L.circleMarker([l.geo.coord.lat, l.geo.coord.lon], {
+        radius: 6,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: '#18794e',
+        fillOpacity: 0.95,
+      });
+      m.bindTooltip(
+        `<strong>${esc(l.title)}</strong><br>${fmtEur(l.price)} · ${l.surface_m2} m² · Score ${l.score.total}/100`
+      );
+      m.on('click', () => {
+        state.selectedListingId = l.id;
+        switchView('listings');
+        renderListings();
+      });
+      m.addTo(state.mapLayers.listings);
+    });
+
+    if (state.selectedStationId) {
+      const found = state.data.station_opportunities.find((o) => o.station.id === state.selectedStationId);
+      if (found) renderStationInspector(found);
+    } else {
+      renderStationInspectorEmpty(ops);
+    }
+  }
+
+  function focusStation(stationId) {
+    if (!state.data) return;
+    const op = state.data.station_opportunities.find((o) => o.station.id === stationId);
+    if (!op) return;
+    renderStationInspector(op);
+    if (state.map) {
+      state.map.setView([op.station.coord.lat, op.station.coord.lon], 14);
+      renderMap();
+    }
+  }
+
+  function renderStationInspectorEmpty(ops) {
+    const box = $('#station-inspector');
+    box.innerHTML = `
+      <div class="inspector-empty">
+        <h3>Top gares filtrées (${ops.length})</h3>
+        <p>Cliquez sur une gare ci-dessous ou directement sur la carte pour inspecter son isochrone 10 min et votre surface achetable.</p>
+        <div class="mini-station-list">
+          ${ops
+            .slice(0, 10)
+            .map(
+              (op) => `
+              <div class="ranked-row" data-pick-station="${esc(op.station.id)}">
+                <div class="score-chip ${scoreClass(op.score)}" style="width:34px;height:34px;font-size:13px;">${op.score}</div>
+                <div class="row-main">
+                  <div class="row-title">${esc(op.station.name)}</div>
+                  <div class="row-meta">${esc(op.station.lines.join(' · '))} · ${op.buyable_m2_ancien} m² anc.</div>
+                </div>
+                <div class="row-right"><div class="row-figure" style="font-size:12px;">${fmtEur(op.station.median_t2_price_per_m2)}/m²</div></div>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+    $$('[data-pick-station]').forEach((el) =>
+      el.addEventListener('click', () => {
+        state.selectedStationId = el.dataset.pickStation;
+        focusStation(state.selectedStationId);
+      })
+    );
+  }
+
+  function renderStationInspector(op) {
+    const st = op.station;
+    const badges = st.lines
+      .map((l) => `<span class="line-badge ${l === 'RER A' ? 'rera' : 'gpe'}">${esc(l)}</span>`)
+      .join('');
+    const floodTag =
+      st.flood_risk === 'eleve_marne_seine'
+        ? `<span class="tag tag-danger">Vigilance PPRI Marne/Seine</span>`
+        : st.flood_risk === 'modere'
+          ? `<span class="tag tag-warn">PPRI modéré</span>`
+          : `<span class="tag tag-ok">Risque inondation faible</span>`;
+
+    $('#station-inspector').innerHTML = `
+      <div class="station-detail-head">
+        <div>
+          <h3>${esc(st.name)}</h3>
+          <div class="station-detail-commune">${esc(st.commune)} (${esc(st.postal_code)})</div>
+          <div class="line-badges">${badges}</div>
+        </div>
+        <div class="score-chip ${scoreClass(op.score)}">${op.score}</div>
+      </div>
+
+      <div style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:6px;">
+        <span class="tag tag-neutral">${esc(st.horizon_label)}</span>
+        ${floodTag}
+      </div>
+
+      <div class="stat-grid-2">
+        <div class="stat-box"><span>DVF médian T2</span><strong>${fmtEur(st.median_t2_price_per_m2)} / m²</strong></div>
+        <div class="stat-box"><span>Trajet Paris centre</span><strong>~${st.minutes_to_paris_center} min</strong></div>
+        <div class="stat-box"><span>Achetable (Ancien)</span><strong>${op.buyable_m2_ancien} m²</strong></div>
+        <div class="stat-box"><span>Achetable (Neuf + PTZ)</span><strong>${op.buyable_m2_neuf} m²</strong></div>
+        ${
+          op.buyable_m2_brs
+            ? `<div class="stat-box"><span>Achetable (BRS)</span><strong>${op.buyable_m2_brs} m²</strong></div>`
+            : `<div class="stat-box"><span>Volume ventes T2/an</span><strong>~${st.dvf_t2_sample_count}</strong></div>`
+        }
+        <div class="stat-box"><span>Isochrone 10 min</span><strong>${st.isochrone_source.startsWith('ign_') ? 'IGN BD TOPO' : 'Estimation'}</strong></div>
+      </div>
+
+      <div class="section-label">Points forts</div>
+      <ul class="info-bullets">
+        ${op.highlights.map((h) => `<li>${esc(h)}</li>`).join('') || '<li>Secteur desservi par votre axe cible.</li>'}
+      </ul>
+
+      ${
+        op.cautions.length
+          ? `<div class="section-label">Points de vigilance</div>
+             <ul class="info-bullets">${op.cautions.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`
+          : ''
+      }
+
+      <div class="section-label">Note PPRI / Inondation</div>
+      <p style="font-size:12.5px;color:var(--ink-secondary);margin:0 0 14px;">${esc(st.flood_note)}</p>
+
+      <button class="btn btn-secondary btn-sm" id="btn-back-stations">← Retour au classement</button>
+    `;
+
+    $('#btn-back-stations').addEventListener('click', () => {
+      state.selectedStationId = null;
+      renderMap();
+    });
+  }
+
+  /* ==================== VUE 3 : ANNONCES ==================== */
+  function confidenceBadge(conf) {
+    switch (conf) {
+      case 'exact':
+        return `<span class="tag tag-ok">Adresse exacte</span>`;
+      case 'ademe_resolved':
+        return `<span class="tag tag-info">Résolue via DPE ADEME</span>`;
+      case 'multiple_candidates':
+        return `<span class="tag tag-warn">Candidats ADEME multiples</span>`;
+      default:
+        return `<span class="tag tag-neutral">Zone approximative</span>`;
+    }
+  }
+
+  function propertyTypeLabel(t) {
+    return (
+      {
+        ancien: 'Ancien',
+        neuf_vefa: 'Neuf VEFA',
+        neuf_tva55: 'Neuf TVA 5,5 %',
+        neuf_brs: 'BRS',
+      }[t] || t
+    );
+  }
+
+  function renderListings() {
+    if (!state.data) return;
+    let items = state.data.listings;
+    if (state.listingsFilter !== 'all') {
+      items = items.filter((l) => l.status === state.listingsFilter);
+    }
+    if (state.listingsSearch.trim()) {
+      const q = state.listingsSearch.trim().toLowerCase();
+      items = items.filter((l) =>
+        `${l.title} ${l.commune} ${l.postal_code} ${l.geo.nearest_station_name || ''}`.toLowerCase().includes(q)
+      );
+    }
+
+    const listEl = $('#listings-list');
+    if (!items.length) {
+      listEl.innerHTML = `
+        <div class="panel empty-state">
+          <h3>Aucune annonce dans cette vue</h3>
+          <p>Capturez des biens via l'extension Helium ou cliquez sur <strong>« Importer un exemple »</strong>.</p>
+        </div>
+      `;
+      $('#listing-detail').innerHTML = `
+        <div class="empty-state">
+          <h3>Prêt à analyser vos futures annonces</h3>
+          <p>Chaque annonce est vérifiée sur 5 axes : 1 chambre, ≤ 10 min à pied IGN, DVF local, PPRI Géorisques et mensualité La Banque Postale.</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (!state.selectedListingId || !items.some((l) => l.id === state.selectedListingId)) {
+      state.selectedListingId = items[0].id;
+    }
+
+    listEl.innerHTML = items
+      .map((l) => {
+        const selected = l.id === state.selectedListingId;
+        const walk =
+          l.geo.walk_minutes != null
+            ? `${l.geo.walk_minutes.toFixed(0)} min · ${l.geo.nearest_station_name || ''}`
+            : 'Distance à confirmer';
+        const priceDrop =
+          l.price_history.length > 1 && Number(l.price) < Number(l.price_history[0].price);
+        return `
+          <div class="listing-item ${selected ? 'selected' : ''}" data-select-listing="${esc(l.id)}">
+            <div style="display:flex;gap:11px;align-items:center;">
+              <div class="score-chip ${scoreClass(l.score.total)}">${l.score.total}</div>
+              <div class="row-main">
+                <div class="row-title">${esc(l.title)}</div>
+                <div class="row-meta">
+                  <strong>${fmtEur(l.price)}</strong>
+                  <span>· ${l.surface_m2} m²</span>
+                  <span>· ${esc(l.commune)}</span>
+                </div>
+                <div class="row-meta" style="margin-top:4px;">
+                  ${confidenceBadge(l.geo.confidence)}
+                  <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
+                  ${priceDrop ? `<span class="tag tag-ok">Baisse de prix</span>` : ''}
+                </div>
+                <div style="font-size:11.5px;color:var(--ink-muted);margin-top:4px;">${esc(walk)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    $$('[data-select-listing]').forEach((el) =>
+      el.addEventListener('click', () => {
+        state.selectedListingId = el.dataset.selectListing;
+        renderListings();
+      })
+    );
+
+    const active = items.find((l) => l.id === state.selectedListingId);
+    if (active) renderListingDetail(active);
+  }
+
+  function renderListingDetail(l) {
+    const plan = l.financing;
+    const walkText =
+      l.geo.walk_minutes != null
+        ? `${l.geo.walk_minutes.toFixed(1)} min à pied (${l.geo.walk_distance_m || '?'} m réels) → ${l.geo.nearest_station_name || 'Gare'}`
+        : l.geo.walk_minutes_min != null
+          ? `Entre ${l.geo.walk_minutes_min.toFixed(0)} et ${l.geo.walk_minutes_max.toFixed(0)} min (candidats ADEME)`
+          : 'Non confirmé — saisissez la rue ou le n° DPE après appel';
+
+    const dvfText =
+      l.dvf_diff_pct != null
+        ? `${l.dvf_diff_pct > 0 ? '+' : ''}${l.dvf_diff_pct.toFixed(1)} % vs DVF (${fmtEur(l.dvf_local_median_m2)}/m²)`
+        : 'Non calculé';
+
+    const needsAddressConfirm = l.geo.confidence !== 'exact';
+    const ademeHtml = l.geo.ademe_candidates.length
+      ? `<div style="margin-top:8px;font-size:12px;">
+           <strong>Candidats ADEME DPE détectés :</strong>
+           <ul class="info-bullets" style="margin-top:4px;">
+             ${l.geo.ademe_candidates
+               .slice(0, 4)
+               .map(
+                 (c) =>
+                   `<li><span class="mono">${esc(c.address_ban)}</span> — ${c.surface_m2} m² · DPE ${esc(c.dpe_letter)} (${c.conso_kwh ?? '?'} kWh) · concordance <strong>${c.match_score_pct} %</strong> ${
+                     c.walk_minutes_nearest ? `· ~${c.walk_minutes_nearest.toFixed(0)} min de ${esc(c.nearest_station_name)}` : ''
+                   }</li>`
+               )
+               .join('')}
+           </ul>
+         </div>`
+      : '';
+
+    $('#listing-detail').innerHTML = `
+      <div class="detail-header">
+        <div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            ${confidenceBadge(l.geo.confidence)}
+            <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
+            <span class="tag ${l.is_valid_one_bedroom ? 'tag-ok' : 'tag-danger'}">${l.is_valid_one_bedroom ? '1 chambre validé' : 'Vérifier 1 chambre'}</span>
+            ${l.dpe_letter ? `<span class="tag tag-neutral">DPE ${esc(l.dpe_letter)}${l.dpe_kwh ? ` (${l.dpe_kwh} kWh)` : ''}</span>` : ''}
+          </div>
+          <h2>${esc(l.title)}</h2>
+          <div style="font-size:13px;color:var(--ink-secondary);">
+            ${esc(l.commune)} (${esc(l.postal_code)}) · <strong>${fmtEur(l.price)}</strong> (${fmtEur(Number(l.price) / Math.max(1, l.surface_m2))}/m²) · ${l.surface_m2} m² · Source : ${esc(l.source_portal)}
+          </div>
+          <div style="font-size:12.5px;margin-top:4px;color:var(--ink-primary);font-weight:600;">${esc(l.score.verdict)}</div>
+        </div>
+        <div class="detail-actions">
+          <div class="score-chip ${scoreClass(l.score.total)}" style="width:50px;height:50px;font-size:18px;">${l.score.total}</div>
+          <a class="btn btn-primary btn-sm" href="/api/listings/${esc(l.id)}/lbp-dossier" target="_blank" rel="noopener">Dossier LBP (PDF)</a>
+          ${l.url ? `<a class="btn btn-secondary btn-sm" href="${esc(l.url)}" target="_blank" rel="noopener">Ouvrir annonce ↗</a>` : ''}
+          <button class="btn btn-danger btn-sm" id="btn-del-listing">Supprimer</button>
+        </div>
+      </div>
+
+      ${
+        needsAddressConfirm
+          ? `<div class="resolve-box">
+               <h4>Affiner la localisation (${esc(l.geo.confidence_label)})</h4>
+               <div style="font-size:12px;color:var(--ink-secondary);">Dès que vous obtenez la rue exacte ou le numéro DPE (13 caractères) par téléphone, saisissez-le ici pour calculer le trajet piéton exact IGN et le risque PPRI :</div>
+               <form class="resolve-form" id="resolve-address-form">
+                 <input type="text" name="raw_address" placeholder="Rue exacte (ex : 14 rue Pasteur)" value="${esc(l.raw_address || '')}" />
+                 <input type="text" name="dpe_number" placeholder="Ou n° DPE ADEME (13 car.)" value="${esc(l.dpe_number || '')}" />
+                 <button type="submit" class="btn btn-primary btn-sm">Recalculer IGN + ADEME</button>
+               </form>
+               ${ademeHtml}
+             </div>`
+          : `<div style="margin-bottom:14px;font-size:12.5px;color:var(--accent-emerald);font-weight:600;">✓ ${esc(l.geo.resolved_address || '')} (${esc(l.geo.confidence_label)})</div>`
+      }
+
+      <div class="stat-grid-2" style="grid-template-columns:repeat(4,1fr);">
+        <div class="stat-box"><span>Accès transport</span><strong>${esc(walkText)}</strong></div>
+        <div class="stat-box"><span>Positionnement DVF</span><strong>${esc(dvfText)}</strong></div>
+        <div class="stat-box"><span>Mensualité crédit LBP</span><strong>${plan ? fmtEur(plan.monthly_credit_with_insurance) + '/m' : '—'}</strong></div>
+        <div class="stat-box"><span>Coût mensuel global</span><strong>${plan ? fmtEur(plan.total_monthly_housing_cost) + '/m' : '—'}</strong></div>
+      </div>
+
+      <div class="score-bars">
+        ${[
+          ['Transport', l.score.transit_score],
+          ['Finance LBP', l.score.finance_score],
+          ['Prix / DVF', l.score.dvf_score],
+          ['Qualité', l.score.quality_score],
+          ['Risques', l.score.risk_score],
+        ]
+          .map(
+            ([label, val]) => `
+            <div class="score-bar-card">
+              <div class="score-bar-top"><span>${label}</span><strong>${val}</strong></div>
+              <div class="mini-bar"><div style="width:${val}%"></div></div>
+            </div>`
+          )
+          .join('')}
+      </div>
+
+      ${
+        plan
+          ? `<div class="detail-section">
+               <h3>Plan de financement La Banque Postale dédié à ce bien</h3>
+               <div class="stat-grid-2" style="grid-template-columns:repeat(4,1fr);">
+                 <div class="stat-box"><span>Frais notaire</span><strong>${fmtEur(plan.notary_fees)}</strong></div>
+                 <div class="stat-box"><span>Garantie au départ</span><strong>${fmtEur(plan.guarantee_upfront)}</strong></div>
+                 <div class="stat-box"><span>Total emprunté</span><strong>${fmtEur(plan.total_borrowed)}</strong></div>
+                 <div class="stat-box"><span>Endettement HCSF</span><strong>${fmtPct(plan.debt_ratio_pct)} ${plan.financeable ? '✓' : '⚠'}</strong></div>
+               </div>
+               <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
+                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong> · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
+               </p>
+             </div>`
+          : ''
+      }
+
+      <div class="detail-section">
+        <div class="split-2col">
+          <div>
+            <h3>Points forts &amp; Vigilance</h3>
+            <ul class="info-bullets">
+              ${l.score.strengths.map((s) => `<li style="color:var(--accent-emerald)">✓ ${esc(s)}</li>`).join('')}
+              ${l.score.warnings.map((w) => `<li style="color:var(--accent-amber)">⚠ ${esc(w)}</li>`).join('')}
+            </ul>
+            ${l.geo.georisques_summary ? `<p style="font-size:12px;color:var(--ink-secondary);"><strong>Géorisques :</strong> ${esc(l.geo.georisques_summary)}</p>` : ''}
+          </div>
+          <div>
+            <h3>Questions à poser à l'agence / vendeur</h3>
+            <ul class="info-bullets">
+              ${l.score.phone_questions.map((q) => `<li>${esc(q)}</li>`).join('')}
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <form class="detail-section" id="patch-listing-form">
+        <h3>Suivi personnel &amp; Charges réelles</h3>
+        <div class="form-grid-3">
+          <label class="field">
+            <span>Statut</span>
+            <select name="status">
+              <option value="nouveau" ${l.status === 'nouveau' ? 'selected' : ''}>Nouvelle</option>
+              <option value="a_appeler" ${l.status === 'a_appeler' ? 'selected' : ''}>À appeler</option>
+              <option value="visite" ${l.status === 'visite' ? 'selected' : ''}>Visitée</option>
+              <option value="favori" ${l.status === 'favori' ? 'selected' : ''}>Favorite</option>
+              <option value="ecarte" ${l.status === 'ecarte' ? 'selected' : ''}>Écartée</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Charges copro (€ / mois)</span>
+            <input type="number" name="monthly_copro_charges" value="${l.monthly_copro_charges ?? ''}" placeholder="Ex : 150" />
+          </label>
+          <label class="field">
+            <span>Taxe foncière (€ / an)</span>
+            <input type="number" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950" />
+          </label>
+        </div>
+        <label class="field" style="margin-top:10px;">
+          <span>Notes de visite / appel</span>
+          <textarea name="user_notes" rows="3" placeholder="Exposition, calme, état chaudière, marge de négociation…">${esc(l.user_notes)}</textarea>
+        </label>
+        <div style="margin-top:10px;">
+          <button type="submit" class="btn btn-primary btn-sm">Enregistrer le suivi</button>
+        </div>
+      </form>
+    `;
+
+    $('#btn-del-listing').addEventListener('click', async () => {
+      if (!confirm('Supprimer définitivement cette annonce ?')) return;
+      await api(`/api/listings/${l.id}`, { method: 'DELETE' });
+      toast('Annonce supprimée', 'ok');
+      state.selectedListingId = null;
+      await loadBootstrap();
+    });
+
+    const resolveForm = $('#resolve-address-form');
+    if (resolveForm) {
+      resolveForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(resolveForm);
+        const btn = resolveForm.querySelector('button');
+        btn.disabled = true;
+        btn.textContent = 'Résolution…';
+        try {
+          await api(`/api/listings/${l.id}/resolve-address`, {
+            method: 'POST',
+            body: JSON.stringify({
+              raw_address: fd.get('raw_address') || null,
+              dpe_number: fd.get('dpe_number') || null,
+            }),
+          });
+          toast('Localisation & trajet IGN mis à jour !', 'ok');
+          await loadBootstrap();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    }
+
+    $('#patch-listing-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const copro = fd.get('monthly_copro_charges');
+      const tax = fd.get('annual_property_tax');
+      await api(`/api/listings/${l.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: fd.get('status'),
+          user_notes: fd.get('user_notes'),
+          monthly_copro_charges: copro ? String(copro) : null,
+          annual_property_tax: tax ? String(tax) : null,
+        }),
+      });
+      toast('Suivi mis à jour et coût mensuel recalculé', 'ok');
+      await loadBootstrap();
+    });
+  }
+
+  /* ==================== VUE 4 : CRÉDIT LBP ==================== */
+  function renderFinance() {
+    const d = state.data;
+    const p = d.profile;
+    const form = $('#profile-form');
+    form.display_name.value = p.display_name;
+    form.monthly_net_before_tax.value = Number(p.monthly_net_before_tax);
+    form.total_savings.value = Number(p.total_savings);
+    form.safety_cushion.value = Number(p.safety_cushion);
+    form.existing_monthly_debt.value = Number(p.existing_monthly_debt);
+    form.current_rent.value = Number(p.current_rent);
+    form.age_bracket.value = p.age_bracket;
+    form.household_size.value = String(p.household_size);
+    form.rfr_n_minus_2.value = p.rfr_n_minus_2 != null ? Number(p.rfr_n_minus_2) : '';
+    form.private_sector_action_logement.checked = Boolean(p.private_sector_action_logement);
+    form.is_first_time_buyer.checked = Boolean(p.is_first_time_buyer);
+    form.target_duration_years.value = String(p.target_duration_years);
+    form.lbp_nominal_rate_pct.value = Number(p.lbp_nominal_rate_pct);
+    form.insurance_rate_pct.value = Number(p.insurance_rate_pct);
+    form.delegation_insurance_rate_pct.value = Number(p.delegation_insurance_rate_pct);
+    form.lbp_dossier_fees.value = Number(p.lbp_dossier_fees);
+    form.guarantee_type.value = p.guarantee_type;
+    form.max_walk_minutes.value = p.max_walk_minutes;
+    form.walking_speed_kmh.value = p.walking_speed_kmh;
+    form.min_surface_m2.value = p.min_surface_m2;
+
+    const sel = $('#amort-envelope-select');
+    sel.innerHTML = d.envelopes
+      .map((e) => `<option value="${esc(e.kind)}" ${e.kind === state.selectedEnvelopeKind ? 'selected' : ''}>${esc(e.title)}</option>`)
+      .join('');
+    renderAmortizationChart();
+    renderChecklist();
+  }
+
+  function renderAmortizationChart() {
+    const env =
+      state.data.envelopes.find((e) => e.kind === state.selectedEnvelopeKind) ||
+      state.data.envelopes[0];
+    if (!env) return;
+
+    const pts = env.yearly_amortization || [];
+    if (pts.length > 1) {
+      const w = 480;
+      const h = 170;
+      const padL = 48;
+      const padR = 14;
+      const padT = 14;
+      const padB = 26;
+      const maxVal = Math.max(
+        1,
+        ...pts.map((p) => Number(p.remaining_principal)),
+        ...pts.map((p) => Number(p.cumulative_principal_paid))
+      );
+      const x = (i) => padL + (i / (pts.length - 1)) * (w - padL - padR);
+      const y = (v) => padT + (1 - v / maxVal) * (h - padT - padB);
+
+      const crdPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(Number(p.remaining_principal)).toFixed(1)}`).join(' ');
+      const intPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(Number(p.cumulative_interest)).toFixed(1)}`).join(' ');
+
+      $('#amort-chart-box').innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block;">
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#d8d5cc" />
+          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#d8d5cc" />
+          <path d="${crdPath}" fill="none" stroke="#132338" stroke-width="2.4" />
+          <path d="${intPath}" fill="none" stroke="#c45d3a" stroke-width="2" stroke-dasharray="4 3" />
+          <text x="${padL}" y="${h - 8}" font-size="10" fill="#768597">An 1</text>
+          <text x="${w - padR - 28}" y="${h - 8}" font-size="10" fill="#768597">An ${pts[pts.length - 1].year}</text>
+          <text x="4" y="${padT + 8}" font-size="9.5" fill="#768597" font-family="JetBrains Mono">${Math.round(maxVal / 1000)} k€</text>
+        </svg>
+        <div style="display:flex;gap:14px;font-size:11.5px;color:var(--ink-secondary);margin-top:4px;">
+          <span><strong style="color:#132338">━━</strong> Capital restant dû</span>
+          <span><strong style="color:#c45d3a">┄┄</strong> Intérêts cumulés (${fmtEur(env.total_credit_cost)} coût total)</span>
+        </div>
+      `;
+    }
+
+    $('#amort-steps-table').innerHTML = `
+      <table class="compact-table">
+        <thead><tr><th>Paliers (mois)</th><th class="num">Prêt LBP</th><th class="num">PTZ 0 %</th><th class="num">Act. Log.</th><th class="num">Total/mois</th></tr></thead>
+        <tbody>
+          ${env.steps
+            .map(
+              (s) => `
+              <tr>
+                <td class="mono">M${s.from_month}–M${s.to_month}</td>
+                <td class="num">${fmtEur(s.principal_loan_payment)}</td>
+                <td class="num">${fmtEur(s.ptz_payment)}</td>
+                <td class="num">${fmtEur(s.action_logement_payment)}</td>
+                <td class="num"><strong>${fmtEur(s.total_monthly_outflow)}</strong></td>
+              </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+
+    $('#amort-advisor-notes').innerHTML = env.advisor_notes
+      .map((n) => `<div class="advisor-note">${esc(n)}</div>`)
+      .join('');
+  }
+
+  function renderChecklist() {
+    const items = state.data.checklist || [];
+    const done = items.filter((i) => i.completed).length;
+    $('#checklist-progress-text').textContent = `${done} / ${items.length} pièces prêtes`;
+    $('#checklist-progress-fill').style.width = `${items.length ? (done / items.length) * 100 : 0}%`;
+
+    $('#checklist-container').innerHTML = items
+      .map(
+        (item) => `
+        <div class="check-row ${item.completed ? 'done' : ''}">
+          <input type="checkbox" data-check-id="${esc(item.id)}" ${item.completed ? 'checked' : ''} />
+          <div class="check-body">
+            <div style="display:flex;justify-content:space-between;gap:8px;">
+              <span class="check-label">${esc(item.label)}</span>
+              <span class="tag tag-neutral">${esc(item.stage)}</span>
+            </div>
+            <div class="check-details">${esc(item.details)}</div>
+          </div>
+        </div>`
+      )
+      .join('');
+
+    $$('[data-check-id]').forEach((cb) => {
+      cb.addEventListener('change', async () => {
+        const id = cb.dataset.checkId;
+        const item = items.find((i) => i.id === id);
+        await api(`/api/checklist/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ completed: cb.checked, note: item ? item.note : '' }),
+        });
+        await loadBootstrap();
+      });
+    });
+  }
+
+  /* ==================== VUE 6 : BARÈMES & BACKUP ==================== */
+  function renderBaremesForm() {
+    const b = state.data.baremes;
+    const f = $('#baremes-form');
+    f.dmto_ancien_primo_pct.value = Number(b.dmto_ancien_primo_pct);
+    f.dmto_ancien_standard_pct.value = Number(b.dmto_ancien_standard_pct);
+    f.usury_20y_plus_pct.value = Number(b.usury_20y_plus_pct);
+    f.usury_10_to_20y_pct.value = Number(b.usury_10_to_20y_pct);
+    f.brs_rfr_cap_1p.value = Number(b.brs_rfr_cap_1p);
+    f.brs_rfr_cap_2p.value = Number(b.brs_rfr_cap_2p);
+    f.action_logement_max_eur.value = Number(b.action_logement_max_eur);
+    f.min_reste_a_vivre_1p.value = Number(b.min_reste_a_vivre_1p);
+  }
+
+  function triggerBackupDownload() {
+    const a = document.createElement('a');
+    a.href = '/api/backup/export';
+    a.download = `maxence-immo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('Sauvegarde JSON exportée ! Conservez ce fichier en lieu sûr.', 'ok');
+  }
+
+  async function seedDemoListing() {
+    try {
+      const res = await api('/api/listings/ingest', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'T2 lumineux 42 m² avec balcon — Secteur Val de Fontenay',
+          url: 'https://exemple.maxence-immo.local/val-de-fontenay-t2',
+          source_portal: 'Démo Est Parisien',
+          property_type: 'ancien',
+          price: '218000',
+          surface_m2: 42.0,
+          rooms: 2,
+          bedrooms: 1,
+          commune: 'Fontenay-sous-Bois',
+          postal_code: '94120',
+          raw_address: '12 Avenue du Val de Fontenay',
+          dpe_letter: 'D',
+          dpe_kwh: 205,
+          ges_letter: 'C',
+          ges_kg: 18,
+          has_balcony_or_terrace: true,
+          monthly_copro_charges: '155',
+          annual_property_tax: '980',
+          description: 'Appartement 2 pièces avec 1 chambre séparée, séjour lumineux et balcon, proche RER A Val de Fontenay.',
+        }),
+      });
+      state.selectedListingId = res.listing.id;
+      toast(`Exemple analysé : score ${res.listing.score.total}/100 !`, 'ok');
+      await loadBootstrap();
+      switchView('listings');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  /* ==================== SSE TEMPS RÉEL (HELIUM → APP WINDOWS) ==================== */
+  function connectSse() {
+    const es = new EventSource('/api/events');
+    es.onopen = () => {
+      $('#sse-dot').className = 'status-dot ok';
+    };
+    es.onerror = () => {
+      $('#sse-dot').className = 'status-dot warn';
+    };
+    es.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.kind === 'listing_ingested') {
+          const p = msg.payload;
+          toast(
+            p.price_dropped
+              ? `Baisse de prix détectée : ${p.title}`
+              : `Nouvelle annonce capturée (${p.score}/100) : ${p.title}`,
+            'ok'
+          );
+          await loadBootstrap();
+        } else if (msg.kind === 'isochrone_progress') {
+          const p = msg.payload;
+          $('#iso-progress-wrap').classList.remove('hidden');
+          $('#iso-progress-label').textContent = `IGN BD TOPO : ${p.current}/${p.total} — ${p.station} (${p.ign_ok} réels)`;
+          $('#iso-progress-fill').style.width = `${(p.current / p.total) * 100}%`;
+        } else if (msg.kind === 'isochrone_done') {
+          $('#iso-progress-wrap').classList.add('hidden');
+          toast(`Synchronisation terminée : ${msg.payload.ign_ok}/${msg.payload.total} isochrones réels IGN en cache !`, 'ok');
+          await loadBootstrap();
+        } else if (msg.kind === 'backup_restored') {
+          await loadBootstrap();
+        }
+      } catch (_) {}
+    };
+  }
+
+  /* ==================== EVENTS & INIT ==================== */
+  function bindEvents() {
+    $$('.nav-item').forEach((btn) =>
+      btn.addEventListener('click', () => switchView(btn.dataset.view))
+    );
+    $$('[data-jump]').forEach((btn) =>
+      btn.addEventListener('click', () => switchView(btn.dataset.jump))
+    );
+
+    $$('#map-filter-pills .pill').forEach((p) =>
+      p.addEventListener('click', () => {
+        $$('#map-filter-pills .pill').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        state.mapFilter = p.dataset.filter;
+        state.selectedStationId = null;
+        renderMap();
+      })
+    );
+
+    $('#btn-sync-isochrones').addEventListener('click', async () => {
+      try {
+        await api('/api/stations/sync-isochrones', { method: 'POST' });
+        $('#iso-progress-wrap').classList.remove('hidden');
+        toast('Téléchargement des 44 isochrones piétons réels IGN lancé (~12 sec)…');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $$('#listings-status-filters .pill').forEach((p) =>
+      p.addEventListener('click', () => {
+        $$('#listings-status-filters .pill').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        state.listingsFilter = p.dataset.status;
+        renderListings();
+      })
+    );
+    $('#listings-search').addEventListener('input', (e) => {
+      state.listingsSearch = e.target.value;
+      renderListings();
+    });
+
+    $('#amort-envelope-select').addEventListener('change', (e) => {
+      state.selectedEnvelopeKind = e.target.value;
+      renderAmortizationChart();
+    });
+
+    $('#profile-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const rfrRaw = fd.get('rfr_n_minus_2');
+      const payload = {
+        ...state.data.profile,
+        display_name: fd.get('display_name'),
+        monthly_net_before_tax: String(fd.get('monthly_net_before_tax')),
+        total_savings: String(fd.get('total_savings')),
+        safety_cushion: String(fd.get('safety_cushion')),
+        existing_monthly_debt: String(fd.get('existing_monthly_debt')),
+        current_rent: String(fd.get('current_rent')),
+        age_bracket: fd.get('age_bracket'),
+        household_size: Number(fd.get('household_size')),
+        rfr_n_minus_2: rfrRaw ? String(rfrRaw) : null,
+        private_sector_action_logement: e.target.private_sector_action_logement.checked,
+        is_first_time_buyer: e.target.is_first_time_buyer.checked,
+        target_duration_years: Number(fd.get('target_duration_years')),
+        lbp_nominal_rate_pct: String(fd.get('lbp_nominal_rate_pct')),
+        insurance_rate_pct: String(fd.get('insurance_rate_pct')),
+        delegation_insurance_rate_pct: String(fd.get('delegation_insurance_rate_pct')),
+        lbp_dossier_fees: String(fd.get('lbp_dossier_fees')),
+        guarantee_type: fd.get('guarantee_type'),
+        max_walk_minutes: Number(fd.get('max_walk_minutes')),
+        walking_speed_kmh: Number(fd.get('walking_speed_kmh')),
+        min_surface_m2: Number(fd.get('min_surface_m2')),
+      };
+      try {
+        state.data = await api('/api/profile', { method: 'PUT', body: JSON.stringify(payload) });
+        renderAll();
+        toast('Profil enregistré — enveloppes LBP, 44 gares et annonces recalculés !', 'ok');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('#baremes-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = {
+        ...state.data.baremes,
+        dmto_ancien_primo_pct: String(fd.get('dmto_ancien_primo_pct')),
+        dmto_ancien_standard_pct: String(fd.get('dmto_ancien_standard_pct')),
+        usury_20y_plus_pct: String(fd.get('usury_20y_plus_pct')),
+        usury_10_to_20y_pct: String(fd.get('usury_10_to_20y_pct')),
+        brs_rfr_cap_1p: String(fd.get('brs_rfr_cap_1p')),
+        brs_rfr_cap_2p: String(fd.get('brs_rfr_cap_2p')),
+        action_logement_max_eur: String(fd.get('action_logement_max_eur')),
+        min_reste_a_vivre_1p: String(fd.get('min_reste_a_vivre_1p')),
+      };
+      state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });
+      renderAll();
+      toast('Barèmes 2026 mis à jour et calculs actualisés', 'ok');
+    });
+
+    $('#btn-copy-token').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(state.data.local_token);
+        toast('Jeton local copié dans le presse-papiers !', 'ok');
+      } catch {
+        toast('Copiez manuellement le jeton affiché.', 'info');
+      }
+    });
+
+    $('#quick-export-btn').addEventListener('click', triggerBackupDownload);
+    $('#btn-export-backup').addEventListener('click', triggerBackupDownload);
+
+    $('#input-import-backup').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const bundle = JSON.parse(text);
+        if (!bundle.schema_version || !bundle.profile) {
+          throw new Error('Fichier JSON invalide pour Maxence-Immo.');
+        }
+        state.pendingBackup = bundle;
+        const preview = $('#import-preview');
+        preview.classList.remove('hidden');
+        preview.innerHTML = `
+          <strong>Sauvegarde prête à restaurer (${esc(file.name)})</strong><br>
+          Exportée le : ${new Date(bundle.exported_at).toLocaleString('fr-FR')}<br>
+          Profil : <strong>${esc(bundle.profile.display_name)}</strong> · Annonces : <strong>${(bundle.listings || []).length}</strong> · Isochrones IGN : <strong>${(bundle.cached_isochrones || []).length}</strong>
+          <div style="margin-top:10px;display:flex;gap:8px;">
+            <button class="btn btn-primary btn-sm" id="btn-confirm-import">Confirmer la restauration</button>
+            <button class="btn btn-secondary btn-sm" id="btn-cancel-import">Annuler</button>
+          </div>
+        `;
+        $('#btn-confirm-import').addEventListener('click', async () => {
+          state.data = await api('/api/backup/import', {
+            method: 'POST',
+            body: JSON.stringify(state.pendingBackup),
+          });
+          state.pendingBackup = null;
+          preview.classList.add('hidden');
+          renderAll();
+          toast('Sauvegarde restaurée avec succès !', 'ok');
+        });
+        $('#btn-cancel-import').addEventListener('click', () => {
+          state.pendingBackup = null;
+          preview.classList.add('hidden');
+        });
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      e.target.value = '';
+    });
+
+    const openManual = () => $('#manual-modal').classList.remove('hidden');
+    const closeManual = () => $('#manual-modal').classList.add('hidden');
+    $('#btn-open-manual-modal').addEventListener('click', openManual);
+    $('#btn-open-manual-modal-2').addEventListener('click', openManual);
+    $('#btn-close-manual-modal').addEventListener('click', closeManual);
+    $('#btn-cancel-manual-modal').addEventListener('click', closeManual);
+
+    $('#btn-seed-demo').addEventListener('click', seedDemoListing);
+    $('#btn-seed-demo-2').addEventListener('click', seedDemoListing);
+
+    $('#manual-listing-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const btn = $('#btn-submit-manual');
+      btn.disabled = true;
+      btn.textContent = 'Analyse IGN + ADEME…';
+      try {
+        const res = await api('/api/listings/ingest', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: fd.get('title'),
+            url: fd.get('url') || null,
+            source_portal: fd.get('source_portal') || 'Saisie manuelle',
+            property_type: fd.get('property_type'),
+            price: String(fd.get('price')),
+            surface_m2: Number(fd.get('surface_m2')),
+            rooms: fd.get('rooms') ? Number(fd.get('rooms')) : null,
+            bedrooms: fd.get('bedrooms') ? Number(fd.get('bedrooms')) : null,
+            commune: fd.get('commune'),
+            postal_code: fd.get('postal_code'),
+            raw_address: fd.get('raw_address') || null,
+            dpe_letter: fd.get('dpe_letter') || null,
+            dpe_kwh: fd.get('dpe_kwh') ? Number(fd.get('dpe_kwh')) : null,
+            ges_kg: fd.get('ges_kg') ? Number(fd.get('ges_kg')) : null,
+            dpe_number: fd.get('dpe_number') || null,
+            monthly_copro_charges: fd.get('monthly_copro_charges') ? String(fd.get('monthly_copro_charges')) : null,
+            annual_property_tax: fd.get('annual_property_tax') ? String(fd.get('annual_property_tax')) : null,
+          }),
+        });
+        state.selectedListingId = res.listing.id;
+        closeManual();
+        e.target.reset();
+        toast(`Annonce analysée — Score ${res.listing.score.total}/100`, 'ok');
+        await loadBootstrap();
+        switchView('listings');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Analyser & Enregistrer';
+      }
+    });
+  }
+
+  bindEvents();
+  loadBootstrap()
+    .then(connectSse)
+    .catch((err) => toast(`Erreur de démarrage : ${err.message}`, 'error'));
+})();

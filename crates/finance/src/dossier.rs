@@ -1,0 +1,270 @@
+use chrono::Utc;
+use maxence_immo_domain::{
+    BorrowerProfile, ChecklistItem, FinancingEnvelope, Listing, PropertyFinancingPlan,
+};
+use rust_decimal::Decimal;
+
+fn fmt_eur(v: Decimal) -> String {
+    let rounded = v.round_dp(0);
+    let s = rounded.to_string();
+    let neg = s.starts_with('-');
+    let digits = if neg { &s[1..] } else { &s[..] };
+    let mut out = String::new();
+    for (i, ch) in digits.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push('\u{202F}');
+        }
+        out.push(ch);
+    }
+    let formatted: String = out.chars().rev().collect();
+    if neg {
+        format!("-{} €", formatted)
+    } else {
+        format!("{} €", formatted)
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Génère un dossier HTML imprimable/PDF prêt pour un rendez-vous conseiller La Banque Postale.
+pub fn render_feasibility_dossier_html(
+    profile: &BorrowerProfile,
+    envelopes: &[FinancingEnvelope],
+    checklist: &[ChecklistItem],
+    property: Option<(&Listing, &PropertyFinancingPlan)>,
+) -> String {
+    let date_str = Utc::now().format("%d/%m/%Y").to_string();
+    let down_payment = (profile.total_savings - profile.safety_cushion).max(Decimal::ZERO);
+
+    let mut env_rows = String::new();
+    for env in envelopes {
+        let status = if env.eligible {
+            "<span class='tag ok'>Éligible</span>"
+        } else {
+            "<span class='tag warn'>Hors plafond RFR</span>"
+        };
+        env_rows.push_str(&format!(
+            "<tr>
+                <td><strong>{}</strong><br><small>{}</small></td>
+                <td>{}</td>
+                <td class='num'><strong>{}</strong></td>
+                <td class='num'>{}</td>
+                <td class='num'>{}</td>
+                <td class='num'>{} / mois</td>
+                <td class='num'>{:.1} %</td>
+                <td class='num'>{:.2} %</td>
+            </tr>",
+            esc(&env.title),
+            esc(&env.subtitle),
+            status,
+            fmt_eur(env.max_purchase_price),
+            fmt_eur(env.notary_fees),
+            fmt_eur(env.ptz_amount),
+            fmt_eur(env.monthly_loan_payment + env.estimated_brs_fee),
+            env.debt_ratio_pct,
+            env.taeg_pct
+        ));
+    }
+
+    let property_section = if let Some((listing, plan)) = property {
+        let mut lines_html = String::new();
+        for l in &plan.loan_lines {
+            lines_html.push_str(&format!(
+                "<tr><td>{}</td><td class='num'>{}</td><td class='num'>{:.2} %</td><td class='num'>{} ans</td><td class='num'>{}</td></tr>",
+                esc(&l.label),
+                fmt_eur(l.principal),
+                l.nominal_rate_pct,
+                l.duration_months / 12,
+                fmt_eur(l.initial_monthly_payment)
+            ));
+        }
+        format!(
+            "<section class='block'>
+                <h2>Plan de financement dédié au bien ciblé</h2>
+                <p><strong>{}</strong> — {} ({}) · {:.1} m² · DPE {} · {}</p>
+                <div class='kpi-grid'>
+                    <div class='kpi'><span>Prix du bien</span><strong>{}</strong></div>
+                    <div class='kpi'><span>Frais de notaire</span><strong>{}</strong></div>
+                    <div class='kpi'><span>Garantie ({})</span><strong>{}</strong></div>
+                    <div class='kpi'><span>Coût total opération</span><strong>{}</strong></div>
+                    <div class='kpi'><span>Apport mobilisé</span><strong>{}</strong></div>
+                    <div class='kpi'><span>Total emprunté</span><strong>{}</strong></div>
+                    <div class='kpi'><span>Mensualité crédit</span><strong>{} / mois</strong></div>
+                    <div class='kpi'><span>Endettement HCSF</span><strong>{:.1} %</strong></div>
+                </div>
+                <table>
+                    <thead><tr><th>Ligne de financement</th><th class='num'>Capital</th><th class='num'>Taux</th><th class='num'>Durée</th><th class='num'>Échéance init.</th></tr></thead>
+                    <tbody>{}</tbody>
+                </table>
+            </section>",
+            esc(&listing.title),
+            esc(&listing.commune),
+            esc(&listing.postal_code),
+            listing.surface_m2,
+            esc(listing.dpe_letter.as_deref().unwrap_or("NC")),
+            esc(listing
+                .geo
+                .resolved_address
+                .as_deref()
+                .unwrap_or("Adresse à confirmer")),
+            fmt_eur(plan.purchase_price),
+            fmt_eur(plan.notary_fees),
+            esc(&plan.guarantee_label),
+            fmt_eur(plan.guarantee_upfront),
+            fmt_eur(plan.total_project_cost),
+            fmt_eur(plan.down_payment_used),
+            fmt_eur(plan.total_borrowed),
+            fmt_eur(plan.monthly_credit_with_insurance),
+            plan.debt_ratio_pct,
+            lines_html
+        )
+    } else {
+        String::new()
+    };
+
+    let mut check_rows = String::new();
+    for item in checklist {
+        check_rows.push_str(&format!(
+            "<tr><td>{}</td><td><strong>{}</strong><br><small>{}</small></td><td>{}</td><td>{}</td></tr>",
+            if item.completed { "☑ Prêt" } else { "☐ À fournir" },
+            esc(&item.label),
+            esc(&item.details),
+            esc(&item.stage),
+            esc(&item.note)
+        ));
+    }
+
+    let rfr_label = profile
+        .rfr_n_minus_2
+        .map(fmt_eur)
+        .unwrap_or_else(|| "Non renseigné".to_string());
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Dossier Financement La Banque Postale — Maxence-Immo</title>
+<style>
+  body {{ font-family: 'Segoe UI', -apple-system, sans-serif; color: #132338; background: #fff; margin: 0; padding: 32px; line-height: 1.5; }}
+  .sheet {{ max-width: 960px; margin: 0 auto; }}
+  header {{ display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #132338; padding-bottom: 16px; margin-bottom: 24px; }}
+  h1 {{ font-size: 22px; margin: 0 0 4px 0; letter-spacing: -0.02em; }}
+  h2 {{ font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; color: #132338; border-bottom: 1px solid #e2e6ec; padding-bottom: 6px; margin: 24px 0 12px 0; }}
+  .meta {{ text-align: right; font-size: 12px; color: #526275; }}
+  .kpi-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0 18px 0; }}
+  .kpi {{ background: #f7f6f2; border: 1px solid #e5e2d9; border-radius: 6px; padding: 10px 12px; }}
+  .kpi span {{ display: block; font-size: 11px; color: #5a6778; text-transform: uppercase; letter-spacing: 0.04em; }}
+  .kpi strong {{ display: block; font-size: 15px; margin-top: 2px; font-variant-numeric: tabular-nums; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 16px; }}
+  th, td {{ padding: 8px 10px; border-bottom: 1px solid #e7eaf0; text-align: left; vertical-align: top; }}
+  th {{ background: #f2f4f7; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #435368; }}
+  .num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .tag {{ display: inline-block; padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 600; }}
+  .tag.ok {{ background: #e6f4ed; color: #18794e; }}
+  .tag.warn {{ background: #fdf1e8; color: #b54723; }}
+  .actions {{ margin-bottom: 20px; display: flex; gap: 10px; }}
+  .btn {{ background: #132338; color: #fff; border: none; padding: 9px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px; }}
+  ul {{ margin: 8px 0; padding-left: 18px; font-size: 13px; }}
+  footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid #e2e6ec; font-size: 11px; color: #6b7888; }}
+  @media print {{ .actions {{ display: none; }} body {{ padding: 12px; }} }}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="actions">
+    <button class="btn" onclick="window.print()">Imprimer / Enregistrer en PDF</button>
+  </div>
+  <header>
+    <div>
+      <h1>Dossier d'Étude de Financement Immobilier — La Banque Postale</h1>
+      <div style="font-size:13px;color:#526275;">Emprunteur : <strong>{}</strong> · Primo-accédant · Résidence principale (1 chambre, Est Parisien)</div>
+    </div>
+    <div class="meta">
+      Généré par <strong>Maxence-Immo</strong><br>
+      Le {} · Normes HCSF & Barèmes 2026
+    </div>
+  </header>
+
+  <section>
+    <h2>1. Synthèse de la situation emprunteur</h2>
+    <div class="kpi-grid">
+      <div class="kpi"><span>Revenu net mensuel (avant IR)</span><strong>{}</strong></div>
+      <div class="kpi"><span>Crédits en cours</span><strong>{}</strong></div>
+      <div class="kpi"><span>Loyer actuel</span><strong>{}</strong></div>
+      <div class="kpi"><span>RFR N-2 (PTZ/BRS)</span><strong>{}</strong></div>
+      <div class="kpi"><span>Épargne totale</span><strong>{}</strong></div>
+      <div class="kpi"><span>Épargne de précaution conservée</span><strong>{}</strong></div>
+      <div class="kpi"><span>Apport personnel mobilisable</span><strong>{}</strong></div>
+      <div class="kpi"><span>Hypothèse LBP ({} ans)</span><strong>{:.2} % + {:.2} % ass.</strong></div>
+    </div>
+  </section>
+
+  {}
+
+  <section>
+    <h2>2. Capacité d'achat par scénario (4 enveloppes primo-accédant)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Scénario</th>
+          <th>Statut</th>
+          <th class="num">Prix max bien</th>
+          <th class="num">Notaire</th>
+          <th class="num">PTZ 0 %</th>
+          <th class="num">Mensualité max</th>
+          <th class="num">HCSF</th>
+          <th class="num">TAEG</th>
+        </tr>
+      </thead>
+      <tbody>{}</tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>3. Points à aborder avec le conseiller La Banque Postale</h2>
+    <ul>
+      <li>Confirmer la grille de taux personnalisée (notamment bonification <strong>jeune primo-accédant &lt; 36 ans</strong> si applicable).</li>
+      <li>Demander une <strong>attestation de faisabilité financière</strong> avant le démarrage des visites.</li>
+      <li>Privilégier la caution <strong>Crédit Logement Initio (&lt; 37 ans)</strong> afin d'éviter l'avance de commission au démarrage.</li>
+      <li>Comparer le contrat groupe <strong>CNP Assurances</strong> avec une <strong>délégation Loi Lemoine</strong> (impact direct sur le TAEG et le coût total).</li>
+      <li>Négocier les frais de dossier et la suppression des <strong>IRA</strong> (Indemnités de Remboursement Anticipé) hors rachat concurrent.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. Checklist des pièces justificatives LBP</h2>
+    <table>
+      <thead><tr><th>État</th><th>Pièce justificative</th><th>Étape</th><th>Notes</th></tr></thead>
+      <tbody>{}</tbody>
+    </table>
+  </section>
+
+  <footer>
+    Document préparatoire généré localement par Maxence-Immo (calculs en arithmétique décimale exacte, barèmes 2026). Simulation indicative non contractuelle ; seule l'offre préalable émise par La Banque Postale fait foi.
+  </footer>
+</div>
+</body>
+</html>"#,
+        esc(&profile.display_name),
+        date_str,
+        fmt_eur(profile.monthly_net_before_tax),
+        fmt_eur(profile.existing_monthly_debt),
+        fmt_eur(profile.current_rent),
+        rfr_label,
+        fmt_eur(profile.total_savings),
+        fmt_eur(profile.safety_cushion),
+        fmt_eur(down_payment),
+        profile.target_duration_years,
+        profile.lbp_nominal_rate_pct,
+        profile.insurance_rate_pct,
+        property_section,
+        env_rows,
+        check_rows
+    )
+}

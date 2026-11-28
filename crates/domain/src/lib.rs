@@ -1,0 +1,616 @@
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use serde::{Deserialize, Serialize};
+
+/// Coordonnées géographiques WGS84 (EPSG:4326).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct CoordWgs84 {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// Tranche d'âge de l'emprunteur (détermine bonification LBP < 36 ans et Crédit Logement Initio < 37 ans).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgeBracket {
+    Under36,
+    Age36,
+    Over36,
+}
+
+impl Default for AgeBracket {
+    fn default() -> Self {
+        Self::Under36
+    }
+}
+
+/// Type de garantie bancaire retenue avec La Banque Postale.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GuaranteeType {
+    CreditLogementAuto,
+    CreditLogementInitio,
+    CreditLogementClassic,
+    HypothequePpd,
+}
+
+impl Default for GuaranteeType {
+    fn default() -> Self {
+        Self::CreditLogementAuto
+    }
+}
+
+/// Profil financier local de l'emprunteur (100% privé, stocké dans SQLite local).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BorrowerProfile {
+    pub display_name: String,
+    /// Revenu mensuel net avant impôt sur le revenu (base légale HCSF 35%).
+    pub monthly_net_before_tax: Decimal,
+    /// Mensualités de crédits déjà en cours.
+    pub existing_monthly_debt: Decimal,
+    /// Loyer actuel mensuel (calcul du saut de charge pour LBP).
+    pub current_rent: Decimal,
+    /// Épargne totale mobilisable (Livret A, LDDS, PEL, PEE...).
+    pub total_savings: Decimal,
+    /// Épargne de précaution à conserver après l'achat.
+    pub safety_cushion: Decimal,
+    /// Tranche d'âge (bonification jeune primo LBP < 36 ans & Initio < 37 ans).
+    pub age_bracket: AgeBracket,
+    /// Nombre d'occupants du logement (1 ou 2+).
+    pub household_size: u8,
+    /// Primo-accédant (toujours vrai par défaut ici, mais modifiable).
+    pub is_first_time_buyer: bool,
+    /// Revenu Fiscal de Référence N-2 (avis d'imposition — PTZ / TVA 5,5% / BRS).
+    pub rfr_n_minus_2: Option<Decimal>,
+    /// Salarié du secteur privé dans une entreprise >= 10 salariés (Action Logement 30 k€ à 1%).
+    pub private_sector_action_logement: bool,
+    /// Durée cible du prêt principal en années (15, 20, 25).
+    pub target_duration_years: u16,
+    /// Taux nominal annuel estimé ou proposé par le conseiller LBP (en %, ex: 3.35).
+    pub lbp_nominal_rate_pct: Decimal,
+    /// Taux annuel d'assurance emprunteur (groupe CNP LBP par défaut ~0.34%, ou délégation ~0.12%).
+    pub insurance_rate_pct: Decimal,
+    /// Taux annuel de délégation d'assurance pour la comparaison Loi Lemoine.
+    pub delegation_insurance_rate_pct: Decimal,
+    /// Frais de dossier La Banque Postale estimés (€).
+    pub lbp_dossier_fees: Decimal,
+    /// Type de garantie souhaité.
+    pub guarantee_type: GuaranteeType,
+    /// Vitesse de marche personnelle en km/h (défaut conservateur : 4.5 km/h).
+    pub walking_speed_kmh: f64,
+    /// Temps de marche maximal souhaité (minutes, défaut : 10).
+    pub max_walk_minutes: u8,
+    /// Surface Carrez minimale souhaitée pour le T2 (m²).
+    pub min_surface_m2: f64,
+    /// Exclure les passoires thermiques F/G du top recommandations.
+    pub penalize_dpe_fg: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Default for BorrowerProfile {
+    fn default() -> Self {
+        Self {
+            display_name: "Maxence".to_string(),
+            monthly_net_before_tax: dec!(3200),
+            existing_monthly_debt: dec!(0),
+            current_rent: dec!(950),
+            total_savings: dec!(45000),
+            safety_cushion: dec!(6000),
+            age_bracket: AgeBracket::Under36,
+            household_size: 1,
+            is_first_time_buyer: true,
+            rfr_n_minus_2: Some(dec!(34000)),
+            private_sector_action_logement: true,
+            target_duration_years: 25,
+            lbp_nominal_rate_pct: dec!(3.30),
+            insurance_rate_pct: dec!(0.34),
+            delegation_insurance_rate_pct: dec!(0.12),
+            lbp_dossier_fees: dec!(1000),
+            guarantee_type: GuaranteeType::CreditLogementAuto,
+            walking_speed_kmh: 4.5,
+            max_walk_minutes: 10,
+            min_surface_m2: 34.0,
+            penalize_dpe_fg: true,
+            updated_at: Utc::now(),
+        }
+    }
+}
+
+/// Barèmes réglementaires 2026 (éditables depuis l'interface).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Baremes2026 {
+    /// Plafond HCSF légal (0.35 = 35%).
+    pub hcsf_max_debt_ratio: Decimal,
+    /// Taux DMTO total dans l'ancien pour primo-accédant (75/93/94/77) = 5.81%.
+    pub dmto_ancien_primo_pct: Decimal,
+    /// Taux DMTO total dans l'ancien hors primo-accédant (hausse 2025-2028) = 6.32%.
+    pub dmto_ancien_standard_pct: Decimal,
+    /// Taxe de publicité foncière neuf VEFA = 0.715%.
+    pub tpf_neuf_pct: Decimal,
+    /// Débours et formalités notariales forfaitaires (€).
+    pub notary_debours_eur: Decimal,
+    /// Taux d'usure Banque de France < 10 ans (%).
+    pub usury_under_10y_pct: Decimal,
+    /// Taux d'usure Banque de France 10 à < 20 ans (%).
+    pub usury_10_to_20y_pct: Decimal,
+    /// Taux d'usure Banque de France >= 20 ans (%).
+    pub usury_20y_plus_pct: Decimal,
+    /// Plafond RFR BRS 1 personne Zone A/A bis (€).
+    pub brs_rfr_cap_1p: Decimal,
+    /// Plafond RFR BRS 2 personnes Zone A/A bis (€).
+    pub brs_rfr_cap_2p: Decimal,
+    /// Plafond RFR TVA 5.5% ANRU 1 personne Zone A/A bis (€).
+    pub tva55_rfr_cap_1p: Decimal,
+    /// Plafond RFR TVA 5.5% ANRU 2 personnes Zone A/A bis (€).
+    pub tva55_rfr_cap_2p: Decimal,
+    /// Montant max Prêt Action Logement (€).
+    pub action_logement_max_eur: Decimal,
+    /// Taux nominal Action Logement (%).
+    pub action_logement_rate_pct: Decimal,
+    /// Reste à vivre minimal indicatif 1 personne Île-de-France (€).
+    pub min_reste_a_vivre_1p: Decimal,
+    /// Supplément reste à vivre par personne additionnelle (€).
+    pub min_reste_a_vivre_extra_person: Decimal,
+}
+
+impl Default for Baremes2026 {
+    fn default() -> Self {
+        Self {
+            hcsf_max_debt_ratio: dec!(0.35),
+            dmto_ancien_primo_pct: dec!(5.81),
+            dmto_ancien_standard_pct: dec!(6.32),
+            tpf_neuf_pct: dec!(0.715),
+            notary_debours_eur: dec!(1200),
+            usury_under_10y_pct: dec!(4.09),
+            usury_10_to_20y_pct: dec!(4.68),
+            usury_20y_plus_pct: dec!(5.40),
+            brs_rfr_cap_1p: dec!(38884),
+            brs_rfr_cap_2p: dec!(58057),
+            tva55_rfr_cap_1p: dec!(38884),
+            tva55_rfr_cap_2p: dec!(58057),
+            action_logement_max_eur: dec!(30000),
+            action_logement_rate_pct: dec!(1.00),
+            min_reste_a_vivre_1p: dec!(950),
+            min_reste_a_vivre_extra_person: dec!(400),
+        }
+    }
+}
+
+/// Pondérations du moteur de scoring (somme normalisée à 100).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoringWeights {
+    pub transit: u8,
+    pub finance: u8,
+    pub dvf_value: u8,
+    pub quality: u8,
+    pub risks: u8,
+}
+
+impl Default for ScoringWeights {
+    fn default() -> Self {
+        Self {
+            transit: 25,
+            finance: 25,
+            dvf_value: 20,
+            quality: 20,
+            risks: 10,
+        }
+    }
+}
+
+/// Catégorie d'enveloppe d'achat (4 scénarios primo-accédant Est parisien).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvelopeKind {
+    AncienPrimo,
+    NeufVefa,
+    NeufTva55,
+    NeufBrs,
+}
+
+/// Ligne de prêt individuel dans un montage multi-lignes lissé.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoanLineSummary {
+    pub label: String,
+    pub principal: Decimal,
+    pub nominal_rate_pct: Decimal,
+    pub duration_months: u16,
+    pub deferment_months: u16,
+    pub initial_monthly_payment: Decimal,
+    pub total_interest: Decimal,
+}
+
+/// Résumé d'un palier de mensualité dans un montage lissé.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaymentStep {
+    pub from_month: u16,
+    pub to_month: u16,
+    pub principal_loan_payment: Decimal,
+    pub ptz_payment: Decimal,
+    pub action_logement_payment: Decimal,
+    pub insurance_payment: Decimal,
+    pub brs_ground_rent: Decimal,
+    pub total_monthly_outflow: Decimal,
+}
+
+/// Résultat d'une enveloppe de financement complète.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinancingEnvelope {
+    pub kind: EnvelopeKind,
+    pub title: String,
+    pub subtitle: String,
+    pub eligible: bool,
+    pub ineligibility_reason: Option<String>,
+    /// Prix d'achat net vendeur / TTC promoteur maximal atteignable.
+    pub max_purchase_price: Decimal,
+    /// Frais de notaire détaillés.
+    pub notary_fees: Decimal,
+    pub notary_emoluments_ttc: Decimal,
+    pub notary_taxes: Decimal,
+    /// Frais de garantie (Crédit Logement Initio/Classic ou Hypothèque).
+    pub guarantee_upfront: Decimal,
+    pub guarantee_estimated_refund: Decimal,
+    pub guarantee_label: String,
+    /// Frais de dossier LBP.
+    pub dossier_fees: Decimal,
+    /// Apport personnel mobilisé (hors épargne de sécurité).
+    pub down_payment_used: Decimal,
+    /// Capital total emprunté (Prêt principal + PTZ + Action Logement).
+    pub total_borrowed: Decimal,
+    pub ptz_amount: Decimal,
+    pub ptz_tranche: Option<u8>,
+    pub action_logement_amount: Decimal,
+    /// Mensualité maximale lissée (assurance incluse, hors redevance BRS).
+    pub monthly_loan_payment: Decimal,
+    /// Redevance foncière mensuelle estimée (uniquement BRS).
+    pub estimated_brs_fee: Decimal,
+    /// Taux d'endettement effectif HCSF (%).
+    pub debt_ratio_pct: Decimal,
+    /// Reste à vivre mensuel après mensualité (€).
+    pub reste_a_vivre: Decimal,
+    /// Saut de charge par rapport au loyer actuel (€).
+    pub saut_de_charge: Decimal,
+    /// TAEG réglementaire estimé (%).
+    pub taeg_pct: Decimal,
+    /// Plafond taux d'usure applicable (%).
+    pub usury_cap_pct: Decimal,
+    pub usury_ok: bool,
+    /// Coût total du crédit (intérêts + assurance + frais).
+    pub total_credit_cost: Decimal,
+    /// Économie estimée en passant en délégation d'assurance (Loi Lemoine).
+    pub delegation_total_savings: Decimal,
+    pub loan_lines: Vec<LoanLineSummary>,
+    pub steps: Vec<PaymentStep>,
+    pub yearly_amortization: Vec<YearlyAmortizationPoint>,
+    pub advisor_notes: Vec<String>,
+}
+
+/// Point annuel pour le graphique d'amortissement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YearlyAmortizationPoint {
+    pub year: u16,
+    pub remaining_principal: Decimal,
+    pub cumulative_interest: Decimal,
+    pub cumulative_principal_paid: Decimal,
+}
+
+/// Plan de financement calculé pour un bien immobilier précis.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PropertyFinancingPlan {
+    pub listing_id: String,
+    pub purchase_price: Decimal,
+    pub envelope_kind: EnvelopeKind,
+    pub financeable: bool,
+    pub notary_fees: Decimal,
+    pub guarantee_upfront: Decimal,
+    pub guarantee_label: String,
+    pub dossier_fees: Decimal,
+    pub total_project_cost: Decimal,
+    pub down_payment_used: Decimal,
+    pub total_borrowed: Decimal,
+    pub ptz_amount: Decimal,
+    pub action_logement_amount: Decimal,
+    pub monthly_credit_with_insurance: Decimal,
+    pub monthly_copro_charges: Decimal,
+    pub monthly_property_tax: Decimal,
+    pub monthly_brs_fee: Decimal,
+    pub total_monthly_housing_cost: Decimal,
+    pub debt_ratio_pct: Decimal,
+    pub reste_a_vivre: Decimal,
+    pub saut_de_charge: Decimal,
+    pub taeg_pct: Decimal,
+    pub usury_ok: bool,
+    pub delegation_monthly_savings: Decimal,
+    pub delegation_total_savings: Decimal,
+    pub loan_lines: Vec<LoanLineSummary>,
+    pub warnings: Vec<String>,
+}
+
+/// Horizon de mise en service d'une gare.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StationHorizon {
+    EnService,
+    Automne2027,
+    Horizon2028_2029,
+    Horizon2031,
+}
+
+/// Niveau de risque inondation PPRI Marne/Seine de la zone gare.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FloodRiskLevel {
+    Faible,
+    Modere,
+    EleveMarneSeine,
+}
+
+/// Gare du référentiel Est Parisien (RER A + GPE M15 Sud / M15 Est / M16).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Station {
+    pub id: String,
+    pub name: String,
+    pub commune: String,
+    pub department: String,
+    pub postal_code: String,
+    pub coord: CoordWgs84,
+    pub lines: Vec<String>,
+    pub has_rer_a: bool,
+    pub has_gpe: bool,
+    pub is_interchange_rer_a_gpe: bool,
+    pub has_existing_rail_today: bool,
+    pub existing_connections: Vec<String>,
+    pub horizon: StationHorizon,
+    pub horizon_label: String,
+    /// Temps de trajet estimé vers Paris Centre (Châtelet / Nation) en minutes.
+    pub minutes_to_paris_center: u16,
+    /// Prix médian DVF de référence pour un T2 (€/m²).
+    pub median_t2_price_per_m2: Decimal,
+    /// Volume annuel estimé de transactions T2 dans le secteur.
+    pub dvf_t2_sample_count: u32,
+    pub flood_risk: FloodRiskLevel,
+    pub flood_note: String,
+    /// Présence fréquente de programmes neufs TVA 5,5 % / BRS à proximité.
+    pub has_anru_tva55_or_brs: bool,
+    /// Polygone GeoJSON de l'isochrone 10 min à pied (IGN BD TOPO mis en cache).
+    pub isochrone_10m_geojson: Option<serde_json::Value>,
+    pub isochrone_source: String,
+}
+
+/// Classement stratégique d'une gare croisée avec le budget de l'utilisateur.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StationOpportunity {
+    pub station: Station,
+    pub score: u8,
+    pub buyable_m2_ancien: f64,
+    pub buyable_m2_neuf: f64,
+    pub buyable_m2_brs: Option<f64>,
+    pub accessible_ancien: bool,
+    pub accessible_neuf: bool,
+    pub accessible_brs: bool,
+    pub highlights: Vec<String>,
+    pub cautions: Vec<String>,
+}
+
+/// Type de bien / programme.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyType {
+    Ancien,
+    NeufVefa,
+    NeufTva55,
+    NeufBrs,
+}
+
+impl Default for PropertyType {
+    fn default() -> Self {
+        Self::Ancien
+    }
+}
+
+/// Niveau de certitude géographique d'une annonce (pipeline à 4 niveaux).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressConfidence {
+    Exact,
+    AdemeResolved,
+    MultipleCandidates,
+    Approximate,
+}
+
+/// Candidat d'adresse issu du croisement ADEME DPE.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdemeCandidate {
+    pub numero_dpe: String,
+    pub address_ban: String,
+    pub postal_code: String,
+    pub coord: CoordWgs84,
+    pub surface_m2: f64,
+    pub dpe_letter: String,
+    pub conso_kwh: Option<f64>,
+    pub ges_kg: Option<f64>,
+    pub date_dpe: Option<String>,
+    pub floor: Option<String>,
+    pub match_score_pct: u8,
+    pub walk_minutes_nearest: Option<f64>,
+    pub nearest_station_name: Option<String>,
+}
+
+/// Résultat complet d'enrichissement géospatial d'une annonce.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeoResolution {
+    pub confidence: AddressConfidence,
+    pub confidence_label: String,
+    pub resolved_address: Option<String>,
+    pub coord: Option<CoordWgs84>,
+    pub nearest_station_id: Option<String>,
+    pub nearest_station_name: Option<String>,
+    pub nearest_station_lines: Vec<String>,
+    pub walk_minutes: Option<f64>,
+    pub walk_distance_m: Option<u32>,
+    pub walk_minutes_min: Option<f64>,
+    pub walk_minutes_max: Option<f64>,
+    pub within_10_min: Option<bool>,
+    pub route_geojson: Option<serde_json::Value>,
+    pub ademe_candidates: Vec<AdemeCandidate>,
+    pub georisques_flood_alert: bool,
+    pub georisques_summary: Option<String>,
+}
+
+/// Détail du score /100 d'une annonce.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListingScore {
+    pub total: u8,
+    pub transit_score: u8,
+    pub finance_score: u8,
+    pub dvf_score: u8,
+    pub quality_score: u8,
+    pub risk_score: u8,
+    pub verdict: String,
+    pub strengths: Vec<String>,
+    pub warnings: Vec<String>,
+    pub phone_questions: Vec<String>,
+}
+
+/// Statut utilisateur de suivi d'une annonce.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ListingStatus {
+    Nouveau,
+    AAppeler,
+    Visite,
+    Favori,
+    Ecarte,
+}
+
+impl Default for ListingStatus {
+    fn default() -> Self {
+        Self::Nouveau
+    }
+}
+
+/// Entrée d'historique de prix pour détecter les baisses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceHistoryEntry {
+    pub price: Decimal,
+    pub observed_at: DateTime<Utc>,
+    pub source: String,
+}
+
+/// Annonce immobilière complète stockée et enrichie.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Listing {
+    pub id: String,
+    pub fingerprint: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub source_portal: String,
+    pub property_type: PropertyType,
+    pub price: Decimal,
+    pub surface_m2: f64,
+    pub rooms: Option<u8>,
+    pub bedrooms: Option<u8>,
+    pub is_valid_one_bedroom: bool,
+    pub one_bedroom_note: String,
+    pub commune: String,
+    pub postal_code: String,
+    pub raw_address: Option<String>,
+    pub dpe_letter: Option<String>,
+    pub dpe_kwh: Option<f64>,
+    pub ges_letter: Option<String>,
+    pub ges_kg: Option<f64>,
+    pub dpe_number: Option<String>,
+    pub dpe_date: Option<String>,
+    pub floor: Option<String>,
+    pub construction_year: Option<u16>,
+    pub has_balcony_or_terrace: bool,
+    pub has_elevator: Option<bool>,
+    pub has_parking: bool,
+    pub monthly_copro_charges: Option<Decimal>,
+    pub annual_property_tax: Option<Decimal>,
+    pub monthly_brs_fee: Option<Decimal>,
+    pub description: Option<String>,
+    pub image_url: Option<String>,
+    pub status: ListingStatus,
+    pub user_notes: String,
+    pub price_history: Vec<PriceHistoryEntry>,
+    pub alternate_urls: Vec<String>,
+    pub dvf_local_median_m2: Option<Decimal>,
+    pub dvf_diff_pct: Option<f64>,
+    pub geo: GeoResolution,
+    pub financing: Option<PropertyFinancingPlan>,
+    pub score: ListingScore,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Charge utile envoyée par l'extension Helium ou le formulaire manuel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IngestListingPayload {
+    pub title: String,
+    pub url: Option<String>,
+    pub source_portal: String,
+    #[serde(default)]
+    pub property_type: PropertyType,
+    pub price: Decimal,
+    pub surface_m2: f64,
+    pub rooms: Option<u8>,
+    pub bedrooms: Option<u8>,
+    pub commune: String,
+    pub postal_code: String,
+    pub raw_address: Option<String>,
+    pub coord: Option<CoordWgs84>,
+    pub dpe_letter: Option<String>,
+    pub dpe_kwh: Option<f64>,
+    pub ges_letter: Option<String>,
+    pub ges_kg: Option<f64>,
+    pub dpe_number: Option<String>,
+    pub dpe_date: Option<String>,
+    pub floor: Option<String>,
+    pub construction_year: Option<u16>,
+    #[serde(default)]
+    pub has_balcony_or_terrace: bool,
+    pub has_elevator: Option<bool>,
+    #[serde(default)]
+    pub has_parking: bool,
+    pub monthly_copro_charges: Option<Decimal>,
+    pub annual_property_tax: Option<Decimal>,
+    pub monthly_brs_fee: Option<Decimal>,
+    pub description: Option<String>,
+    pub image_url: Option<String>,
+}
+
+/// Pièce justificative de la checklist La Banque Postale.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChecklistItem {
+    pub id: String,
+    pub category: String,
+    pub label: String,
+    pub details: String,
+    pub stage: String,
+    pub completed: bool,
+    pub note: String,
+}
+
+/// Fichier de sauvegarde complet exportable / réimportable (versionné).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupBundle {
+    pub schema_version: u32,
+    pub app_name: String,
+    pub exported_at: DateTime<Utc>,
+    pub profile: BorrowerProfile,
+    pub baremes: Baremes2026,
+    pub weights: ScoringWeights,
+    pub listings: Vec<Listing>,
+    pub checklist: Vec<ChecklistItem>,
+    pub cached_isochrones: Vec<CachedStationIsochrone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedStationIsochrone {
+    pub station_id: String,
+    pub isochrone_10m_geojson: serde_json::Value,
+    pub source: String,
+    pub updated_at: DateTime<Utc>,
+}

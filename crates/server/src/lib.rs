@@ -1,0 +1,860 @@
+use anyhow::Result;
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
+    routing::{get, patch, post, put},
+    Json, Router,
+};
+use chrono::Utc;
+use maxence_immo_domain::{
+    BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
+    FinancingEnvelope, IngestListingPayload, Listing, ListingStatus, PriceHistoryEntry,
+    ScoringWeights, Station, StationOpportunity,
+};
+use maxence_immo_finance::{
+    compute_all_envelopes, compute_property_plan, dossier::render_feasibility_dossier_html,
+};
+use maxence_immo_geo::{
+    build_http_client, fetch_ign_pedestrian_isochrone, resolve_listing_geo,
+    stations::default_east_paris_stations,
+};
+use maxence_immo_scoring::{
+    compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom,
+    rank_stations_for_profile, score_listing,
+};
+use maxence_immo_storage::Storage;
+use reqwest::Client;
+use rust_decimal::Decimal;
+use rust_embed::RustEmbed;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::cors::{Any, CorsLayer};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+#[derive(RustEmbed)]
+#[folder = "../../ui"]
+struct UiAssets;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub storage: Arc<Storage>,
+    pub http: Client,
+    pub events_tx: broadcast::Sender<String>,
+    pub port: u16,
+}
+
+impl AppState {
+    pub fn build_stations_with_cache(&self) -> Vec<Station> {
+        let mut stations = default_east_paris_stations();
+        if let Ok(cached) = self.storage.list_cached_isochrones() {
+            let map: HashMap<String, CachedStationIsochrone> = cached
+                .into_iter()
+                .map(|c| (c.station_id.clone(), c))
+                .collect();
+            for st in &mut stations {
+                if let Some(c) = map.get(&st.id) {
+                    st.isochrone_10m_geojson = Some(c.isochrone_10m_geojson.clone());
+                    st.isochrone_source = c.source.clone();
+                } else {
+                    st.isochrone_10m_geojson =
+                        Some(maxence_immo_geo::fallback_isochrone_polygon(st.coord, 680.0));
+                }
+            }
+        }
+        stations
+    }
+
+    pub fn emit_event(&self, kind: &str, payload: serde_json::Value) {
+        let msg = serde_json::json!({
+            "kind": kind,
+            "payload": payload,
+            "ts": Utc::now().to_rfc3339()
+        })
+        .to_string();
+        let _ = self.events_tx.send(msg);
+    }
+
+    pub fn recalculate_all_listings(&self) -> Result<()> {
+        let profile = self.storage.get_profile()?;
+        let baremes = self.storage.get_baremes()?;
+        let weights = self.storage.get_weights()?;
+        let stations = self.build_stations_with_cache();
+        let listings = self.storage.list_listings()?;
+
+        for mut listing in listings {
+            if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
+                if let Some(st) = stations.iter().find(|s| s.id == st_id) {
+                    listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
+                    listing.dvf_diff_pct = compute_dvf_diff_pct(
+                        listing.price,
+                        listing.surface_m2,
+                        st.median_t2_price_per_m2,
+                    );
+                }
+            }
+            let plan = compute_property_plan(&profile, &baremes, &listing);
+            listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
+            listing.financing = Some(plan);
+            listing.updated_at = Utc::now();
+            self.storage.upsert_listing(&listing)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-local-token"),
+        ]);
+
+    Router::new()
+        .route("/api/health", get(api_health))
+        .route("/api/bootstrap", get(api_bootstrap))
+        .route("/api/profile", put(api_update_profile))
+        .route("/api/baremes", get(api_get_baremes).put(api_update_baremes))
+        .route("/api/weights", put(api_update_weights))
+        .route("/api/stations/sync-isochrones", post(api_sync_isochrones))
+        .route("/api/listings/ingest", post(api_ingest_listing))
+        .route("/api/listings/:id", patch(api_patch_listing).delete(api_delete_listing))
+        .route("/api/listings/:id/resolve-address", post(api_resolve_listing_address))
+        .route("/api/listings/:id/lbp-dossier", get(api_property_dossier))
+        .route("/api/dossier/feasibility", get(api_feasibility_dossier))
+        .route("/api/checklist/:id", patch(api_patch_checklist))
+        .route("/api/backup/export", get(api_export_backup))
+        .route("/api/backup/import", post(api_import_backup))
+        .route("/api/events", get(api_sse_events))
+        .fallback(serve_ui_asset)
+        .layer(cors)
+        .with_state(state)
+}
+
+/// Démarre le serveur local `127.0.0.1:<port>` (utilisé en standalone et embarqué dans Tauri v2).
+pub async fn start_server(
+    db_path: PathBuf,
+    port: u16,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    let storage = Arc::new(Storage::open(db_path)?);
+    let (events_tx, _) = broadcast::channel::<String>(64);
+    let state = AppState {
+        storage,
+        http: build_http_client(),
+        events_tx,
+        port,
+    };
+
+    let router = build_router(state);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let bound = listener.local_addr()?;
+    info!("Maxence-Immo local engine listening on http://{}", bound);
+
+    let handle = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, router).await {
+            warn!("Serveur HTTP arrêté : {}", err);
+        }
+    });
+
+    Ok((bound, handle))
+}
+
+async fn serve_ui_asset(uri: Uri) -> Response {
+    let raw = uri.path().trim_start_matches('/');
+    let path = if raw.is_empty() { "index.html" } else { raw };
+
+    if let Some(file) = UiAssets::get(path) {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        return (
+            [(header::CONTENT_TYPE, mime.as_ref())],
+            file.data.into_owned(),
+        )
+            .into_response();
+    }
+
+    if let Some(index) = UiAssets::get("index.html") {
+        return (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            index.data.into_owned(),
+        )
+            .into_response();
+    }
+
+    (StatusCode::NOT_FOUND, "UI asset not found").into_response()
+}
+
+fn check_extension_token(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, String)> {
+    // Les appels internes depuis 127.0.0.1 / Tauri n'ont pas d'en-tête Origin externe ou correspondent au localhost.
+    // Les appels depuis une extension navigateur (chrome-extension://) ou un domaine externe doivent fournir X-Local-Token.
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let is_local_ui = origin.starts_with("http://127.0.0.1:")
+            || origin.starts_with("http://localhost:")
+            || origin == "http://tauri.localhost"
+            || origin == "tauri://localhost";
+        if !is_local_ui {
+            let provided = headers
+                .get("x-local-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if provided != expected {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    "Jeton local X-Local-Token invalide ou manquant.".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    ok: bool,
+    app: &'static str,
+    version: &'static str,
+    port: u16,
+    listings_count: usize,
+}
+
+async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let count = state.storage.list_listings().map(|v| v.len()).unwrap_or(0);
+    Json(HealthResponse {
+        ok: true,
+        app: "Maxence-Immo",
+        version: env!("CARGO_PKG_VERSION"),
+        port: state.port,
+        listings_count: count,
+    })
+}
+
+#[derive(Serialize)]
+struct BootstrapResponse {
+    app_name: String,
+    version: String,
+    port: u16,
+    local_token: String,
+    profile: BorrowerProfile,
+    baremes: Baremes2026,
+    weights: ScoringWeights,
+    envelopes: Vec<FinancingEnvelope>,
+    station_opportunities: Vec<StationOpportunity>,
+    listings: Vec<Listing>,
+    checklist: Vec<ChecklistItem>,
+    ign_isochrones_cached_count: usize,
+}
+
+async fn api_bootstrap(
+    State(state): State<AppState>,
+) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let weights = state.storage.get_weights().map_err(internal_err)?;
+    let local_token = state.storage.get_local_token().map_err(internal_err)?;
+    let envelopes = compute_all_envelopes(&profile, &baremes);
+    let stations = state.build_stations_with_cache();
+    let ign_cached = stations
+        .iter()
+        .filter(|s| s.isochrone_source.starts_with("ign_"))
+        .count();
+    let station_opportunities = rank_stations_for_profile(&stations, &envelopes, &profile);
+    let mut listings = state.storage.list_listings().map_err(internal_err)?;
+    listings.sort_by(|a, b| b.score.total.cmp(&a.score.total));
+    let checklist = state.storage.list_checklist().map_err(internal_err)?;
+
+    Ok(Json(BootstrapResponse {
+        app_name: "Maxence-Immo".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        port: state.port,
+        local_token,
+        profile,
+        baremes,
+        weights,
+        envelopes,
+        station_opportunities,
+        listings,
+        checklist,
+        ign_isochrones_cached_count: ign_cached,
+    }))
+}
+
+async fn api_update_profile(
+    State(state): State<AppState>,
+    Json(mut profile): Json<BorrowerProfile>,
+) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    profile.updated_at = Utc::now();
+    state.storage.save_profile(&profile).map_err(internal_err)?;
+    state.recalculate_all_listings().map_err(internal_err)?;
+    state.emit_event("profile_updated", serde_json::json!({}));
+    api_bootstrap(State(state)).await
+}
+
+async fn api_get_baremes(
+    State(state): State<AppState>,
+) -> Result<Json<Baremes2026>, (StatusCode, String)> {
+    Ok(Json(state.storage.get_baremes().map_err(internal_err)?))
+}
+
+async fn api_update_baremes(
+    State(state): State<AppState>,
+    Json(baremes): Json<Baremes2026>,
+) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    state.storage.save_baremes(&baremes).map_err(internal_err)?;
+    state.recalculate_all_listings().map_err(internal_err)?;
+    state.emit_event("baremes_updated", serde_json::json!({}));
+    api_bootstrap(State(state)).await
+}
+
+async fn api_update_weights(
+    State(state): State<AppState>,
+    Json(weights): Json<ScoringWeights>,
+) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    state.storage.save_weights(&weights).map_err(internal_err)?;
+    state.recalculate_all_listings().map_err(internal_err)?;
+    state.emit_event("weights_updated", serde_json::json!({}));
+    api_bootstrap(State(state)).await
+}
+
+#[derive(Serialize)]
+struct SyncIsochronesResponse {
+    started: bool,
+    total_stations: usize,
+}
+
+async fn api_sync_isochrones(
+    State(state): State<AppState>,
+) -> Result<Json<SyncIsochronesResponse>, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let stations = default_east_paris_stations();
+    let total = stations.len();
+    let walk_minutes = profile.max_walk_minutes.clamp(5, 15);
+    let state_bg = state.clone();
+
+    tokio::spawn(async move {
+        let mut ign_ok = 0usize;
+        for (idx, st) in stations.iter().enumerate() {
+            if let Ok((geom, source)) =
+                fetch_ign_pedestrian_isochrone(&state_bg.http, st.coord, walk_minutes).await
+            {
+                if source.starts_with("ign_") {
+                    ign_ok += 1;
+                }
+                let _ = state_bg
+                    .storage
+                    .upsert_cached_isochrone(&CachedStationIsochrone {
+                        station_id: st.id.clone(),
+                        isochrone_10m_geojson: geom,
+                        source,
+                        updated_at: Utc::now(),
+                    });
+            }
+            state_bg.emit_event(
+                "isochrone_progress",
+                serde_json::json!({
+                    "current": idx + 1,
+                    "total": total,
+                    "station": st.name,
+                    "ign_ok": ign_ok
+                }),
+            );
+            // Respect strict de la limite IGN 5 req/s (250ms entre chaque appel)
+            tokio::time::sleep(Duration::from_millis(260)).await;
+        }
+        state_bg.emit_event(
+            "isochrone_done",
+            serde_json::json!({ "total": total, "ign_ok": ign_ok }),
+        );
+    });
+
+    Ok(Json(SyncIsochronesResponse {
+        started: true,
+        total_stations: total,
+    }))
+}
+
+#[derive(Serialize)]
+struct IngestResponse {
+    created: bool,
+    deduplicated: bool,
+    price_dropped: bool,
+    listing: Listing,
+}
+
+async fn api_ingest_listing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<IngestResponse>, (StatusCode, String)> {
+    let expected = state.storage.get_local_token().map_err(internal_err)?;
+    check_extension_token(&headers, &expected)?;
+
+    let payload: IngestListingPayload = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("JSON invalide : {}", e)))?;
+
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let weights = state.storage.get_weights().map_err(internal_err)?;
+    let stations = state.build_stations_with_cache();
+
+    let (is_valid_1b, one_b_note) = evaluate_one_bedroom(&payload);
+    let fingerprint = compute_dedup_fingerprint(
+        &payload.postal_code,
+        payload.surface_m2,
+        payload.rooms,
+        payload.dpe_letter.as_deref(),
+    );
+
+    let existing = state
+        .storage
+        .find_listing_by_url_or_fingerprint(payload.url.as_deref(), &fingerprint)
+        .map_err(internal_err)?;
+
+    let now = Utc::now();
+    let (mut listing, created, deduplicated, price_dropped) = if let Some(mut prev) = existing {
+        let mut dropped = false;
+        if payload.price > Decimal::ZERO && payload.price != prev.price {
+            if payload.price < prev.price {
+                dropped = true;
+            }
+            prev.price_history.push(PriceHistoryEntry {
+                price: payload.price,
+                observed_at: now,
+                source: payload.source_portal.clone(),
+            });
+            // On conserve le prix le plus bas observé entre agences
+            if payload.price < prev.price {
+                prev.price = payload.price;
+            }
+        }
+        if let Some(u) = payload.url.as_ref() {
+            if prev.url.as_deref() != Some(u.as_str()) && !prev.alternate_urls.contains(u) {
+                prev.alternate_urls.push(u.clone());
+            }
+        }
+        // Enrichissement des champs manquants si la nouvelle capture est plus riche
+        if prev.dpe_kwh.is_none() && payload.dpe_kwh.is_some() {
+            prev.dpe_kwh = payload.dpe_kwh;
+        }
+        if prev.ges_kg.is_none() && payload.ges_kg.is_some() {
+            prev.ges_kg = payload.ges_kg;
+        }
+        if prev.monthly_copro_charges.is_none() && payload.monthly_copro_charges.is_some() {
+            prev.monthly_copro_charges = payload.monthly_copro_charges;
+        }
+        if prev.annual_property_tax.is_none() && payload.annual_property_tax.is_some() {
+            prev.annual_property_tax = payload.annual_property_tax;
+        }
+        if prev.raw_address.is_none() && payload.raw_address.is_some() {
+            prev.raw_address = payload.raw_address.clone();
+            prev.geo = resolve_listing_geo(
+                &state.http,
+                &payload,
+                &stations,
+                profile.walking_speed_kmh,
+                profile.max_walk_minutes,
+            )
+            .await;
+        }
+        prev.updated_at = now;
+        (prev, false, true, dropped)
+    } else {
+        let geo = resolve_listing_geo(
+            &state.http,
+            &payload,
+            &stations,
+            profile.walking_speed_kmh,
+            profile.max_walk_minutes,
+        )
+        .await;
+
+        let new_listing = Listing {
+            id: Uuid::new_v4().to_string(),
+            fingerprint,
+            title: payload.title.clone(),
+            url: payload.url.clone(),
+            source_portal: payload.source_portal.clone(),
+            property_type: payload.property_type,
+            price: payload.price,
+            surface_m2: payload.surface_m2,
+            rooms: payload.rooms,
+            bedrooms: payload.bedrooms,
+            is_valid_one_bedroom: is_valid_1b,
+            one_bedroom_note: one_b_note,
+            commune: payload.commune.clone(),
+            postal_code: payload.postal_code.clone(),
+            raw_address: payload.raw_address.clone(),
+            dpe_letter: payload.dpe_letter.as_ref().map(|s| s.trim().to_uppercase()),
+            dpe_kwh: payload.dpe_kwh,
+            ges_letter: payload.ges_letter.as_ref().map(|s| s.trim().to_uppercase()),
+            ges_kg: payload.ges_kg,
+            dpe_number: payload.dpe_number.clone(),
+            dpe_date: payload.dpe_date.clone(),
+            floor: payload.floor.clone(),
+            construction_year: payload.construction_year,
+            has_balcony_or_terrace: payload.has_balcony_or_terrace,
+            has_elevator: payload.has_elevator,
+            has_parking: payload.has_parking,
+            monthly_copro_charges: payload.monthly_copro_charges,
+            annual_property_tax: payload.annual_property_tax,
+            monthly_brs_fee: payload.monthly_brs_fee,
+            description: payload.description.clone(),
+            image_url: payload.image_url.clone(),
+            status: ListingStatus::Nouveau,
+            user_notes: String::new(),
+            price_history: vec![PriceHistoryEntry {
+                price: payload.price,
+                observed_at: now,
+                source: payload.source_portal.clone(),
+            }],
+            alternate_urls: Vec::new(),
+            dvf_local_median_m2: None,
+            dvf_diff_pct: None,
+            geo,
+            financing: None,
+            score: maxence_immo_domain::ListingScore {
+                total: 0,
+                transit_score: 0,
+                finance_score: 0,
+                dvf_score: 0,
+                quality_score: 0,
+                risk_score: 0,
+                verdict: String::new(),
+                strengths: Vec::new(),
+                warnings: Vec::new(),
+                phone_questions: Vec::new(),
+            },
+            created_at: now,
+            updated_at: now,
+        };
+        (new_listing, true, false, false)
+    };
+
+    if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
+        if let Some(st) = stations.iter().find(|s| s.id == st_id) {
+            listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
+            listing.dvf_diff_pct = compute_dvf_diff_pct(
+                listing.price,
+                listing.surface_m2,
+                st.median_t2_price_per_m2,
+            );
+        }
+    }
+
+    let plan = compute_property_plan(&profile, &baremes, &listing);
+    listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
+    listing.financing = Some(plan);
+
+    state.storage.upsert_listing(&listing).map_err(internal_err)?;
+    state.emit_event(
+        "listing_ingested",
+        serde_json::json!({
+            "id": listing.id,
+            "title": listing.title,
+            "score": listing.score.total,
+            "created": created,
+            "price_dropped": price_dropped
+        }),
+    );
+
+    Ok(Json(IngestResponse {
+        created,
+        deduplicated,
+        price_dropped,
+        listing,
+    }))
+}
+
+#[derive(Deserialize)]
+struct PatchListingRequest {
+    status: Option<ListingStatus>,
+    user_notes: Option<String>,
+    monthly_copro_charges: Option<Decimal>,
+    annual_property_tax: Option<Decimal>,
+    monthly_brs_fee: Option<Decimal>,
+    price: Option<Decimal>,
+    property_type: Option<maxence_immo_domain::PropertyType>,
+}
+
+async fn api_patch_listing(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<PatchListingRequest>,
+) -> Result<Json<Listing>, (StatusCode, String)> {
+    let mut listing = state
+        .storage
+        .get_listing(&id)
+        .map_err(internal_err)?
+        .ok_or((StatusCode::NOT_FOUND, "Annonce introuvable".to_string()))?;
+
+    if let Some(s) = req.status {
+        listing.status = s;
+    }
+    if let Some(n) = req.user_notes {
+        listing.user_notes = n;
+    }
+    if req.monthly_copro_charges.is_some() {
+        listing.monthly_copro_charges = req.monthly_copro_charges;
+    }
+    if req.annual_property_tax.is_some() {
+        listing.annual_property_tax = req.annual_property_tax;
+    }
+    if req.monthly_brs_fee.is_some() {
+        listing.monthly_brs_fee = req.monthly_brs_fee;
+    }
+    if let Some(p) = req.price {
+        if p > Decimal::ZERO && p != listing.price {
+            listing.price = p;
+            listing.price_history.push(PriceHistoryEntry {
+                price: p,
+                observed_at: Utc::now(),
+                source: "Modification manuelle".to_string(),
+            });
+        }
+    }
+    if let Some(pt) = req.property_type {
+        listing.property_type = pt;
+    }
+
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let weights = state.storage.get_weights().map_err(internal_err)?;
+    if let Some(med) = listing.dvf_local_median_m2 {
+        listing.dvf_diff_pct = compute_dvf_diff_pct(listing.price, listing.surface_m2, med);
+    }
+    let plan = compute_property_plan(&profile, &baremes, &listing);
+    listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
+    listing.financing = Some(plan);
+    listing.updated_at = Utc::now();
+
+    state.storage.upsert_listing(&listing).map_err(internal_err)?;
+    state.emit_event("listing_updated", serde_json::json!({ "id": listing.id }));
+    Ok(Json(listing))
+}
+
+#[derive(Deserialize)]
+struct ResolveAddressRequest {
+    raw_address: Option<String>,
+    dpe_number: Option<String>,
+}
+
+async fn api_resolve_listing_address(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<ResolveAddressRequest>,
+) -> Result<Json<Listing>, (StatusCode, String)> {
+    let mut listing = state
+        .storage
+        .get_listing(&id)
+        .map_err(internal_err)?
+        .ok_or((StatusCode::NOT_FOUND, "Annonce introuvable".to_string()))?;
+
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let weights = state.storage.get_weights().map_err(internal_err)?;
+    let stations = state.build_stations_with_cache();
+
+    if req.raw_address.as_deref().map_or(false, |s| !s.trim().is_empty()) {
+        listing.raw_address = req.raw_address.clone();
+    }
+    if req.dpe_number.as_deref().map_or(false, |s| !s.trim().is_empty()) {
+        listing.dpe_number = req.dpe_number.clone();
+    }
+
+    let synth = IngestListingPayload {
+        title: listing.title.clone(),
+        url: listing.url.clone(),
+        source_portal: listing.source_portal.clone(),
+        property_type: listing.property_type,
+        price: listing.price,
+        surface_m2: listing.surface_m2,
+        rooms: listing.rooms,
+        bedrooms: listing.bedrooms,
+        commune: listing.commune.clone(),
+        postal_code: listing.postal_code.clone(),
+        raw_address: listing.raw_address.clone(),
+        coord: None,
+        dpe_letter: listing.dpe_letter.clone(),
+        dpe_kwh: listing.dpe_kwh,
+        ges_letter: listing.ges_letter.clone(),
+        ges_kg: listing.ges_kg,
+        dpe_number: listing.dpe_number.clone(),
+        dpe_date: listing.dpe_date.clone(),
+        floor: listing.floor.clone(),
+        construction_year: listing.construction_year,
+        has_balcony_or_terrace: listing.has_balcony_or_terrace,
+        has_elevator: listing.has_elevator,
+        has_parking: listing.has_parking,
+        monthly_copro_charges: listing.monthly_copro_charges,
+        annual_property_tax: listing.annual_property_tax,
+        monthly_brs_fee: listing.monthly_brs_fee,
+        description: listing.description.clone(),
+        image_url: listing.image_url.clone(),
+    };
+
+    listing.geo = resolve_listing_geo(
+        &state.http,
+        &synth,
+        &stations,
+        profile.walking_speed_kmh,
+        profile.max_walk_minutes,
+    )
+    .await;
+
+    if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
+        if let Some(st) = stations.iter().find(|s| s.id == st_id) {
+            listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
+            listing.dvf_diff_pct = compute_dvf_diff_pct(
+                listing.price,
+                listing.surface_m2,
+                st.median_t2_price_per_m2,
+            );
+        }
+    }
+
+    let plan = compute_property_plan(&profile, &baremes, &listing);
+    listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
+    listing.financing = Some(plan);
+    listing.updated_at = Utc::now();
+
+    state.storage.upsert_listing(&listing).map_err(internal_err)?;
+    state.emit_event("listing_updated", serde_json::json!({ "id": listing.id }));
+    Ok(Json(listing))
+}
+
+async fn api_delete_listing(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let deleted = state.storage.delete_listing(&id).map_err(internal_err)?;
+    if deleted {
+        state.emit_event("listing_deleted", serde_json::json!({ "id": id }));
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((StatusCode::NOT_FOUND, "Annonce introuvable".to_string()))
+    }
+}
+
+async fn api_feasibility_dossier(
+    State(state): State<AppState>,
+) -> Result<Html<String>, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let envelopes = compute_all_envelopes(&profile, &baremes);
+    let checklist = state.storage.list_checklist().map_err(internal_err)?;
+    Ok(Html(render_feasibility_dossier_html(
+        &profile,
+        &envelopes,
+        &checklist,
+        None,
+    )))
+}
+
+async fn api_property_dossier(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Html<String>, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let envelopes = compute_all_envelopes(&profile, &baremes);
+    let checklist = state.storage.list_checklist().map_err(internal_err)?;
+    let listing = state
+        .storage
+        .get_listing(&id)
+        .map_err(internal_err)?
+        .ok_or((StatusCode::NOT_FOUND, "Annonce introuvable".to_string()))?;
+    let plan = compute_property_plan(&profile, &baremes, &listing);
+    Ok(Html(render_feasibility_dossier_html(
+        &profile,
+        &envelopes,
+        &checklist,
+        Some((&listing, &plan)),
+    )))
+}
+
+#[derive(Deserialize)]
+struct PatchChecklistRequest {
+    completed: bool,
+    note: String,
+}
+
+async fn api_patch_checklist(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<PatchChecklistRequest>,
+) -> Result<Json<ChecklistItem>, (StatusCode, String)> {
+    let updated = state
+        .storage
+        .update_checklist_item(&id, req.completed, req.note)
+        .map_err(internal_err)?
+        .ok_or((StatusCode::NOT_FOUND, "Pièce introuvable".to_string()))?;
+    Ok(Json(updated))
+}
+
+async fn api_export_backup(
+    State(state): State<AppState>,
+) -> Result<Response, (StatusCode, String)> {
+    let bundle = state.storage.export_backup().map_err(internal_err)?;
+    let body = serde_json::to_string_pretty(&bundle).map_err(internal_err)?;
+    let filename = format!(
+        "maxence-immo-backup-{}.json",
+        Utc::now().format("%Y-%m-%d")
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+async fn api_import_backup(
+    State(state): State<AppState>,
+    Json(bundle): Json<BackupBundle>,
+) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    state.storage.import_backup(&bundle).map_err(internal_err)?;
+    state.recalculate_all_listings().map_err(internal_err)?;
+    state.emit_event("backup_restored", serde_json::json!({}));
+    api_bootstrap(State(state)).await
+}
+
+async fn api_sse_events(
+    State(state): State<AppState>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.events_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(data) => Some(Ok(Event::default().data(data))),
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn internal_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+}

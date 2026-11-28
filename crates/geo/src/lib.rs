@@ -1,0 +1,716 @@
+pub mod stations;
+
+use anyhow::Result;
+use geo::{Contains, Point};
+use geojson::GeoJson;
+use maxence_immo_domain::{
+    AdemeCandidate, AddressConfidence, CoordWgs84, GeoResolution, IngestListingPayload, Station,
+};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::time::Duration;
+use tracing::warn;
+
+/// Construit un client HTTP robuste avec timeouts courts pour les API Open Data publiques.
+pub fn build_http_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(9))
+        .connect_timeout(Duration::from_secs(4))
+        .user_agent("Maxence-Immo/0.1 (Local Desktop Assistant)")
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+/// Distance géodésique Haversine en mètres entre deux points WGS84.
+pub fn haversine_meters(a: CoordWgs84, b: CoordWgs84) -> f64 {
+    let r = 6_371_000.0_f64;
+    let dlat = (b.lat - a.lat).to_radians();
+    let dlon = (b.lon - a.lon).to_radians();
+    let lat1 = a.lat.to_radians();
+    let lat2 = b.lat.to_radians();
+    let h = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * r * h.sqrt().asin()
+}
+
+/// Estimation conservatrice du temps de marche (facteur de détour urbain 1.28) si l'API IGN est indisponible.
+pub fn estimate_walk_from_straight_line(distance_m: f64, walking_speed_kmh: f64) -> (u32, f64) {
+    let walk_m = (distance_m * 1.28).round() as u32;
+    let m_per_min = (walking_speed_kmh.clamp(3.5, 6.0) * 1000.0) / 60.0;
+    let mins = ((walk_m as f64) / m_per_min * 10.0).round() / 10.0;
+    (walk_m, mins)
+}
+
+/// Génère un polygone GeoJSON d'estimation locale (rayon piéton conservateur ~680 m) en secours hors-ligne.
+pub fn fallback_isochrone_polygon(center: CoordWgs84, radius_m: f64) -> Value {
+    let steps = 32;
+    let lat_deg_per_m = 1.0 / 111_320.0;
+    let lon_deg_per_m = 1.0 / (111_320.0 * center.lat.to_radians().cos());
+    let mut ring = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let angle = (i as f64) * 2.0 * std::f64::consts::PI / (steps as f64);
+        let lon = center.lon + radius_m * angle.cos() * lon_deg_per_m;
+        let lat = center.lat + radius_m * angle.sin() * lat_deg_per_m;
+        ring.push(json!([lon, lat]));
+    }
+    json!({
+        "type": "Polygon",
+        "coordinates": [ring]
+    })
+}
+
+/// Teste géométriquement si un point appartient à un polygone GeoJSON d'isochrone.
+pub fn point_in_isochrone(coord: CoordWgs84, geojson_val: &Value) -> bool {
+    let Ok(gj) = GeoJson::from_json_value(geojson_val.clone()) else {
+        return false;
+    };
+    let pt = Point::new(coord.lon, coord.lat);
+    match gj {
+        GeoJson::Geometry(g) => geometry_contains(g, pt),
+        GeoJson::Feature(f) => f.geometry.map_or(false, |g| geometry_contains(g, pt)),
+        GeoJson::FeatureCollection(fc) => fc
+            .features
+            .into_iter()
+            .any(|f| f.geometry.map_or(false, |g| geometry_contains(g, pt))),
+    }
+}
+
+fn geometry_contains(g: geojson::Geometry, pt: Point<f64>) -> bool {
+    let Ok(geom): Result<geo::Geometry<f64>, _> = g.try_into() else {
+        return false;
+    };
+    match geom {
+        geo::Geometry::Polygon(p) => p.contains(&pt),
+        geo::Geometry::MultiPolygon(mp) => mp.contains(&pt),
+        _ => false,
+    }
+}
+
+/// Trouve la gare Est la plus proche à vol d'oiseau.
+pub fn find_nearest_station<'a>(coord: CoordWgs84, stations: &'a [Station]) -> Option<(&'a Station, f64)> {
+    stations
+        .iter()
+        .map(|s| (s, haversine_meters(coord, s.coord)))
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// API IGN Géoplateforme — Isochrone piéton réel (BD TOPO®).
+pub async fn fetch_ign_pedestrian_isochrone(
+    client: &Client,
+    center: CoordWgs84,
+    minutes: u8,
+) -> Result<(Value, String)> {
+    let seconds = (minutes as u32) * 60;
+    for resource in ["bdtopo-osrm", "bdtopo-valhalla"] {
+        let url = format!(
+            "https://data.geopf.fr/navigation/isochrone?resource={}&point={:.6},{:.6}&costType=time&costValue={}&profile=pedestrian&direction=departure&geometryFormat=geojson",
+            resource, center.lon, center.lat, seconds
+        );
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(geom) = body.get("geometry").cloned() {
+                        return Ok((geom, format!("ign_{}", resource)));
+                    }
+                }
+            }
+        }
+    }
+    Ok((
+        fallback_isochrone_polygon(center, (minutes as f64) * 68.0),
+        "estimation_locale".to_string(),
+    ))
+}
+
+#[derive(Debug, Clone)]
+pub struct PedestrianRouteResult {
+    pub distance_m: u32,
+    pub duration_min: f64,
+    pub geometry: Option<Value>,
+    pub from_ign: bool,
+}
+
+/// API IGN Géoplateforme — Itinéraire piéton réel rue par rue (BD TOPO®).
+pub async fn fetch_ign_pedestrian_route(
+    client: &Client,
+    from: CoordWgs84,
+    to: CoordWgs84,
+    walking_speed_kmh: f64,
+) -> PedestrianRouteResult {
+    let url = format!(
+        "https://data.geopf.fr/navigation/itineraire?resource=bdtopo-osrm&start={:.6},{:.6}&end={:.6},{:.6}&profile=pedestrian&geometryFormat=geojson",
+        from.lon, from.lat, to.lon, to.lat
+    );
+    if let Ok(resp) = client.get(&url).send().await {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.json::<Value>().await {
+                if let Some(dist) = body.get("distance").and_then(|v| v.as_f64()) {
+                    // On recalcule la durée à la vitesse choisie par l'utilisateur (ex: 4,5 km/h conservateur)
+                    let m_per_min = (walking_speed_kmh.clamp(3.5, 6.0) * 1000.0) / 60.0;
+                    let dur_min = ((dist / m_per_min) * 10.0).round() / 10.0;
+                    let geom = body.get("geometry").cloned();
+                    return PedestrianRouteResult {
+                        distance_m: dist.round() as u32,
+                        duration_min: dur_min,
+                        geometry: geom,
+                        from_ign: true,
+                    };
+                }
+            }
+        }
+    }
+
+    let straight = haversine_meters(from, to);
+    let (walk_m, mins) = estimate_walk_from_straight_line(straight, walking_speed_kmh);
+    PedestrianRouteResult {
+        distance_m: walk_m,
+        duration_min: mins,
+        geometry: Some(json!({
+            "type": "LineString",
+            "coordinates": [[from.lon, from.lat], [to.lon, to.lat]]
+        })),
+        from_ign: false,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GeocodeHit {
+    pub label: String,
+    pub coord: CoordWgs84,
+    pub result_type: String,
+    pub score: f64,
+}
+
+/// API IGN Géoplateforme — Géocodage Base Adresse Nationale (BAN).
+pub async fn geocode_ban(client: &Client, query: &str, postal_code: Option<&str>) -> Option<GeocodeHit> {
+    let mut url = format!(
+        "https://data.geopf.fr/geocodage/search/?q={}&limit=1",
+        urlencoding::encode(query)
+    );
+    if let Some(cp) = postal_code {
+        if cp.len() == 5 {
+            url.push_str(&format!("&postcode={}", urlencoding::encode(cp)));
+        }
+    }
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.json::<Value>().await.ok()?;
+    let feat = body.get("features")?.as_array()?.first()?;
+    let coords = feat.get("geometry")?.get("coordinates")?.as_array()?;
+    let lon = coords.first()?.as_f64()?;
+    let lat = coords.get(1)?.as_f64()?;
+    let props = feat.get("properties")?;
+    Some(GeocodeHit {
+        label: props.get("label")?.as_str()?.to_string(),
+        coord: CoordWgs84 { lat, lon },
+        result_type: props
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string(),
+        score: props.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    })
+}
+
+/// API ADEME Open Data (`dpe03existant`) — Résolution d'adresse par n° DPE (13 car.) ou par empreinte DPE.
+pub async fn search_ademe_dpe_candidates(
+    client: &Client,
+    dpe_number: Option<&str>,
+    postal_code: &str,
+    surface_m2: f64,
+    dpe_letter: Option<&str>,
+    dpe_kwh: Option<f64>,
+    ges_kg: Option<f64>,
+    stations: &[Station],
+    walking_speed_kmh: f64,
+) -> Vec<AdemeCandidate> {
+    let mut qs_parts = Vec::new();
+    if let Some(num) = dpe_number.filter(|s| s.trim().len() >= 10) {
+        qs_parts.push(format!("numero_dpe:\"{}\"", num.trim()));
+    } else {
+        if postal_code.len() != 5 {
+            return Vec::new();
+        }
+        // Sans valeur kWh ni lettre DPE, le croisement serait trop bruité
+        if dpe_kwh.is_none() && dpe_letter.is_none() {
+            return Vec::new();
+        }
+        qs_parts.push(format!("code_postal_ban:{}", postal_code));
+        qs_parts.push("type_batiment:appartement".to_string());
+        if surface_m2 > 10.0 {
+            let s_min = (surface_m2 - 1.5).max(10.0);
+            let s_max = surface_m2 + 1.5;
+            qs_parts.push(format!("surface_habitable_logement:[{:.1} TO {:.1}]", s_min, s_max));
+        }
+        if let Some(letter) = dpe_letter.filter(|l| l.len() == 1) {
+            qs_parts.push(format!("etiquette_dpe:{}", letter.to_uppercase()));
+        }
+        if let Some(kwh) = dpe_kwh.filter(|&k| k > 10.0) {
+            qs_parts.push(format!(
+                "conso_5_usages_par_m2_ep:[{:.0} TO {:.0}]",
+                (kwh - 2.0).max(0.0),
+                kwh + 2.0
+            ));
+        }
+        if let Some(ges) = ges_kg.filter(|&g| g >= 0.0) {
+            qs_parts.push(format!(
+                "emission_ges_5_usages_par_m2:[{:.0} TO {:.0}]",
+                (ges - 2.0).max(0.0),
+                ges + 2.0
+            ));
+        }
+    }
+
+    let qs = qs_parts.join(" AND ");
+    let url = format!(
+        "https://data.ademe.fr/data-fair/api/v1/datasets/dpe03existant/lines?size=8&qs={}&select=numero_dpe,adresse_ban,code_postal_ban,_geopoint,surface_habitable_logement,etiquette_dpe,conso_5_usages_par_m2_ep,emission_ges_5_usages_par_m2,date_etablissement_dpe,numero_etage_appartement",
+        urlencoding::encode(&qs)
+    );
+
+    let Ok(resp) = client.get(&url).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(results) = body.get("results").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for row in results {
+        let Some(geopoint) = row.get("_geopoint").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let parts: Vec<&str> = geopoint.split(',').collect();
+        if parts.len() != 2 {
+            continue;
+        }
+        let (Ok(lat), Ok(lon)) = (parts[0].trim().parse::<f64>(), parts[1].trim().parse::<f64>()) else {
+            continue;
+        };
+        let coord = CoordWgs84 { lat, lon };
+        let cand_surface = row
+            .get("surface_habitable_logement")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let cand_kwh = row.get("conso_5_usages_par_m2_ep").and_then(|v| v.as_f64());
+        let cand_ges = row
+            .get("emission_ges_5_usages_par_m2")
+            .and_then(|v| v.as_f64());
+
+        // Calcul d'un score de concordance transparent (0..100)
+        let mut match_score: i32 = if dpe_number.is_some() { 100 } else { 55 };
+        if dpe_number.is_none() {
+            if let (Some(k1), Some(k2)) = (dpe_kwh, cand_kwh) {
+                if (k1 - k2).abs() <= 1.0 {
+                    match_score += 25;
+                } else if (k1 - k2).abs() <= 2.5 {
+                    match_score += 15;
+                }
+            }
+            if let (Some(g1), Some(g2)) = (ges_kg, cand_ges) {
+                if (g1 - g2).abs() <= 1.0 {
+                    match_score += 12;
+                }
+            }
+            if (surface_m2 - cand_surface).abs() <= 0.5 {
+                match_score += 8;
+            }
+        }
+
+        let (nearest_name, walk_min) = find_nearest_station(coord, stations)
+            .map(|(st, dist_m)| {
+                let (_, mins) = estimate_walk_from_straight_line(dist_m, walking_speed_kmh);
+                (Some(st.name.clone()), Some(mins))
+            })
+            .unwrap_or((None, None));
+
+        out.push(AdemeCandidate {
+            numero_dpe: row
+                .get("numero_dpe")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            address_ban: row
+                .get("adresse_ban")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Adresse inconnue")
+                .to_string(),
+            postal_code: row
+                .get("code_postal_ban")
+                .and_then(|v| v.as_str())
+                .unwrap_or(postal_code)
+                .to_string(),
+            coord,
+            surface_m2: cand_surface,
+            dpe_letter: row
+                .get("etiquette_dpe")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            conso_kwh: cand_kwh,
+            ges_kg: cand_ges,
+            date_dpe: row
+                .get("date_etablissement_dpe")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            floor: row
+                .get("numero_etage_appartement")
+                .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string()))),
+            match_score_pct: match_score.clamp(0, 100) as u8,
+            walk_minutes_nearest: walk_min,
+            nearest_station_name: nearest_name,
+        });
+    }
+
+    out.sort_by(|a, b| b.match_score_pct.cmp(&a.match_score_pct));
+    out
+}
+
+/// API Géorisques (BRGM) — Vérifie la présence d'un risque inondation / PPRI sur les coordonnées.
+pub async fn check_georisques_flood(client: &Client, coord: CoordWgs84) -> (bool, Option<String>) {
+    let url = format!(
+        "https://georisques.gouv.fr/api/v1/gaspar/risques?latlon={:.5},{:.5}&rayon=200",
+        coord.lon, coord.lat
+    );
+    let Ok(resp) = client.get(&url).send().await else {
+        return (false, None);
+    };
+    if !resp.status().is_success() {
+        return (false, None);
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return (false, None);
+    };
+    let Some(data) = body.get("data").and_then(|v| v.as_array()) else {
+        return (false, None);
+    };
+
+    let mut risks = Vec::new();
+    let mut flood = false;
+    for entry in data {
+        if let Some(arr) = entry.get("risques_detail").and_then(|v| v.as_array()) {
+            for r in arr {
+                if let Some(lib) = r.get("libelle_risque_long").and_then(|v| v.as_str()) {
+                    let lower = lib.to_lowercase();
+                    if lower.contains("inondation") || lower.contains("crue") {
+                        flood = true;
+                    }
+                    if !risks.contains(&lib.to_string()) && risks.len() < 4 {
+                        risks.push(lib.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if risks.is_empty() {
+        (false, Some("Aucun risque majeur remonté sur Géorisques.".to_string()))
+    } else {
+        (flood, Some(risks.join(" · ")))
+    }
+}
+
+/// Pipeline complet de résolution géographique à 4 niveaux pour une annonce.
+pub async fn resolve_listing_geo(
+    client: &Client,
+    payload: &IngestListingPayload,
+    stations: &[Station],
+    walking_speed_kmh: f64,
+    max_walk_minutes: u8,
+) -> GeoResolution {
+    // Niveau 1 : Coordonnées exactes ou adresse complète explicite ou numéro DPE 13 chiffres
+    if let Some(dpe_num) = payload.dpe_number.as_deref().filter(|s| s.trim().len() >= 10) {
+        let cands = search_ademe_dpe_candidates(
+            client,
+            Some(dpe_num),
+            &payload.postal_code,
+            payload.surface_m2,
+            payload.dpe_letter.as_deref(),
+            payload.dpe_kwh,
+            payload.ges_kg,
+            stations,
+            walking_speed_kmh,
+        )
+        .await;
+        if let Some(best) = cands.first() {
+            return build_resolved_geo(
+                client,
+                AddressConfidence::Exact,
+                format!("Adresse officielle confirmée par n° DPE {}", best.numero_dpe),
+                Some(best.address_ban.clone()),
+                best.coord,
+                cands,
+                stations,
+                walking_speed_kmh,
+                max_walk_minutes,
+            )
+            .await;
+        }
+    }
+
+    if let Some(addr) = payload.raw_address.as_deref().filter(|s| s.trim().len() >= 6) {
+        let query = format!("{} {} {}", addr.trim(), payload.postal_code, payload.commune);
+        if let Some(hit) = geocode_ban(client, &query, Some(&payload.postal_code)).await {
+            if hit.result_type == "housenumber" || hit.result_type == "street" {
+                let conf = if hit.result_type == "housenumber" {
+                    AddressConfidence::Exact
+                } else {
+                    AddressConfidence::AdemeResolved
+                };
+                let label = if hit.result_type == "housenumber" {
+                    "Adresse exacte vérifiée (IGN BAN)".to_string()
+                } else {
+                    "Rue identifiée (IGN BAN ±80 m)".to_string()
+                };
+                return build_resolved_geo(
+                    client,
+                    conf,
+                    label,
+                    Some(hit.label),
+                    hit.coord,
+                    Vec::new(),
+                    stations,
+                    walking_speed_kmh,
+                    max_walk_minutes,
+                )
+                .await;
+            }
+        }
+    }
+
+    if let Some(coord) = payload.coord {
+        return build_resolved_geo(
+            client,
+            AddressConfidence::Exact,
+            "Coordonnées exactes fournies".to_string(),
+            payload.raw_address.clone(),
+            coord,
+            Vec::new(),
+            stations,
+            walking_speed_kmh,
+            max_walk_minutes,
+        )
+        .await;
+    }
+
+    // Niveau 2 : Croisement Open Data ADEME DPE (si kWh ou lettre + surface)
+    let cands = search_ademe_dpe_candidates(
+        client,
+        None,
+        &payload.postal_code,
+        payload.surface_m2,
+        payload.dpe_letter.as_deref(),
+        payload.dpe_kwh,
+        payload.ges_kg,
+        stations,
+        walking_speed_kmh,
+    )
+    .await;
+
+    if cands.len() == 1 || (cands.len() >= 2 && cands[0].match_score_pct >= 85 && same_building(&cands)) {
+        let best = &cands[0];
+        return build_resolved_geo(
+            client,
+            AddressConfidence::AdemeResolved,
+            format!(
+                "Adresse retrouvée via DPE ADEME (concordance {} %)",
+                best.match_score_pct
+            ),
+            Some(best.address_ban.clone()),
+            best.coord,
+            cands,
+            stations,
+            walking_speed_kmh,
+            max_walk_minutes,
+        )
+        .await;
+    }
+
+    if !cands.is_empty() && cands.len() <= 5 {
+        let min_w = cands
+            .iter()
+            .filter_map(|c| c.walk_minutes_nearest)
+            .fold(f64::INFINITY, f64::min);
+        let max_w = cands
+            .iter()
+            .filter_map(|c| c.walk_minutes_nearest)
+            .fold(0.0_f64, f64::max);
+        let best = &cands[0];
+        let mut res = build_resolved_geo(
+            client,
+            AddressConfidence::MultipleCandidates,
+            format!(
+                "{} adresses candidates via DPE ADEME (entre {:.0} et {:.0} min à pied)",
+                cands.len(),
+                if min_w.is_finite() { min_w } else { 0.0 },
+                max_w
+            ),
+            Some(format!("{} (+ {} autres candidats)", best.address_ban, cands.len() - 1)),
+            best.coord,
+            cands,
+            stations,
+            walking_speed_kmh,
+            max_walk_minutes,
+        )
+        .await;
+        if min_w.is_finite() {
+            res.walk_minutes_min = Some(min_w);
+            res.walk_minutes_max = Some(max_w);
+            if max_w <= max_walk_minutes as f64 {
+                res.within_10_min = Some(true);
+            } else if min_w > max_walk_minutes as f64 {
+                res.within_10_min = Some(false);
+            } else {
+                res.within_10_min = None;
+            }
+        }
+        return res;
+    }
+
+    // Niveau 3 & 4 : Repli sur commune / indices textuels (à confirmer par téléphone)
+    let fallback_query = format!("{} {}", payload.postal_code, payload.commune);
+    if let Some(hit) = geocode_ban(client, &fallback_query, Some(&payload.postal_code)).await {
+        let nearest = find_nearest_station(hit.coord, stations);
+        return GeoResolution {
+            confidence: AddressConfidence::Approximate,
+            confidence_label: "Zone communale approximative — adresse exacte ou n° DPE à demander à l'agence".to_string(),
+            resolved_address: Some(format!("{} ({}) — adresse exacte masquée", payload.commune, payload.postal_code)),
+            coord: Some(hit.coord),
+            nearest_station_id: nearest.map(|(s, _)| s.id.clone()),
+            nearest_station_name: nearest.map(|(s, _)| s.name.clone()),
+            nearest_station_lines: nearest.map(|(s, _)| s.lines.clone()).unwrap_or_default(),
+            walk_minutes: None,
+            walk_distance_m: None,
+            walk_minutes_min: None,
+            walk_minutes_max: None,
+            within_10_min: None,
+            route_geojson: None,
+            ademe_candidates: cands,
+            georisques_flood_alert: nearest
+                .map(|(s, _)| s.flood_risk == maxence_immo_domain::FloodRiskLevel::EleveMarneSeine)
+                .unwrap_or(false),
+            georisques_summary: nearest.map(|(s, _)| s.flood_note.clone()),
+        };
+    }
+
+    warn!("Impossible de géocoder {}", fallback_query);
+    GeoResolution {
+        confidence: AddressConfidence::Approximate,
+        confidence_label: "Localisation non résolue — saisissez la rue ou le n° DPE".to_string(),
+        resolved_address: None,
+        coord: None,
+        nearest_station_id: None,
+        nearest_station_name: None,
+        nearest_station_lines: Vec::new(),
+        walk_minutes: None,
+        walk_distance_m: None,
+        walk_minutes_min: None,
+        walk_minutes_max: None,
+        within_10_min: None,
+        route_geojson: None,
+        ademe_candidates: Vec::new(),
+        georisques_flood_alert: false,
+        georisques_summary: None,
+    }
+}
+
+fn same_building(cands: &[AdemeCandidate]) -> bool {
+    if cands.len() <= 1 {
+        return true;
+    }
+    let first = cands[0].coord;
+    cands
+        .iter()
+        .skip(1)
+        .all(|c| haversine_meters(first, c.coord) <= 45.0)
+}
+
+async fn build_resolved_geo(
+    client: &Client,
+    confidence: AddressConfidence,
+    confidence_label: String,
+    resolved_address: Option<String>,
+    coord: CoordWgs84,
+    ademe_candidates: Vec<AdemeCandidate>,
+    stations: &[Station],
+    walking_speed_kmh: f64,
+    max_walk_minutes: u8,
+) -> GeoResolution {
+    let nearest = find_nearest_station(coord, stations);
+    let (st_id, st_name, st_lines, route) = if let Some((st, _)) = nearest {
+        let r = fetch_ign_pedestrian_route(client, coord, st.coord, walking_speed_kmh).await;
+        (
+            Some(st.id.clone()),
+            Some(st.name.clone()),
+            st.lines.clone(),
+            Some(r),
+        )
+    } else {
+        (None, None, Vec::new(), None)
+    };
+
+    let (mut flood_alert, mut geo_summary) = check_georisques_flood(client, coord).await;
+    if geo_summary.is_none() {
+        if let Some((st, _)) = nearest {
+            flood_alert = st.flood_risk == maxence_immo_domain::FloodRiskLevel::EleveMarneSeine;
+            geo_summary = Some(st.flood_note.clone());
+        }
+    }
+
+    let walk_min = route.as_ref().map(|r| r.duration_min);
+    let walk_m = route.as_ref().map(|r| r.distance_m);
+    let within_10 = walk_min.map(|m| m <= max_walk_minutes as f64);
+
+    GeoResolution {
+        confidence,
+        confidence_label,
+        resolved_address,
+        coord: Some(coord),
+        nearest_station_id: st_id,
+        nearest_station_name: st_name,
+        nearest_station_lines: st_lines,
+        walk_minutes: walk_min,
+        walk_distance_m: walk_m,
+        walk_minutes_min: walk_min,
+        walk_minutes_max: walk_min,
+        within_10_min: within_10,
+        route_geojson: route.and_then(|r| r.geometry),
+        ademe_candidates,
+        georisques_flood_alert: flood_alert,
+        georisques_summary: geo_summary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_contains_all_44_east_stations_and_interchanges() {
+        let st = stations::default_east_paris_stations();
+        assert_eq!(st.len(), 44);
+        let interchanges: Vec<&str> = st
+            .iter()
+            .filter(|s| s.is_interchange_rer_a_gpe)
+            .map(|s| s.id.as_str())
+            .collect();
+        assert!(interchanges.contains(&"val-de-fontenay"));
+        assert!(interchanges.contains(&"saint-maur-creteil"));
+        assert!(interchanges.contains(&"noisy-champs"));
+    }
+
+    #[test]
+    fn fallback_polygon_contains_center_and_excludes_far_point() {
+        let center = CoordWgs84 { lat: 48.8542, lon: 2.4892 };
+        let poly = fallback_isochrone_polygon(center, 680.0);
+        assert!(point_in_isochrone(center, &poly));
+        let far = CoordWgs84 { lat: 48.8700, lon: 2.5200 };
+        assert!(!point_in_isochrone(far, &poly));
+    }
+}
