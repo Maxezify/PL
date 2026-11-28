@@ -8,6 +8,10 @@
     listingsSearch: '',
     selectedListingId: null,
     selectedEnvelopeKind: 'neuf_vefa',
+    searchMode: 'all',
+    searchNegoPct: 5,
+    searchPreset: 'top_budget',
+    searchCustomStationIds: [],
     map: null,
     mapLayers: { isochrones: null, stations: null, listings: null, route: null },
     pendingBackup: null,
@@ -64,6 +68,31 @@
     return res.json();
   }
 
+  async function openPortalUrl(url, label = 'le portail') {
+    try {
+      const res = await api('/api/open-external', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      if (res && res.opened) {
+        toast(`Ouverture de ${label} dans votre navigateur…`, 'ok');
+        return;
+      }
+    } catch (_) {
+      // Fallback navigateur classique si appel natif indisponible
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function copyToClipboard(text, msg = 'Copié dans le presse-papiers !') {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(msg, 'ok');
+    } catch {
+      toast('Copie automatique bloquée — sélectionnez le texte manuellement.', 'info');
+    }
+  }
+
   async function loadBootstrap() {
     state.data = await api('/api/bootstrap');
     renderAll();
@@ -79,6 +108,8 @@
         if (state.map) state.map.invalidateSize();
         renderMap();
       }, 60);
+    } else if (viewName === 'search') {
+      renderSearchView();
     }
   }
 
@@ -95,6 +126,7 @@
     $('#iso-status-text').textContent = `${d.ign_isochrones_cached_count}/${d.station_opportunities.length} isochrones IGN en cache`;
 
     renderOverview();
+    renderSearchView();
     renderListings();
     renderFinance();
     renderBaremesForm();
@@ -449,14 +481,394 @@
       }
 
       <div class="section-label">Note PPRI / Inondation</div>
-      <p style="font-size:12.5px;color:var(--ink-secondary);margin:0 0 14px;">${esc(st.flood_note)}</p>
+      <p style="font-size:12.5px;color:var(--ink-secondary);margin:0 0 12px;">${esc(st.flood_note)}</p>
+
+      <div class="inspector-search-box">
+        <div class="search-control-label" style="margin-bottom:8px;">Rechercher autour de cette gare (≤ ${fmtEur(computeSearchBudget(state.searchMode, state.searchNegoPct).maxPrice)} · ≥ ${Math.round(state.data.profile.min_surface_m2)} m²)</div>
+        <div class="portal-btn-grid">
+          <button class="btn-portal primary" data-inspector-portal="seloger"><span>SeLoger</span><small>T2 · 1 ch. ↗</small></button>
+          <button class="btn-portal" data-inspector-portal="leboncoin"><span>Leboncoin</span><small>1 km GPS ↗</small></button>
+          <button class="btn-portal" data-inspector-portal="bienici"><span>Bien'ici</span><small>Récent ↗</small></button>
+          <button class="btn-portal" data-inspector-portal="selogerneuf"><span>SeLoger Neuf</span><small>${st.has_anru_tva55_or_brs && st.department !== '75' ? 'TVA 5,5 % ↗' : 'VEFA + PTZ ↗'}</small></button>
+        </div>
+      </div>
 
       <button class="btn btn-secondary btn-sm" id="btn-back-stations">← Retour au classement</button>
     `;
 
+    const inspBudget = computeSearchBudget(state.searchMode, state.searchNegoPct);
+    const inspMinM2 = Math.max(20, Math.round(state.data.profile.min_surface_m2 || 35));
+    const inspUrls = {
+      seloger: [buildSelogerUrl([op], inspBudget.maxPrice, inspMinM2), `SeLoger (${st.name})`],
+      leboncoin: [buildLeboncoinUrl([op], inspBudget.maxPrice, inspMinM2), `Leboncoin 1 km (${st.name})`],
+      bienici: [buildBieniciUrl(st, inspBudget.maxPrice, inspMinM2, state.searchMode), `Bien'ici (${st.name})`],
+      selogerneuf: [
+        st.has_anru_tva55_or_brs && st.department !== '75'
+          ? buildSelogerNeufTva55Url(st)
+          : buildSelogerNeufUrl(st),
+        `SeLoger Neuf (${st.name})`,
+      ],
+    };
+    $$('[data-inspector-portal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const entry = inspUrls[btn.dataset.inspectorPortal];
+        if (entry) openPortalUrl(entry[0], entry[1]);
+      });
+    });
+
     $('#btn-back-stations').addEventListener('click', () => {
       state.selectedStationId = null;
       renderMap();
+    });
+  }
+
+  /* ==================== VUE 2B : RECHERCHES PORTAILS (SELOGER, LEBONCOIN, BIEN'ICI) ==================== */
+  function computeSearchBudget(mode, negoPct) {
+    const envs = state.data ? state.data.envelopes || [] : [];
+    const byKind = (k) => envs.find((e) => e.kind === k);
+    const envAncien = byKind('ancien_primo');
+    const envNeuf = byKind('neuf_vefa');
+    const envTva55 = byKind('neuf_tva55');
+    const envBrs = byKind('neuf_brs');
+
+    const valOf = (e) => (e && e.eligible ? Number(e.max_purchase_price || 0) : 0);
+    const ancienMax = envAncien ? Number(envAncien.max_purchase_price || 0) : 0;
+    const neufMax = valOf(envNeuf) || (envNeuf ? Number(envNeuf.max_purchase_price || 0) : 0);
+    const tvaBrsMax = Math.max(valOf(envTva55), valOf(envBrs)) || neufMax;
+
+    let basePrice = ancienMax;
+    let envelopeLabel = 'Ancien primo-accédant';
+    if (mode === 'ancien') {
+      basePrice = ancienMax;
+      envelopeLabel = 'Ancien primo-accédant';
+    } else if (mode === 'neuf') {
+      basePrice = neufMax;
+      envelopeLabel = 'Neuf VEFA + PTZ 2026';
+    } else if (mode === 'brs_tva') {
+      basePrice = tvaBrsMax;
+      envelopeLabel = 'Neuf TVA 5,5 % / BRS';
+    } else {
+      const bestEligible = Math.max(valOf(envAncien), valOf(envNeuf));
+      basePrice = bestEligible || Math.max(ancienMax, neufMax);
+      envelopeLabel = neufMax > ancienMax && envNeuf && envNeuf.eligible
+        ? 'Ancien + Neuf VEFA (plafond PTZ inclus)'
+        : 'Tous (Ancien + Neuf)';
+    }
+
+    const factor = 1 + Number(negoPct || 0) / 100;
+    const rawCeiling = basePrice * factor;
+    const maxPrice = Math.max(100000, Math.ceil(rawCeiling / 1000) * 1000);
+    return { basePrice, maxPrice, envelopeLabel, ancienMax, neufMax, tvaBrsMax };
+  }
+
+  function getSelectedSearchOpportunities() {
+    const allOps = state.data ? state.data.station_opportunities || [] : [];
+    if (!allOps.length) return [];
+
+    if (state.searchPreset === 'interchange') {
+      return allOps.filter((o) => o.station.is_interchange_rer_a_gpe);
+    }
+    if (state.searchPreset === 'rer_a') {
+      return allOps.filter((o) => o.station.has_rer_a).slice(0, 8);
+    }
+    if (state.searchPreset === 'm15_sud') {
+      return allOps.filter((o) => o.station.lines.includes('M15 Sud')).slice(0, 8);
+    }
+    if (state.searchPreset === 'custom') {
+      if (!state.searchCustomStationIds.length) {
+        state.searchCustomStationIds = allOps.slice(0, 4).map((o) => o.station.id);
+      }
+      const picked = allOps.filter((o) => state.searchCustomStationIds.includes(o.station.id));
+      return picked.length ? picked : allOps.slice(0, 4);
+    }
+
+    // Défaut : 'top_budget' — Top 6 gares adaptées à l'enveloppe choisie
+    const matchesMode = (o) => {
+      if (state.searchMode === 'ancien') return o.accessible_ancien;
+      if (state.searchMode === 'neuf') return o.accessible_neuf;
+      if (state.searchMode === 'brs_tva') return o.accessible_brs || o.station.has_anru_tva55_or_brs;
+      return o.accessible_ancien || o.accessible_neuf || o.accessible_brs;
+    };
+    const affordable = allOps.filter(matchesMode);
+    if (affordable.length >= 6) return affordable.slice(0, 6);
+    const seen = new Set(affordable.map((o) => o.station.id));
+    return [...affordable, ...allOps.filter((o) => !seen.has(o.station.id))].slice(0, 6);
+  }
+
+  function buildSelogerUrl(ops, maxPrice, minM2) {
+    const ids = [...new Set(ops.flatMap((o) => o.station.seloger_location_ids || []))].filter(Boolean);
+    const params = [
+      'distributionTypes=Buy',
+      'estateTypes=Apartment',
+      `locations=${ids.join(',')}`,
+      `priceMax=${Math.round(maxPrice)}`,
+      `spaceMin=${Math.round(minM2)}`,
+      'numberOfRoomsMin=2',
+      'numberOfBedroomsMin=1',
+      'order=DateDesc',
+    ];
+    return `https://www.seloger.com/classified-search?${params.join('&')}`;
+  }
+
+  function buildLeboncoinUrl(ops, maxPrice, minM2) {
+    const tokens = [];
+    const seen = new Set();
+    for (const o of ops.slice(0, 8)) {
+      const st = o.station;
+      const primaryCity = String(st.commune || '').split('/')[0].trim();
+      const token = `${encodeURIComponent(primaryCity)}_${st.postal_code}__${Number(st.coord.lat).toFixed(4)}_${Number(st.coord.lon).toFixed(4)}_1000_1000`;
+      if (!seen.has(token)) {
+        seen.add(token);
+        tokens.push(token);
+      }
+    }
+    return `https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=${tokens.join(',')}&price=min-${Math.round(maxPrice)}&rooms=2-3&square=${Math.round(minM2)}-max`;
+  }
+
+  function buildBieniciUrl(st, maxPrice, minM2, mode) {
+    let url = `https://www.bienici.com/recherche/achat/${st.commune_slug}-${st.postal_code}/appartement/2-pieces?prix-max=${Math.round(maxPrice)}&surface-min=${Math.round(minM2)}&tri=publication-desc`;
+    if (mode === 'neuf' || mode === 'brs_tva') {
+      url += '&neuf=oui';
+    } else if (mode === 'ancien') {
+      url += '&neuf=non';
+    }
+    return url;
+  }
+
+  function buildSelogerNeufUrl(st) {
+    const neufSlug = st.commune_slug === 'paris-12e' ? 'paris-12eme' : st.commune_slug;
+    return `https://www.selogerneuf.com/immobilier/achat/immo-${neufSlug}-${st.department}/bien-appartement/2-pieces/`;
+  }
+
+  function buildSelogerNeufTva55Url(st) {
+    const neufSlug = st.commune_slug === 'paris-12e' ? 'paris-12eme' : st.commune_slug;
+    return `https://www.selogerneuf.com/immobilier/neuf/immo-${neufSlug}-${st.department}/bien-programme/investissement-loi-tva-55/`;
+  }
+
+  function buildSelogerAlertSummary(ops, budget, minM2, url) {
+    const communes = [...new Set(ops.map((o) => `${o.station.commune} (${o.station.postal_code})`))];
+    const gares = ops.map((o) => o.station.name);
+    return [
+      '=== ALERTE SELOGER OPTIMISÉE (MAXENCE-IMMO) ===',
+      `Enveloppe LBP : ${budget.envelopeLabel} (${fmtEur(budget.basePrice)} net)`,
+      `Prix max affiché (+${state.searchNegoPct} % marge négo) : ${fmtEur(budget.maxPrice)}`,
+      `Type : Appartement à acheter (hors viager)`,
+      `Critères : 2 pièces min · 1 chambre min · ${minM2} m² min · Tri : Plus récentes`,
+      `Gares ciblées (${gares.length}) : ${gares.join(', ')}`,
+      `Communes (${communes.length}) : ${communes.join(', ')}`,
+      `Lien direct SeLoger : ${url}`,
+      `Conseil : ouvrez le lien avec votre Extension Web Chrome sur ON, puis cliquez sur "Créer une alerte" dans SeLoger.`,
+    ].join('\n');
+  }
+
+  function renderSearchView() {
+    if (!state.data) return;
+    const d = state.data;
+    const minM2 = Math.max(20, Math.round(d.profile.min_surface_m2 || 35));
+    const walkLimit = d.profile.max_walk_minutes || 10;
+    const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
+    const ops = getSelectedSearchOpportunities();
+
+    const uniqueCommunes = [...new Set(ops.map((o) => `${o.station.commune} (${o.station.department})`))];
+    const uniqueSelogerIds = [...new Set(ops.flatMap((o) => o.station.seloger_location_ids || []))];
+    const selogerUrl = buildSelogerUrl(ops, budget.maxPrice, minM2);
+    const lbcUrl = buildLeboncoinUrl(ops, budget.maxPrice, minM2);
+    const alertRecipe = buildSelogerAlertSummary(ops, budget, minM2, selogerUrl);
+
+    // 1. Bandeau KPI calibré sur le profil LBP
+    $('#search-kpi-strip').innerHTML = `
+      <div class="stat-box">
+        <span>Plafond prix affiché (+${state.searchNegoPct} % négo)</span>
+        <strong>${fmtEur(budget.maxPrice)}</strong>
+      </div>
+      <div class="stat-box">
+        <span>Enveloppe LBP de référence</span>
+        <strong>${fmtEur(budget.basePrice)}</strong>
+      </div>
+      <div class="stat-box">
+        <span>Surface &amp; typologie</span>
+        <strong>≥ ${minM2} m² · T2 (1 ch. min)</strong>
+      </div>
+      <div class="stat-box">
+        <span>Périmètre actif</span>
+        <strong>${ops.length} gare${ops.length > 1 ? 's' : ''} · ${uniqueCommunes.length} commune${uniqueCommunes.length > 1 ? 's' : ''}</strong>
+      </div>
+    `;
+
+    // 2. Sélecteur personnalisé de gares
+    const customBox = $('#search-custom-picker');
+    if (state.searchPreset === 'custom') {
+      customBox.classList.remove('hidden');
+      const selectedSet = new Set(state.searchCustomStationIds);
+      $('#search-station-chips').innerHTML = d.station_opportunities
+        .map((o) => {
+          const isSel = selectedSet.has(o.station.id);
+          return `
+            <button type="button" class="station-chip ${isSel ? 'selected' : ''}" data-toggle-station="${esc(o.station.id)}">
+              <span>${esc(o.station.name)}</span>
+              <span class="chip-score">${o.score}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+      $$('[data-toggle-station]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const id = chip.dataset.toggleStation;
+          const idx = state.searchCustomStationIds.indexOf(id);
+          if (idx >= 0) {
+            if (state.searchCustomStationIds.length <= 1) {
+              toast('Conservez au moins une gare sélectionnée.', 'info');
+              return;
+            }
+            state.searchCustomStationIds.splice(idx, 1);
+          } else {
+            if (state.searchCustomStationIds.length >= 10) {
+              toast('Maximum 10 gares simultanées pour garder des résultats lisibles sur SeLoger.', 'info');
+              return;
+            }
+            state.searchCustomStationIds.push(id);
+          }
+          renderSearchView();
+        });
+      });
+    } else {
+      customBox.classList.add('hidden');
+    }
+
+    // 3. Cartes Hero : Multi-communes SeLoger + Multi-gares Leboncoin 1 km GPS
+    $('#search-hero-grid').innerHTML = `
+      <article class="search-hero-card">
+        <div class="search-hero-top">
+          <div>
+            <span class="portal-kicker seloger">Recommandé · Multi-communes SeLoger</span>
+            <h2>Recherche SeLoger complète (${uniqueSelogerIds.length} commune${uniqueSelogerIds.length > 1 ? 's' : ''} vérifiée${uniqueSelogerIds.length > 1 ? 's' : ''})</h2>
+          </div>
+          <span class="tag tag-ok">Tri : Plus récentes</span>
+        </div>
+
+        <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
+          Cible directement vos <strong>${ops.length} gares</strong> via les codes géographiques officiels SeLoger (<strong>${esc(budget.envelopeLabel)}</strong>).
+          Idéal pour parcourir les nouveautés puis enregistrer votre alerte SeLoger en 1 clic.
+        </p>
+
+        <div class="search-criteria-tags">
+          <span class="tag tag-neutral">Appartement · Achat</span>
+          <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
+          <span class="tag tag-neutral">≥ ${minM2} m²</span>
+          <span class="tag tag-neutral">2 pièces+ · 1 ch. min</span>
+          ${ops.map((o) => `<span class="tag tag-info">${esc(o.station.name)}</span>`).join('')}
+        </div>
+
+        <div class="url-preview-box" title="${esc(selogerUrl)}">${esc(selogerUrl)}</div>
+
+        <div class="search-actions-row">
+          <button type="button" class="btn btn-primary" id="btn-open-seloger-hero">Ouvrir sur SeLoger ↗</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-url">Copier l'URL</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-recipe">Copier fiche alerte</button>
+        </div>
+      </article>
+
+      <article class="search-hero-card lbc-card">
+        <div class="search-hero-top">
+          <div>
+            <span class="portal-kicker leboncoin">Précision GPS · Rayon 1 km autour des gares</span>
+            <h2>Recherche Leboncoin multi-gares (≤ ${walkLimit} min)</h2>
+          </div>
+          <span class="tag tag-warn">Cercle 1 km GPS</span>
+        </div>
+
+        <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
+          Contrairement à une recherche par ville entière, ce lien trace un <strong>rayon exact de 1 km autour des coordonnées GPS</strong> de chaque gare sélectionnée (env. 10–12 min à pied), en filtrant les T2/T3 dans votre budget.
+        </p>
+
+        <div class="search-criteria-tags">
+          <span class="tag tag-neutral">Ventes immo · Appartement</span>
+          <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
+          <span class="tag tag-neutral">≥ ${minM2} m² · 2–3 pièces</span>
+          <span class="tag tag-ok">${Math.min(ops.length, 8)} zones GPS 1 km</span>
+        </div>
+
+        <div class="url-preview-box" title="${esc(lbcUrl)}">${esc(lbcUrl)}</div>
+
+        <div class="search-actions-row">
+          <button type="button" class="btn btn-primary" id="btn-open-lbc-hero">Ouvrir sur Leboncoin ↗</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-lbc-url">Copier l'URL</button>
+        </div>
+      </article>
+    `;
+
+    $('#btn-open-seloger-hero').addEventListener('click', () => openPortalUrl(selogerUrl, 'SeLoger (multi-communes)'));
+    $('#btn-copy-seloger-url').addEventListener('click', () => copyToClipboard(selogerUrl, 'Lien SeLoger copié !'));
+    $('#btn-copy-seloger-recipe').addEventListener('click', () => copyToClipboard(alertRecipe, 'Fiche alerte SeLoger copiée !'));
+    $('#btn-open-lbc-hero').addEventListener('click', () => openPortalUrl(lbcUrl, 'Leboncoin (rayon 1 km GPS)'));
+    $('#btn-copy-lbc-url').addEventListener('click', () => copyToClipboard(lbcUrl, 'Lien Leboncoin copié !'));
+
+    // 4. Cartes chirurgicales par gare sélectionnée
+    $('#search-station-cards').innerHTML = ops
+      .map((op) => {
+        const st = op.station;
+        const hasTva55 = st.has_anru_tva55_or_brs && st.department !== '75';
+        const buyableSummary = op.buyable_m2_brs
+          ? `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf · ${op.buyable_m2_brs} m² BRS`
+          : `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf`;
+        return `
+          <article class="station-search-card">
+            <div class="station-search-head">
+              <div>
+                <h3>${esc(st.name)} <span style="font-weight:400;color:var(--ink-muted)">(${esc(st.postal_code)})</span></h3>
+                <div style="font-size:12px;color:var(--ink-secondary);margin-top:2px;">
+                  ${esc(st.commune)} · ${esc(st.lines.join(' · '))} · ~${st.minutes_to_paris_center} min Paris
+                </div>
+              </div>
+              <div class="score-chip ${scoreClass(op.score)}" style="width:36px;height:36px;font-size:13px;">${op.score}</div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11.5px;">
+              <span class="tag tag-neutral">${fmtEur(st.median_t2_price_per_m2)}/m² DVF</span>
+              <span class="tag tag-ok">${esc(buyableSummary)}</span>
+              ${hasTva55 ? `<span class="tag tag-warn">Zone TVA 5,5 % / BRS</span>` : ''}
+            </div>
+
+            <div class="portal-btn-grid">
+              <button type="button" class="btn-portal primary" data-card-station="${esc(st.id)}" data-card-portal="seloger">
+                <span>SeLoger</span><small>≤ ${fmtEur(budget.maxPrice)} ↗</small>
+              </button>
+              <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="leboncoin">
+                <span>Leboncoin</span><small>1 km GPS ↗</small>
+              </button>
+              <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="bienici">
+                <span>Bien'ici</span><small>${state.searchMode === 'neuf' || state.searchMode === 'brs_tva' ? 'Neuf' : state.searchMode === 'ancien' ? 'Ancien' : 'T2'} ↗</small>
+              </button>
+              <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="selogerneuf">
+                <span>SeLoger Neuf</span><small>${hasTva55 ? 'TVA 5,5 % ↗' : 'VEFA + PTZ ↗'}</small>
+              </button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    $$('[data-card-portal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const op = ops.find((o) => o.station.id === btn.dataset.cardStation);
+        if (!op) return;
+        const st = op.station;
+        const portal = btn.dataset.cardPortal;
+        if (portal === 'seloger') {
+          openPortalUrl(buildSelogerUrl([op], budget.maxPrice, minM2), `SeLoger (${st.name})`);
+        } else if (portal === 'leboncoin') {
+          openPortalUrl(buildLeboncoinUrl([op], budget.maxPrice, minM2), `Leboncoin 1 km (${st.name})`);
+        } else if (portal === 'bienici') {
+          openPortalUrl(buildBieniciUrl(st, budget.maxPrice, minM2, state.searchMode), `Bien'ici (${st.name})`);
+        } else if (portal === 'selogerneuf') {
+          const url =
+            st.has_anru_tva55_or_brs && st.department !== '75'
+              ? buildSelogerNeufTva55Url(st)
+              : buildSelogerNeufUrl(st);
+          openPortalUrl(url, `SeLoger Neuf (${st.name})`);
+        }
+      });
     });
   }
 
@@ -1040,6 +1452,41 @@
       } catch (err) {
         toast(err.message, 'error');
       }
+    });
+
+    $$('#search-mode-pills .pill').forEach((p) =>
+      p.addEventListener('click', () => {
+        $$('#search-mode-pills .pill').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        state.searchMode = p.dataset.mode;
+        renderSearchView();
+      })
+    );
+
+    $$('#search-nego-pills .pill').forEach((p) =>
+      p.addEventListener('click', () => {
+        $$('#search-nego-pills .pill').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        state.searchNegoPct = Number(p.dataset.nego || 0);
+        renderSearchView();
+      })
+    );
+
+    $$('#search-preset-pills .pill').forEach((p) =>
+      p.addEventListener('click', () => {
+        $$('#search-preset-pills .pill').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        state.searchPreset = p.dataset.preset;
+        renderSearchView();
+      })
+    );
+
+    $('#btn-hero-open-seloger-top').addEventListener('click', () => {
+      if (!state.data) return;
+      const minM2 = Math.max(20, Math.round(state.data.profile.min_surface_m2 || 35));
+      const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
+      const ops = getSelectedSearchOpportunities();
+      openPortalUrl(buildSelogerUrl(ops, budget.maxPrice, minM2), 'SeLoger (multi-communes)');
     });
 
     $$('#listings-status-filters .pill').forEach((p) =>

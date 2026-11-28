@@ -40,6 +40,13 @@
           <span class="nav-badge" id="nav-badge-stations">44</span>
         </button>
 
+        <button class="nav-item" data-view="search" id="nav-search">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+          </span>
+          <span>Rechercher (SeLoger…)</span>
+        </button>
+
         <button class="nav-item" data-view="listings" id="nav-listings">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>
@@ -96,6 +103,7 @@
             <p class="view-lead">Primo-accédant · 1 chambre · Est Parisien (RER A &amp; Grand Paris Express ≤ <span id="ov-walk-limit">10</span> min à pied)</p>
           </div>
           <div class="header-actions">
+            <button class="btn btn-secondary" data-jump="search">Lancer sur SeLoger ↗</button>
             <button class="btn btn-secondary" id="btn-open-manual-modal">+ Ajouter une annonce</button>
             <a class="btn btn-primary" href="/api/dossier/feasibility" target="_blank" rel="noopener">Dossier RDV LBP (PDF)</a>
           </div>
@@ -174,6 +182,73 @@
             </div>
           </aside>
         </div>
+      </section>
+
+      <!-- ==================== VUE 2B : RECHERCHES PORTAILS (SELOGER, BIEN'ICI, LEBONCOIN) ==================== -->
+      <section class="view" id="view-search">
+        <header class="view-header">
+          <div>
+            <h1>Recherches optimisées (SeLoger, Bien'ici, Leboncoin)</h1>
+            <p class="view-lead">Liens pré-filtrés sur votre enveloppe La Banque Postale, 1 chambre / T2 et vos meilleures gares Est parisien · Ouverture directe dans votre navigateur Chrome</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" data-jump="finance">Ajuster mon budget LBP</button>
+            <button class="btn btn-primary" id="btn-hero-open-seloger-top">Ouvrir sur SeLoger ↗</button>
+          </div>
+        </header>
+
+        <div class="extension-tip-banner">
+          <div>
+            <strong>Astuce workflow :</strong> basculez votre <strong>Extension Web Chrome</strong> sur <strong>ON</strong> avant de cliquer sur un lien. Chaque annonce que vous consulterez sur SeLoger, Bien'ici ou Leboncoin sera analysée automatiquement (ADEME DPE, trajet piéton IGN, mensualité LBP) dans cette fenêtre.
+          </div>
+          <button class="btn btn-secondary btn-sm" data-jump="extension">Voir le jeton</button>
+        </div>
+
+        <div class="panel">
+          <div class="search-controls-grid">
+            <div class="search-control-group">
+              <span class="search-control-label">1. Type d'achat / Enveloppe LBP</span>
+              <div class="filter-group" id="search-mode-pills">
+                <button class="pill active" data-mode="all">Tous (Ancien + Neuf)</button>
+                <button class="pill" data-mode="ancien">Ancien primo</button>
+                <button class="pill" data-mode="neuf">Neuf VEFA + PTZ</button>
+                <button class="pill" data-mode="brs_tva">TVA 5,5 % / BRS</button>
+              </div>
+            </div>
+
+            <div class="search-control-group">
+              <span class="search-control-label">2. Marge de négociation sur prix affiché</span>
+              <div class="filter-group" id="search-nego-pills">
+                <button class="pill" data-nego="0">0 % (strict)</button>
+                <button class="pill active" data-nego="5">+5 % (recommandé)</button>
+                <button class="pill" data-nego="8">+8 % (négo large)</button>
+              </div>
+            </div>
+
+            <div class="search-control-group">
+              <span class="search-control-label">3. Sélection des gares Est parisien</span>
+              <div class="filter-group" id="search-preset-pills">
+                <button class="pill active" data-preset="top_budget">Top 6 adaptées au budget</button>
+                <button class="pill" data-preset="interchange">3 Pôles RER A + GPE</button>
+                <button class="pill" data-preset="rer_a">RER A immédiat</button>
+                <button class="pill" data-preset="m15_sud">GPE M15 Sud (2027)</button>
+                <button class="pill" data-preset="custom">Personnalisée</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="search-kpi-strip" id="search-kpi-strip"></div>
+
+          <div class="station-picker-box hidden" id="search-custom-picker">
+            <div class="search-control-label" style="margin-bottom:8px;">Cliquez sur les gares à inclure (jusqu'à 10 gares — triées par pertinence pour votre budget)</div>
+            <div class="station-chip-grid" id="search-station-chips"></div>
+          </div>
+        </div>
+
+        <div class="search-hero-grid" id="search-hero-grid"></div>
+
+        <div class="section-label" style="margin-top:6px;">Recherches chirurgicales par gare sélectionnée (SeLoger · Leboncoin 1 km GPS · Bien'ici · SeLoger Neuf)</div>
+        <div class="station-search-grid" id="search-station-cards"></div>
       </section>
 
       <!-- ==================== VUE 3 : ANNONCES & SCORING ==================== -->

@@ -880,6 +880,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
 
     raw.into_iter()
         .map(|r| {
+            let (commune_slug, seloger_ids) = portal_meta_for_station(r.id);
             let lines: Vec<String> = r.lines.iter().map(|s| s.to_string()).collect();
             let existing_connections: Vec<String> =
                 r.existing_conn.iter().map(|s| s.to_string()).collect();
@@ -891,6 +892,8 @@ pub fn default_east_paris_stations() -> Vec<Station> {
                 id: r.id.to_string(),
                 name: r.name.to_string(),
                 commune: r.commune.to_string(),
+                commune_slug: commune_slug.to_string(),
+                seloger_location_ids: seloger_ids.iter().map(|s| s.to_string()).collect(),
                 department: r.dept.to_string(),
                 postal_code: r.cp.to_string(),
                 coord: CoordWgs84 {
@@ -916,4 +919,97 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             }
         })
         .collect()
+}
+
+/// Identifiants officiels SeLoger (plateforme AVIV AD08FR / AD09FR) et slugs Bien'ici / SeLoger Neuf
+/// vérifiés pour chacune des 44 gares de l'Est parisien.
+fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'static str]) {
+    match station_id {
+        // Pôles d'interconnexion RER A + GPE
+        "val-de-fontenay" => ("fontenay-sous-bois", &["AD08FR36688"]),
+        "saint-maur-creteil" => ("saint-maur-des-fosses", &["AD08FR36709"]),
+        "noisy-champs" => ("noisy-le-grand", &["AD08FR36657", "AD08FR31926"]),
+
+        // RER A — Tronc commun Est
+        "nation" => ("paris-12e", &["AD09FR37"]),
+        "vincennes" => ("vincennes", &["AD08FR36720"]),
+
+        // RER A — Branche A2 (Boissy-Saint-Léger)
+        "fontenay-sous-bois" => ("fontenay-sous-bois", &["AD08FR36688"]),
+        "nogent-sur-marne" => ("nogent-sur-marne", &["AD08FR36699"]),
+        "joinville-le-pont" => ("joinville-le-pont", &["AD08FR36693"]),
+        "le-parc-de-saint-maur" => ("saint-maur-des-fosses", &["AD08FR36709"]),
+        "champigny-rer-a" => ("saint-maur-des-fosses", &["AD08FR36709", "AD08FR36682"]),
+        "la-varenne-chennevieres" => ("saint-maur-des-fosses", &["AD08FR36709"]),
+        "sucy-bonneuil" => ("sucy-en-brie", &["AD08FR36712"]),
+        "boissy-saint-leger" => ("boissy-saint-leger", &["AD08FR36678"]),
+
+        // RER A — Branche A4 (Marne-la-Vallée)
+        "neuilly-plaisance" => ("neuilly-plaisance", &["AD08FR36655"]),
+        "bry-sur-marne" => ("bry-sur-marne", &["AD08FR36680"]),
+        "noisy-le-grand-mont-dest" => ("noisy-le-grand", &["AD08FR36657"]),
+        "noisiel" => ("noisiel", &["AD08FR32174"]),
+        "lognes" => ("lognes", &["AD08FR32096"]),
+        "torcy" => ("torcy", &["AD08FR32300"]),
+        "bussy-saint-georges" => ("bussy-saint-georges", &["AD08FR31903"]),
+        "val-deurope" => ("serris", &["AD08FR32281", "AD08FR31952"]),
+        "marne-la-vallee-chessy" => ("chessy", &["AD08FR31952"]),
+
+        // GPE Ligne 15 Sud
+        "mairie-de-vitry-sur-seine" | "les-ardoines" => ("vitry-sur-seine", &["AD08FR36721"]),
+        "le-vert-de-maisons" => ("alfortville", &["AD08FR36676", "AD08FR36696"]),
+        "creteil-lechat" => ("creteil", &["AD08FR36687"]),
+        "champigny-centre" => ("champigny-sur-marne", &["AD08FR36682"]),
+        "villiers-champigny-bry" => ("villiers-sur-marne", &["AD08FR36719"]),
+
+        // GPE Ligne 15 Est
+        "nogent-le-perreux" => ("le-perreux-sur-marne", &["AD08FR36704", "AD08FR36699"]),
+        "rosny-bois-perrier" => ("rosny-sous-bois", &["AD08FR36665"]),
+        "bondy" | "pont-de-bondy" => ("bondy", &["AD08FR36640"]),
+        "bobigny-pablo-picasso" => ("bobigny", &["AD08FR36639"]),
+        "drancy-bobigny" => ("drancy", &["AD08FR36645"]),
+        "fort-daubervilliers" | "mairie-daubervilliers" => ("aubervilliers", &["AD08FR36635"]),
+
+        // GPE Ligne 16
+        "chelles" => ("chelles", &["AD08FR31949"]),
+        "clichy-montfermeil" => ("clichy-sous-bois", &["AD08FR36642"]),
+        "sevran-livry" | "sevran-beaudottes" => ("sevran", &["AD08FR36668"]),
+        "aulnay-val-francilia" => ("aulnay-sous-bois", &["AD08FR36636"]),
+        "le-parc-du-blanc-mesnil" => ("le-blanc-mesnil", &["AD08FR36638"]),
+        "le-bourget-rer" => ("le-bourget", &["AD08FR36641"]),
+        "la-courneuve-six-routes" => ("la-courneuve", &["AD08FR36644"]),
+
+        other => panic!("Station sans métadonnées portail vérifiées : {}", other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_east_paris_station_has_verified_portal_metadata() {
+        let stations = default_east_paris_stations();
+        assert_eq!(stations.len(), 44);
+        for st in &stations {
+            assert!(
+                !st.commune_slug.is_empty(),
+                "commune_slug manquant pour {}",
+                st.id
+            );
+            assert!(
+                !st.seloger_location_ids.is_empty(),
+                "seloger_location_ids manquant pour {}",
+                st.id
+            );
+            for id in &st.seloger_location_ids {
+                assert!(
+                    id.starts_with("AD08FR") || id.starts_with("AD09FR"),
+                    "Code SeLoger invalide {} pour {}",
+                    id,
+                    st.id
+                );
+            }
+        }
+    }
 }

@@ -147,6 +147,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/checklist/:id", patch(api_patch_checklist))
         .route("/api/backup/export", get(api_export_backup))
         .route("/api/backup/import", post(api_import_backup))
+        .route("/api/open-external", post(api_open_external))
         .route("/api/events", get(api_sse_events))
         .fallback(serve_ui_asset)
         .layer(cors)
@@ -844,6 +845,82 @@ async fn api_import_backup(
     api_bootstrap(State(state)).await
 }
 
+#[derive(Deserialize)]
+struct OpenExternalRequest {
+    url: String,
+}
+
+#[derive(Serialize)]
+struct OpenExternalResponse {
+    opened: bool,
+    url: String,
+}
+
+const ALLOWED_PORTAL_HOSTS: &[&str] = &[
+    "seloger.com",
+    "www.seloger.com",
+    "selogerneuf.com",
+    "www.selogerneuf.com",
+    "bienici.com",
+    "www.bienici.com",
+    "leboncoin.fr",
+    "www.leboncoin.fr",
+    "pap.fr",
+    "www.pap.fr",
+    "immobilier.notaires.fr",
+    "www.immobilier.notaires.fr",
+];
+
+/// Valide qu'une URL externe est strictement en HTTPS sur un portail immobilier autorisé
+/// et ne contient aucun caractère de contrôle.
+pub fn validate_portal_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("URL vide ou trop longue.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("L'URL contient des caractères invalides.".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "URL mal formée.".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Seul le protocole HTTPS est autorisé.".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .ok_or_else(|| "Hôte manquant dans l'URL.".to_string())?;
+    if !ALLOWED_PORTAL_HOSTS.contains(&host.as_str()) {
+        return Err(format!("Domaine non autorisé : {}", host));
+    }
+    Ok(parsed.to_string())
+}
+
+async fn api_open_external(
+    Json(req): Json<OpenExternalRequest>,
+) -> Result<Json<OpenExternalResponse>, (StatusCode, String)> {
+    let clean_url = validate_portal_url(&req.url)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+
+    #[cfg(target_os = "windows")]
+    let spawn_res = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &clean_url])
+        .spawn();
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = std::process::Command::new("open").arg(&clean_url).spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawn_res = std::process::Command::new("xdg-open")
+        .arg(&clean_url)
+        .spawn();
+
+    let opened = spawn_res.is_ok();
+    Ok(Json(OpenExternalResponse {
+        opened,
+        url: clean_url,
+    }))
+}
+
 async fn api_sse_events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -857,4 +934,36 @@ async fn api_sse_events(
 
 fn internal_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_whitelisted_portal_urls() {
+        let ok = validate_portal_url(
+            "https://www.seloger.com/classified-search?distributionTypes=Buy&estateTypes=Apartment&locations=AD08FR36688,AD08FR36657&priceMax=250000&spaceMin=34&numberOfRoomsMin=2&numberOfBedroomsMin=1&order=DateDesc",
+        );
+        assert!(ok.is_ok());
+
+        let ok_lbc = validate_portal_url(
+            "https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=Fontenay-sous-Bois_94120__48.8542_2.4892_1000_1000&price=min-250000&rooms=2-3&square=34-max",
+        );
+        assert!(ok_lbc.is_ok());
+
+        let ok_bienici = validate_portal_url(
+            "https://www.bienici.com/recherche/achat/fontenay-sous-bois-94120/appartement/2-pieces?prix-max=250000&surface-min=34&tri=publication-desc",
+        );
+        assert!(ok_bienici.is_ok());
+    }
+
+    #[test]
+    fn rejects_non_https_or_untrusted_hosts() {
+        assert!(validate_portal_url("http://www.seloger.com/").is_err());
+        assert!(validate_portal_url("https://evil.example.com/phish").is_err());
+        assert!(validate_portal_url("javascript:alert(1)").is_err());
+        assert!(validate_portal_url("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_portal_url("https://www.seloger.com/test\nwhoami").is_err());
+    }
 }

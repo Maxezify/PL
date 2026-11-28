@@ -352,6 +352,10 @@ pub struct Station {
     pub id: String,
     pub name: String,
     pub commune: String,
+    #[serde(default)]
+    pub commune_slug: String,
+    #[serde(default)]
+    pub seloger_location_ids: Vec<String>,
     pub department: String,
     pub postal_code: String,
     pub coord: CoordWgs84,
