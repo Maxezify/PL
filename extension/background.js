@@ -63,38 +63,62 @@ async function sendOrReinjectMessage(tabId, message) {
   }
 }
 
+async function queryActiveCapturableTab() {
+  for (const query of [
+    { active: true, currentWindow: true },
+    { active: true, lastFocusedWindow: true },
+  ]) {
+    try {
+      const [tab] = await chrome.tabs.query(query);
+      if (tab?.id && isCapturableUrl(tab.url)) {
+        return tab;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 async function handleSetEnabled(nextEnabled) {
   const isOn = Boolean(nextEnabled);
   await chrome.storage.local.set({ enabled: isOn });
   await updateBadge(isOn);
 
   // Notifier tous les onglets web ouverts (et réinjecter l'onglet actif si orphelin en mode ON)
-  let activeTabId = null;
-  try {
-    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (active?.id && isCapturableUrl(active.url)) {
-      activeTabId = active.id;
-    }
-  } catch (_) {}
+  const activeTab = await queryActiveCapturableTab();
+  const activeTabId = activeTab?.id || null;
+  let activeTabInjected = false;
 
   try {
     const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
     for (const tab of tabs) {
       if (!tab.id || !isCapturableUrl(tab.url)) continue;
       if (isOn && tab.id === activeTabId) {
-        await sendOrReinjectMessage(tab.id, { type: 'ENABLED_CHANGED', enabled: true });
+        const resp = await sendOrReinjectMessage(tab.id, { type: 'ENABLED_CHANGED', enabled: true });
+        activeTabInjected = Boolean(resp);
       } else {
         chrome.tabs.sendMessage(tab.id, { type: 'ENABLED_CHANGED', enabled: isOn }).catch(() => {});
       }
     }
   } catch (_) {}
+
+  return {
+    ok: true,
+    enabled: isOn,
+    activeTabCapturable: Boolean(activeTabId),
+    activeTabInjected,
+  };
 }
 
 async function handleForceCaptureActiveTab() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab?.id || !isCapturableUrl(tab.url)) return false;
-  await sendOrReinjectMessage(tab.id, { type: 'FORCE_CAPTURE' });
-  return true;
+  const tab = await queryActiveCapturableTab();
+  if (!tab?.id) {
+    return { ok: false, reason: 'Ouvrez une fiche annonce (SeLoger, Leboncoin, Bien’ici…) avant de capturer.' };
+  }
+  const resp = await sendOrReinjectMessage(tab.id, { type: 'FORCE_CAPTURE' });
+  if (!resp) {
+    return { ok: false, reason: 'Impossible de contacter cette page — rechargez l’onglet (F5).' };
+  }
+  return { ok: true };
 }
 
 // Détection SPA fiable au niveau navigateur (contourne l'Isolated World sur Leboncoin / SeLoger / Bien'ici)
@@ -129,14 +153,14 @@ chrome.windows.onRemoved.addListener((winId) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'SET_ENABLED') {
     handleSetEnabled(msg.enabled)
-      .then(() => sendResponse({ ok: true, enabled: Boolean(msg.enabled) }))
+      .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
   }
   if (msg?.type === 'FORCE_CAPTURE_ACTIVE_TAB') {
     handleForceCaptureActiveTab()
-      .then((ok) => sendResponse({ ok }))
-      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, reason: err.message || String(err) }));
     return true;
   }
   if (msg?.type === 'INGEST_LISTING') {
@@ -148,6 +172,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'CHECK_HEALTH') {
     handleHealth()
       .then((res) => sendResponse({ ok: true, data: res }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+  if (msg?.type === 'VERIFY_TOKEN') {
+    handleVerifyToken(msg.token)
+      .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
   }
@@ -166,30 +196,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function getAuthHeaders(extra = {}, explicitToken = null) {
-  let token = explicitToken && explicitToken.trim() ? explicitToken.trim() : '';
-  if (!token) {
+  let token = '';
+  if (explicitToken !== null && explicitToken !== undefined) {
+    token = String(explicitToken).replace(/\s+/g, '');
+  } else {
     const stored = await chrome.storage.local.get(['localToken']);
-    token = (stored.localToken || '').trim();
+    token = String(stored.localToken || '').replace(/\s+/g, '');
   }
-  const headers = { ...extra };
+  const headers = {
+    'X-Maxence-Client': 'chrome-extension',
+    ...extra,
+  };
   if (token) {
     headers['X-Local-Token'] = token;
   }
   return headers;
 }
 
-async function handleHealth() {
+async function handleHealth(explicitToken = null) {
   const { endpoint } = await chrome.storage.local.get(['endpoint']);
   const base = (endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
-  const resp = await fetch(`${base}/api/health`);
+  const headers = await getAuthHeaders({}, explicitToken);
+  const resp = await fetch(`${base}/api/health`, { headers });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   return resp.json();
+}
+
+async function handleVerifyToken(rawToken) {
+  const cleanToken = String(rawToken ?? '').replace(/\s+/g, '');
+  await chrome.storage.local.set({ localToken: cleanToken });
+  const data = await handleHealth(cleanToken);
+  return {
+    ok: true,
+    tokenChecked: Boolean(data.token_checked),
+    tokenValid: Boolean(data.token_valid),
+    data,
+  };
 }
 
 async function handleIngest(payload) {
   const { endpoint, localToken } = await chrome.storage.local.get(['endpoint', 'localToken']);
   const base = (endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
-  const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, localToken);
+  const headers = await getAuthHeaders({ 'Content-Type': 'application/json' }, localToken || '');
   const resp = await fetch(`${base}/api/listings/ingest`, {
     method: 'POST',
     headers,

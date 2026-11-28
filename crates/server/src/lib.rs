@@ -230,6 +230,7 @@ pub fn build_router(state: AppState) -> Router {
             header::CONTENT_TYPE,
             header::AUTHORIZATION,
             header::HeaderName::from_static("x-local-token"),
+            header::HeaderName::from_static("x-maxence-client"),
         ]);
 
     Router::new()
@@ -338,12 +339,43 @@ async fn serve_ui_asset(uri: Uri) -> Response {
 }
 
 fn check_extension_token(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, String)> {
-    // Les appels internes depuis 127.0.0.1 / Tauri n'ont pas d'en-tête Origin externe ou correspondent au localhost.
-    // Les appels depuis une extension navigateur (chrome-extension://) doivent fournir X-Local-Token.
-    // Toute autre origine externe est refusée (403).
+    // 1. Si le client fournit X-Local-Token (même sans en-tête Origin), on valide TOUJOURS sa valeur exacte.
+    let provided_opt = headers
+        .get("x-local-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    if let Some(provided) = provided_opt {
+        if provided != expected {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Jeton local X-Local-Token invalide ou manquant.".to_string(),
+            ));
+        }
+    }
+
+    // 2. Si le client s'identifie comme l'extension Chrome (X-Maxence-Client: chrome-extension),
+    // le jeton X-Local-Token est obligatoire même si Chrome MV3 omet l'en-tête Origin sur un fetch host_permissions.
+    let is_declared_extension = headers
+        .get("x-maxence-client")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().eq_ignore_ascii_case("chrome-extension"))
+        .unwrap_or(false);
+    if is_declared_extension && provided_opt != Some(expected) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Jeton local X-Local-Token manquant ou invalide (extension Chrome).".to_string(),
+        ));
+    }
+
+    // 3. Vérification de l'en-tête Origin :
+    // - Localhost / Tauri -> autorisé
+    // - chrome-extension:// -> jeton obligatoire
+    // - Toute autre origine externe -> 403
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         let is_local_ui = origin.starts_with("http://127.0.0.1:")
+            || origin == "http://127.0.0.1"
             || origin.starts_with("http://localhost:")
+            || origin == "http://localhost"
             || origin == "http://tauri.localhost"
             || origin == "tauri://localhost";
         if !is_local_ui {
@@ -353,11 +385,7 @@ fn check_extension_token(headers: &HeaderMap, expected: &str) -> Result<(), (Sta
                     "Origine externe non autorisée.".to_string(),
                 ));
             }
-            let provided = headers
-                .get("x-local-token")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            if provided != expected {
+            if provided_opt != Some(expected) {
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     "Jeton local X-Local-Token invalide ou manquant.".to_string(),
@@ -376,12 +404,25 @@ struct HealthResponse {
     extension_version: String,
     port: u16,
     listings_count: usize,
+    token_checked: bool,
+    token_valid: bool,
 }
 
-async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
+async fn api_health(State(state): State<AppState>, headers: HeaderMap) -> Json<HealthResponse> {
     let count = state.storage.list_listings().map(|v| v.len()).unwrap_or(0);
     let ext_ver = installed_extension_version(&state.data_dir)
         .unwrap_or_else(embedded_extension_version);
+    let provided = headers
+        .get("x-local-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let expected = state.storage.get_local_token().ok();
+    let token_checked = provided.is_some();
+    let token_valid = match (provided, expected.as_deref()) {
+        (Some(p), Some(e)) => p == e,
+        _ => false,
+    };
     Json(HealthResponse {
         ok: true,
         app: "Maxence-Immo",
@@ -389,6 +430,8 @@ async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
         extension_version: ext_ver,
         port: state.port,
         listings_count: count,
+        token_checked,
+        token_valid,
     })
 }
 
@@ -1711,6 +1754,195 @@ pub fn extract_annual_tax_from_text(raw: &str) -> Option<Decimal> {
     None
 }
 
+/// Extrait l'année de construction du bâtiment (ex: "Année de construction : 1968", "Immeuble de 1930", "Construit en 1974")
+/// depuis un texte ou une description, en évitant les faux positifs (taxe foncière 2025, DPE 2024, RE 2020, loi Alur 2014).
+pub fn extract_construction_year_from_text(raw: &str) -> Option<u16> {
+    let lower = raw.to_lowercase();
+    let anchors = [
+        "année de construction",
+        "annee de construction",
+        "année construction",
+        "annee construction",
+        "construit en",
+        "construite en",
+        "construction en",
+        "construction :",
+        "bâti en",
+        "bati en",
+        "immeuble construit",
+        "immeuble datant de",
+        "immeuble de ",
+        "immeuble des années ",
+        "immeuble des annees ",
+        "résidence construite",
+        "residence construite",
+        "résidence de ",
+        "residence de ",
+        "copropriété construite",
+        "copropriete construite",
+        "copropriété de ",
+        "copropriete de ",
+        "datant de ",
+    ];
+
+    for anchor in anchors {
+        let mut offset = 0usize;
+        while let Some(pos) = lower[offset..].find(anchor) {
+            let start = offset + pos + anchor.len();
+            let tail = &lower[start..];
+            let max_end = tail
+                .char_indices()
+                .nth(48)
+                .map(|(i, _)| i)
+                .unwrap_or(tail.len());
+            let mut slice = &tail[..max_end];
+            // Coupe au premier changement de phrase ou de rubrique explicite
+            for stop in [".", ";", "€", "m²", "m2", "kwh", "dpe", "taxe"] {
+                if let Some(p) = slice.find(stop) {
+                    slice = &slice[..p];
+                }
+            }
+            let bytes = slice.as_bytes();
+            let mut i = 0usize;
+            while i + 4 <= bytes.len() {
+                if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit()) {
+                    let prev_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+                    let next_ok = i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit();
+                    if prev_ok && next_ok {
+                        if let Ok(year) = slice[i..i + 4].parse::<u16>() {
+                            if (1800..=2030).contains(&year) {
+                                return Some(year);
+                            }
+                        }
+                    }
+                    i += 4;
+                } else {
+                    i += 1;
+                }
+            }
+            offset = start;
+        }
+    }
+    None
+}
+
+/// Extrait le système de chauffage normalisé (mode + énergie, ex: "Collectif · Gaz", "Individuel · Électricité",
+/// "Collectif · Chauffage urbain") depuis un texte d'annonce ou une description.
+pub fn extract_heating_from_text(raw: &str) -> Option<String> {
+    let lower = raw.to_lowercase();
+    let norm = lower
+        .replace('é', "e")
+        .replace('è', "e")
+        .replace('ê', "e")
+        .replace('à', "a")
+        .replace('ô', "o")
+        .replace('î', "i")
+        .replace('û', "u")
+        .replace('ç', "c");
+
+    let mut mode: Option<&'static str> = None;
+    let mut energy: Option<&'static str> = None;
+
+    let anchors = [
+        "type de chauffage",
+        "mode de chauffage",
+        "systeme de chauffage",
+        "chauffage",
+        "chaudiere",
+        "radiateur",
+        "convecteur",
+        "pompe a chaleur",
+        "reseau de chaleur",
+        "cpcu",
+        "geothermie",
+        "plancher chauffant",
+        "tout electrique",
+    ];
+
+    for anchor in anchors {
+        let mut offset = 0usize;
+        while let Some(pos) = norm[offset..].find(anchor) {
+            let abs = offset + pos;
+            let ctx_start = norm[..abs]
+                .char_indices()
+                .rev()
+                .nth(18)
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            let tail = &norm[abs..];
+            let max_end = tail
+                .char_indices()
+                .nth(75)
+                .map(|(i, _)| i)
+                .unwrap_or(tail.len());
+            let mut forward = &tail[..max_end];
+            // Ne pas déborder sur l'eau chaude ou la phrase suivante
+            for stop in [".", ";", "eau chaude", "ecs", "diagnostic", "dpe", "charges"] {
+                if let Some(p) = forward.find(stop) {
+                    if p > 4 {
+                        forward = &forward[..p];
+                    }
+                }
+            }
+            let window = format!("{} {}", &norm[ctx_start..abs], forward);
+
+            if mode.is_none() {
+                if window.contains("mixte") {
+                    mode = Some("Mixte");
+                } else if window.contains("collectif") || window.contains("collective") || window.contains("central") {
+                    mode = Some("Collectif");
+                } else if window.contains("individuel") || window.contains("individuelle") || window.contains("autonome") {
+                    mode = Some("Individuel");
+                }
+            }
+
+            if energy.is_none() {
+                if window.contains("urbain")
+                    || window.contains("reseau de chaleur")
+                    || window.contains("cpcu")
+                    || window.contains("geothermie")
+                {
+                    energy = Some("Chauffage urbain");
+                } else if window.contains("pompe a chaleur") || window.contains("pac air") || window.contains("pac eau") {
+                    energy = Some("Pompe à chaleur");
+                } else if window.contains("fioul") || window.contains("fuel") || window.contains("mazout") {
+                    energy = Some("Fioul");
+                } else if window.contains("bois")
+                    || window.contains("granule")
+                    || window.contains("pellet")
+                    || window.contains("poele")
+                {
+                    energy = Some("Bois");
+                } else if window.contains("gaz") {
+                    energy = Some("Gaz");
+                } else if window.contains("electri")
+                    || window.contains("convecteur")
+                    || window.contains("inertie")
+                    || window.contains("rayonnant")
+                    || window.contains("tout electrique")
+                {
+                    energy = Some("Électricité");
+                }
+            }
+
+            if mode.is_some() && energy.is_some() {
+                break;
+            }
+            offset = abs + anchor.len();
+        }
+        if mode.is_some() && energy.is_some() {
+            break;
+        }
+    }
+
+    match (mode, energy) {
+        (Some(m), Some(e)) => Some(format!("{} · {}", m, e)),
+        (Some(m), None) => Some(m.to_string()),
+        (None, Some(e)) => Some(e.to_string()),
+        (None, None) => None,
+    }
+}
+
 async fn api_ingest_listing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1773,6 +2005,17 @@ async fn api_ingest_listing(
                 payload.annual_energy_cost_min = Some(lo);
                 payload.annual_energy_cost_max = Some(hi);
             }
+        }
+        if payload.construction_year.is_none() {
+            payload.construction_year = extract_construction_year_from_text(desc);
+        }
+        if payload
+            .heating_type
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            payload.heating_type = extract_heating_from_text(desc);
         }
     }
 
@@ -1844,6 +2087,11 @@ async fn api_ingest_listing(
         }
         // Enrichissement des champs manquants ou moins précis si la nouvelle capture est meilleure
         let mut geo_needs_refresh = false;
+        let prev_is_resolved = matches!(
+            prev.geo.confidence,
+            maxence_immo_domain::AddressConfidence::Exact
+                | maxence_immo_domain::AddressConfidence::AdemeResolved
+        );
         if property_type_specificity(payload.property_type) > property_type_specificity(prev.property_type) {
             prev.property_type = payload.property_type;
         }
@@ -1875,6 +2123,9 @@ async fn api_ingest_listing(
         }
         if prev.ges_letter.is_none() && payload.ges_letter.is_some() {
             prev.ges_letter = payload.ges_letter.as_ref().map(|s| s.trim().to_uppercase());
+            if !prev_is_resolved {
+                geo_needs_refresh = true;
+            }
         }
         if prev.ges_kg.is_none() && payload.ges_kg.is_some() {
             prev.ges_kg = payload.ges_kg;
@@ -1895,9 +2146,29 @@ async fn api_ingest_listing(
         }
         if prev.floor.is_none() && payload.floor.is_some() {
             prev.floor = payload.floor.clone();
+            if !prev_is_resolved {
+                geo_needs_refresh = true;
+            }
         }
         if prev.construction_year.is_none() && payload.construction_year.is_some() {
             prev.construction_year = payload.construction_year;
+            if !prev_is_resolved {
+                geo_needs_refresh = true;
+            }
+        }
+        let incoming_heat = payload
+            .heating_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let prev_heat_len = prev.heating_type.as_deref().map_or(0, str::len);
+        if let Some(h) = incoming_heat {
+            if prev.heating_type.is_none() || h.len() > prev_heat_len {
+                prev.heating_type = Some(h.to_string());
+                if !prev_is_resolved {
+                    geo_needs_refresh = true;
+                }
+            }
         }
         if !prev.has_balcony_or_terrace && payload.has_balcony_or_terrace {
             prev.has_balcony_or_terrace = true;
@@ -1939,11 +2210,6 @@ async fn api_ingest_listing(
             prev.raw_address = payload.raw_address.clone();
             geo_needs_refresh = true;
         }
-        let prev_is_resolved = matches!(
-            prev.geo.confidence,
-            maxence_immo_domain::AddressConfidence::Exact
-                | maxence_immo_domain::AddressConfidence::AdemeResolved
-        );
         if !prev_is_resolved && payload.coord.is_some() {
             geo_needs_refresh = true;
         } else if prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact
@@ -1981,6 +2247,7 @@ async fn api_ingest_listing(
             dpe_date: prev.dpe_date.clone(),
             floor: prev.floor.clone(),
             construction_year: prev.construction_year,
+            heating_type: prev.heating_type.clone(),
             has_balcony_or_terrace: prev.has_balcony_or_terrace,
             has_elevator: prev.has_elevator,
             has_parking: prev.has_parking,
@@ -2057,6 +2324,12 @@ async fn api_ingest_listing(
             dpe_date: payload.dpe_date.clone(),
             floor: payload.floor.clone(),
             construction_year: payload.construction_year,
+            heating_type: payload
+                .heating_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
             has_balcony_or_terrace: payload.has_balcony_or_terrace,
             has_elevator: payload.has_elevator,
             has_parking: payload.has_parking,
@@ -2209,6 +2482,7 @@ async fn api_reclassify_all_listings(
             }
         }
 
+        let mut ademe_clues_improved = false;
         if let Some(desc) = listing.description.as_deref() {
             if listing.monthly_copro_charges.is_none() {
                 if let Some(c) = extract_monthly_copro_from_text(desc) {
@@ -2233,6 +2507,85 @@ async fn api_reclassify_all_listings(
                     listing.annual_energy_cost_max = Some(hi);
                     changed = true;
                 }
+            }
+            if listing.construction_year.is_none() {
+                if let Some(year) = extract_construction_year_from_text(desc) {
+                    listing.construction_year = Some(year);
+                    changed = true;
+                    ademe_clues_improved = true;
+                }
+            }
+            if listing
+                .heating_type
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                if let Some(heat) = extract_heating_from_text(desc) {
+                    listing.heating_type = Some(heat);
+                    changed = true;
+                    ademe_clues_improved = true;
+                }
+            }
+        }
+
+        if ademe_clues_improved
+            && !matches!(
+                listing.geo.confidence,
+                maxence_immo_domain::AddressConfidence::Exact
+                    | maxence_immo_domain::AddressConfidence::AdemeResolved
+            )
+        {
+            let synth = IngestListingPayload {
+                title: listing.title.clone(),
+                url: listing.url.clone(),
+                source_portal: listing.source_portal.clone(),
+                property_type: listing.property_type,
+                price: listing.price,
+                surface_m2: listing.surface_m2,
+                rooms: listing.rooms,
+                bedrooms: listing.bedrooms,
+                commune: listing.commune.clone(),
+                postal_code: listing.postal_code.clone(),
+                raw_address: listing.raw_address.clone(),
+                coord: listing.geo.coord,
+                coord_is_exact: false,
+                dpe_letter: listing.dpe_letter.clone(),
+                dpe_kwh: listing.dpe_kwh,
+                ges_letter: listing.ges_letter.clone(),
+                ges_kg: listing.ges_kg,
+                dpe_number: listing.dpe_number.clone(),
+                dpe_date: listing.dpe_date.clone(),
+                floor: listing.floor.clone(),
+                construction_year: listing.construction_year,
+                heating_type: listing.heating_type.clone(),
+                has_balcony_or_terrace: listing.has_balcony_or_terrace,
+                has_elevator: listing.has_elevator,
+                has_parking: listing.has_parking,
+                monthly_copro_charges: listing.monthly_copro_charges,
+                annual_property_tax: listing.annual_property_tax,
+                monthly_brs_fee: listing.monthly_brs_fee,
+                annual_energy_cost_min: listing.annual_energy_cost_min,
+                annual_energy_cost_max: listing.annual_energy_cost_max,
+                description: listing.description.clone(),
+                image_url: listing.image_url.clone(),
+            };
+            let candidate_geo = resolve_listing_geo(
+                &state.http,
+                &synth,
+                &stations,
+                profile.walking_speed_kmh,
+                profile.max_walk_minutes,
+            )
+            .await;
+            let conf_rank = |c: maxence_immo_domain::AddressConfidence| match c {
+                maxence_immo_domain::AddressConfidence::Exact => 4,
+                maxence_immo_domain::AddressConfidence::AdemeResolved => 3,
+                maxence_immo_domain::AddressConfidence::MultipleCandidates => 2,
+                maxence_immo_domain::AddressConfidence::Approximate => 1,
+            };
+            if conf_rank(candidate_geo.confidence) >= conf_rank(listing.geo.confidence) {
+                listing.geo = candidate_geo;
             }
         }
 
@@ -2284,7 +2637,7 @@ async fn api_reclassify_all_listings(
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
     let message = if updated_count > 0 {
         format!(
-            "{} annonce{} reclassifiée{} / enrichie{} (Neuf/TVA/BRS, copro, facture énergie, taxe foncière & plans LBP recalculés) !",
+            "{} annonce{} reclassifiée{} / enrichie{} (Neuf/TVA/BRS, copro, facture énergie, taxe foncière, année/chauffage ADEME & plans LBP recalculés) !",
             updated_count,
             if updated_count > 1 { "s" } else { "" },
             if updated_count > 1 { "s" } else { "" },
@@ -2470,6 +2823,7 @@ async fn api_resolve_listing_address(
         dpe_date: listing.dpe_date.clone(),
         floor: listing.floor.clone(),
         construction_year: listing.construction_year,
+        heating_type: listing.heating_type.clone(),
         has_balcony_or_terrace: listing.has_balcony_or_terrace,
         has_elevator: listing.has_elevator,
         has_parking: listing.has_parking,
@@ -4532,6 +4886,90 @@ mod tests {
         // Ne doit PAS confondre les années d'indexation DPE ("entre 2021 et 2023") avec une facture !
         assert_eq!(
             extract_energy_bill_from_text("Prix moyens des énergies indexés entre 2021 et 2023."),
+            None
+        );
+    }
+
+    #[test]
+    fn enforces_extension_token_even_without_origin() {
+        let expected = "secret-token-123";
+
+        // 1. Requête UI locale (127.0.0.1) sans jeton -> OK
+        let mut h_local = HeaderMap::new();
+        h_local.insert(header::ORIGIN, "http://127.0.0.1:8787".parse().unwrap());
+        assert!(check_extension_token(&h_local, expected).is_ok());
+
+        // 2. Requête avec mauvais X-Local-Token SANS Origin -> DOIT échouer (401)
+        let mut h_bad_no_origin = HeaderMap::new();
+        h_bad_no_origin.insert("x-local-token", "wrong-token".parse().unwrap());
+        assert_eq!(
+            check_extension_token(&h_bad_no_origin, expected).unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 3. Requête déclarée comme extension Chrome (X-Maxence-Client) SANS Origin et SANS jeton -> DOIT échouer (401)
+        let mut h_ext_missing = HeaderMap::new();
+        h_ext_missing.insert("x-maxence-client", "chrome-extension".parse().unwrap());
+        assert_eq!(
+            check_extension_token(&h_ext_missing, expected).unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 4. Requête extension Chrome SANS Origin mais AVEC le bon jeton -> OK
+        let mut h_ext_ok = HeaderMap::new();
+        h_ext_ok.insert("x-maxence-client", "chrome-extension".parse().unwrap());
+        h_ext_ok.insert("x-local-token", expected.parse().unwrap());
+        assert!(check_extension_token(&h_ext_ok, expected).is_ok());
+
+        // 5. Origine chrome-extension:// sans jeton -> 401
+        let mut h_chrome_no_tok = HeaderMap::new();
+        h_chrome_no_tok.insert(header::ORIGIN, "chrome-extension://abcdefghijklmnop".parse().unwrap());
+        assert_eq!(
+            check_extension_token(&h_chrome_no_tok, expected).unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 6. Origine externe malveillante -> 403
+        let mut h_evil = HeaderMap::new();
+        h_evil.insert(header::ORIGIN, "https://evil.example.com".parse().unwrap());
+        h_evil.insert("x-local-token", expected.parse().unwrap());
+        assert_eq!(
+            check_extension_token(&h_evil, expected).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn extracts_construction_year_and_heating_rigorously() {
+        assert_eq!(
+            extract_construction_year_from_text("Année de construction\n1968\nÉtage : 3"),
+            Some(1968)
+        );
+        assert_eq!(
+            extract_construction_year_from_text("Bel immeuble de 1930 bien entretenu, ravalé en 2022."),
+            Some(1930)
+        );
+        // Faux positifs : ne doit PAS capter taxe foncière 2025 ni DPE 2024
+        assert_eq!(
+            extract_construction_year_from_text("Taxe foncière 2025 : 890 €. DPE réalisé en 2024."),
+            None
+        );
+
+        assert_eq!(
+            extract_heating_from_text("Chauffage\nCollectif gaz\nEau chaude individuelle électrique"),
+            Some("Collectif · Gaz".to_string())
+        );
+        assert_eq!(
+            extract_heating_from_text("Appartement équipé de radiateurs électriques individuels à inertie."),
+            Some("Individuel · Électricité".to_string())
+        );
+        assert_eq!(
+            extract_heating_from_text("Chauffage collectif urbain (réseau de chaleur CPCU)."),
+            Some("Collectif · Chauffage urbain".to_string())
+        );
+        // Ne doit PAS confondre "volets électriques" ou "plaques électriques" avec un chauffage électrique !
+        assert_eq!(
+            extract_heating_from_text("Cuisine équipée avec plaques électriques et volets roulants électriques."),
             None
         );
     }

@@ -12,7 +12,7 @@
       <div class="head-text">
         <div class="title-row">
           <span class="title">Maxence-Immo</span>
-          <span class="ver-badge" id="ext-version">v0.2.11</span>
+          <span class="ver-badge" id="ext-version">v0.2.12</span>
         </div>
         <div class="sub" id="conn-status">Vérification app Windows…</div>
       </div>
@@ -44,10 +44,11 @@
     <div class="settings">
       <label class="field">
         <span>Jeton local (copié depuis Maxence-Immo)</span>
-        <input type="text" id="input-token" placeholder="MI-XXXXXXXXXXXXXXXX" />
+        <input type="text" id="input-token" placeholder="MI-XXXXXXXXXXXXXXXX" autocomplete="off" spellcheck="false" />
       </label>
+      <div class="token-status" id="token-status">Vérification du jeton…</div>
       <div class="settings-actions">
-        <button class="btn btn-secondary" id="btn-save-token">Enregistrer le jeton</button>
+        <button class="btn btn-secondary" id="btn-save-token">Enregistrer &amp; vérifier</button>
         <button class="btn btn-ghost" id="btn-reload-ext" title="Recharger l'extension depuis le dossier géré par Maxence-Immo">↻</button>
       </div>
     </div>

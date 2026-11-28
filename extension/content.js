@@ -253,6 +253,9 @@
       delivery_text: '',
       floor: null,
       construction_year: null,
+      heating_mode: null,
+      heating_energy: null,
+      heating_type: null,
       monthly_copro_charges: null,
       annual_property_tax: null,
       energy_min: null,
@@ -264,6 +267,56 @@
       image_url: null,
       rejected_non_residential: false,
     };
+  }
+
+  function detectHeatingMode(raw) {
+    const s = String(raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!s) return null;
+    if (/\bmixte\b/.test(s)) return 'Mixte';
+    if (/\bcollectif\b|\bcollective\b|\bcentral\b/.test(s)) return 'Collectif';
+    if (/\bindividuel(?:le)?\b|\bautonome\b/.test(s)) return 'Individuel';
+    return null;
+  }
+
+  function detectHeatingEnergy(raw) {
+    const s = String(raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!s) return null;
+    if (/urbain|reseau\s+de\s+chaleur|\bcpcu\b|geothermie/.test(s)) return 'Chauffage urbain';
+    if (/pompe\s+a\s+chaleur|\bpac\b/.test(s)) return 'Pompe à chaleur';
+    if (/\bfioul\b|\bfuel\b|mazout/.test(s)) return 'Fioul';
+    if (/\bbois\b|granule|pellet|poele/.test(s)) return 'Bois';
+    if (/\bgaz\b/.test(s)) return 'Gaz';
+    if (/electri|convecteur|inertie|rayonnant/.test(s)) return 'Électricité';
+    return null;
+  }
+
+  function formatHeatingType(mode, energy) {
+    if (mode && energy) return `${mode} · ${energy}`;
+    return mode || energy || null;
+  }
+
+  function mergeHeatingTextIntoStructured(out, rawText) {
+    if (!rawText) return;
+    const text = Array.isArray(rawText)
+      ? rawText.map((x) => (typeof x === 'object' && x ? x.label || x.value || x.name || '' : String(x || ''))).join(' ')
+      : typeof rawText === 'object'
+        ? [rawText.mode, rawText.type, rawText.energy, rawText.label, rawText.value, rawText.name].filter(Boolean).join(' ')
+        : String(rawText);
+    if (!out.heating_mode) {
+      const m = detectHeatingMode(text);
+      if (m) out.heating_mode = m;
+    }
+    if (!out.heating_energy) {
+      const e = detectHeatingEnergy(text);
+      if (e) out.heating_energy = e;
+    }
+    out.heating_type = formatHeatingType(out.heating_mode, out.heating_energy);
   }
 
   function parseLeboncoinAttribute(out, rawKey, rawKeyLabel, rawVal, rawValLabel, rawValuesLabel) {
@@ -357,15 +410,33 @@
       }
       return;
     }
-    if (k === 'building_year' || k === 'construction_year' || /ann[ée]e\s+de\s+construction/i.test(kl)) {
+    if (
+      k === 'building_year' ||
+      k === 'construction_year' ||
+      k === 'year_of_construction' ||
+      /ann[ée]e\s+de\s+construction/i.test(kl)
+    ) {
       const m = `${v} ${vlLow}`.match(/\b(18\d{2}|19\d{2}|20[0-3]\d)\b/);
       if (m) {
         const y = parseInt(m[1], 10);
-        if (y >= 1850 && y <= 2035) {
+        if (y >= 1800 && y <= 2035) {
           out.construction_year = y;
           if (y >= 2025) out.is_new = true;
         }
       }
+      return;
+    }
+    if (
+      k === 'heating_type' ||
+      k === 'heating_mode' ||
+      k === 'heating_energy' ||
+      k === 'energy_heating' ||
+      k === 'heating' ||
+      k === 'heating_system' ||
+      k === 'type_de_chauffage' ||
+      /(?:type|mode|syst[èe]me|[ée]nergie)\s+de\s+chauffage|^chauffage$/i.test(kl)
+    ) {
+      mergeHeatingTextIntoStructured(out, `${allLabels} ${v}`);
       return;
     }
     if (k === 'energy_rate' || /^classe\s+[ée]nergie$|^dpe$/i.test(kl)) {
@@ -633,11 +704,15 @@
           'ges_kg',
           'dpe_number',
           'construction_year',
+          'heating_mode',
+          'heating_energy',
+          'heating_type',
         ]) {
           if ((lbcNext[field] === null || lbcNext[field] === undefined || lbcNext[field] === '') && lbcDom[field] !== null && lbcDom[field] !== undefined && lbcDom[field] !== '') {
             lbcNext[field] = lbcDom[field];
           }
         }
+        lbcNext.heating_type = formatHeatingType(lbcNext.heating_mode, lbcNext.heating_energy) || lbcNext.heating_type;
         return lbcNext;
       }
       return lbcDom;
@@ -798,11 +873,56 @@
         }
       }
 
-      // Année de construction / livraison
-      const cy = node.constructionYear ?? node.yearOfConstruction ?? node.deliveryYear;
-      if (!out.construction_year && typeof cy === 'number' && cy >= 1850 && cy <= 2035) {
-        out.construction_year = cy;
-        if (cy >= 2025) out.is_new = true;
+      // Année de construction / livraison (nombre ou chaîne "1968")
+      const rawCy =
+        node.constructionYear ??
+        node.yearOfConstruction ??
+        node.buildingYear ??
+        node.buildYear ??
+        node.deliveryYear;
+      if (!out.construction_year && rawCy != null) {
+        const yNum = typeof rawCy === 'number' ? rawCy : parseInt(String(rawCy).match(/\b(18\d{2}|19\d{2}|20[0-3]\d)\b/)?.[1] || '', 10);
+        if (Number.isFinite(yNum) && yNum >= 1800 && yNum <= 2035) {
+          out.construction_year = yNum;
+          if (yNum >= 2025) out.is_new = true;
+        }
+      }
+
+      // Chauffage structuré (SeLoger / Bien'ici / AVIV)
+      for (const hField of [
+        node.heating,
+        node.heatingType,
+        node.heatingMode,
+        node.heatingEnergy,
+        node.heatingSystem,
+        node.energyHeating,
+        node.heatingFormat,
+      ]) {
+        if (hField != null) {
+          mergeHeatingTextIntoStructured(out, hField);
+        }
+      }
+
+      // Paires { label/name/title, value } utilisées dans les sections Caractéristiques / Facts SeLoger AVIV
+      const factLabel = typeof (node.label ?? node.name ?? node.title) === 'string'
+        ? String(node.label ?? node.name ?? node.title).trim()
+        : '';
+      const factVal = node.value ?? node.text ?? node.displayValue;
+      if (factLabel && factVal != null && typeof factVal !== 'object') {
+        const valStr = String(factVal).trim();
+        if (!out.construction_year && /ann[ée]e\s+de\s+construction|construit\s+en/i.test(factLabel)) {
+          const ym = valStr.match(/\b(18\d{2}|19\d{2}|20[0-3]\d)\b/);
+          if (ym) {
+            const y = parseInt(ym[1], 10);
+            if (y >= 1800 && y <= 2035) {
+              out.construction_year = y;
+              if (y >= 2025) out.is_new = true;
+            }
+          }
+        }
+        if (/chauffage/i.test(factLabel) && !/eau\s+chaude/i.test(factLabel)) {
+          mergeHeatingTextIntoStructured(out, valStr);
+        }
       }
 
       for (const val of Object.values(node)) {
@@ -886,11 +1006,53 @@
   }
 
   function parseConstructionYear(text) {
-    const liv = text.match(/livraison[^0-9\n]{0,25}(202[5-9]|203\d)/i);
-    if (liv) return parseInt(liv[1], 10);
-    const built = text.match(/(?:ann[ée]e\s+de\s+construction|construit\s+en|construction\s*:?)\s*(18\d{2}|19\d{2}|20[0-3]\d)/i);
-    if (built) return parseInt(built[1], 10);
+    const s = String(text || '');
+    const patterns = [
+      /(?:ann[ée]e\s+de\s+construction|ann[ée]e\s+construction)\s*[:\-]?\s*\n?\s*(18\d{2}|19\d{2}|20[0-3]\d)\b/i,
+      /(?:construit[e]?\s+en|construction\s*(?:en|:)|b[âa]ti[e]?\s+en)\s*(18\d{2}|19\d{2}|20[0-3]\d)\b/i,
+      /(?:immeuble|r[ée]sidence|copropri[ée]t[ée])\s+(?:construit[e]?\s+en|datant\s+de|des\s+ann[ée]es|de)\s+(18\d{2}|19\d{2}|20[0-2]\d)\b/i,
+      /\bdatant\s+de\s+(18\d{2}|19\d{2}|20[0-2]\d)\b/i,
+      /livraison[^0-9\n€]{0,25}(202[5-9]|203\d)\b/i,
+    ];
+    for (const re of patterns) {
+      const m = s.match(re);
+      if (m) {
+        const y = parseInt(m[1], 10);
+        if (y >= 1800 && y <= 2035) return y;
+      }
+    }
     return null;
+  }
+
+  /**
+   * Extrait rigoureusement le système de chauffage (mode individuel/collectif + énergie)
+   * depuis les champs structurés, les libellés multi-lignes SeLoger/Leboncoin ou la description.
+   */
+  function parseHeatingFromText(text, structured = null) {
+    let mode = structured?.heating_mode || detectHeatingMode(structured?.heating_type) || null;
+    let energy = structured?.heating_energy || detectHeatingEnergy(structured?.heating_type) || null;
+    if (mode && energy) return formatHeatingType(mode, energy);
+
+    const s = String(text || '');
+    // 1. Libellés structurés multi-lignes (SeLoger / Leboncoin Critères : "Type de chauffage\nCollectif", "Mode de chauffage\nGaz", "Chauffage\nIndividuel électrique")
+    const labeledRe = /(?:^|\n)\s*(?:type\s+de\s+chauffage|mode\s+de\s+chauffage|syst[èe]me\s+de\s+chauffage|[ée]nergie\s+de\s+chauffage|chauffage)\s*[:\-]?\s*(?:\n\s*)?([^\n.;]{2,65})/gi;
+    for (const m of s.matchAll(labeledRe)) {
+      const val = (m[1] || '').split(/eau\s+chaude|\becs\b|dpe|diagnostic/i)[0];
+      if (!mode) mode = detectHeatingMode(val);
+      if (!energy) energy = detectHeatingEnergy(val);
+      if (mode && energy) return formatHeatingType(mode, energy);
+    }
+
+    // 2. Clauses en texte libre ancrées strictement sur des termes de chauffage (sans jamais capter "plaques électriques" / "volets électriques")
+    const clauseRe = /(?:chauffage|chaudi[èe]re|radiateurs?|convecteurs?|pompe\s+[àa]\s+chaleur|r[ée]seau\s+de\s+chaleur|\bcpcu\b|g[ée]othermie|plancher\s+chauffant|tout\s+[ée]lectrique)[^.;\n]{0,65}/gi;
+    for (const m of s.matchAll(clauseRe)) {
+      const clause = (m[0] || '').split(/eau\s+chaude|\becs\b|dpe|diagnostic|charges/i)[0];
+      if (!mode) mode = detectHeatingMode(clause);
+      if (!energy) energy = detectHeatingEnergy(clause);
+      if (mode && energy) break;
+    }
+
+    return formatHeatingType(mode, energy);
   }
 
   const AGENCY_ADDRESS_NOISE =
@@ -1463,6 +1625,7 @@
     const bedrooms = structured.bedrooms ?? parseBedrooms(`${rawTitle} ${bodyText.slice(0, 8000)}`);
     const floor = structured.floor || parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
     const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${analysisText}`);
+    const heating_type = parseHeatingFromText(`${rawTitle}\n${analysisText}`, structured);
     const dpe = parseDpeInfo(analysisText, structured);
     const property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structured, construction_year);
 
@@ -1549,6 +1712,7 @@
       dpe_date: null,
       floor,
       construction_year,
+      heating_type,
       has_balcony_or_terrace,
       has_elevator,
       has_parking,
@@ -1636,16 +1800,21 @@
       if (force) showFloatingBadge(null, 'Aucune annonce individuelle détectée sur cette page.');
       return;
     }
-    const key = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}`;
+    const key = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}|${payload.construction_year || ''}|${payload.heating_type || ''}`;
     if (!force && key === lastCapturedKey) return;
     lastCapturedKey = key;
     lastCapturedHasAddress = Boolean(payload.raw_address);
 
     chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
-      if (chrome.runtime.lastError) return;
+      if (chrome.runtime.lastError) {
+        lastCapturedKey = null;
+        return;
+      }
       if (resp?.ok) {
         showFloatingBadge(resp.data);
       } else {
+        // Libère le verrou pour permettre une nouvelle capture immédiate dès que le jeton / l'app est corrigé
+        lastCapturedKey = null;
         showFloatingBadge(
           null,
           `Impossible de joindre l'app Windows Maxence-Immo (${resp?.error || 'vérifiez qu’elle est ouverte et que le jeton correspond'}).`
@@ -1668,6 +1837,7 @@
     globalThis.__MAXENCE_TEST_EXPORT__ = {
       canonicalizeListingUrl,
       extractLeboncoinFromNextData,
+      extractFromNextData,
       parseLeboncoinAttribute,
       emptyStructuredResult,
       stripSimilarAdsSections,
@@ -1677,6 +1847,9 @@
       parseEnergyBill,
       parsePostalAndCommune,
       detectPropertyType,
+      parseConstructionYear,
+      parseHeatingFromText,
+      formatHeatingType,
     };
     return;
   }
@@ -1977,12 +2150,13 @@
       return { captcha: false, captured: false, reason: 'Annonce incomplète ou non exploitable' };
     }
 
-    lastCapturedKey = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}`;
+    lastCapturedKey = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}|${payload.construction_year || ''}|${payload.heating_type || ''}`;
     lastCapturedHasAddress = Boolean(payload.raw_address);
 
     return new Promise((resolve) => {
       chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
         if (chrome.runtime.lastError || !resp?.ok) {
+          lastCapturedKey = null;
           resolve({
             captcha: false,
             captured: false,

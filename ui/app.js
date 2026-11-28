@@ -1548,13 +1548,26 @@
            <strong>Candidats ADEME DPE détectés :</strong>
            <ul class="info-bullets" style="margin-top:4px;">
              ${l.geo.ademe_candidates
-               .slice(0, 4)
-               .map(
-                 (c) =>
-                   `<li><span class="mono">${esc(c.address_ban)}</span> — ${c.surface_m2} m² · DPE ${esc(c.dpe_letter)} (${c.conso_kwh ?? '?'} kWh) · concordance <strong>${c.match_score_pct} %</strong> ${
-                     c.walk_minutes_nearest != null ? `· ~${c.walk_minutes_nearest.toFixed(0)} min de ${esc(c.nearest_station_name)}` : ''
-                   }</li>`
-               )
+               .slice(0, 5)
+               .map((c) => {
+                 const yearPart = c.construction_year
+                   ? `Année ${c.construction_year}`
+                   : c.construction_period
+                     ? `Période ${esc(c.construction_period)}`
+                     : '';
+                 const heatPart = [c.heating_mode, c.heating_energy].filter(Boolean).map(esc).join(' · ');
+                 const gesPart = c.ges_letter ? `GES ${esc(c.ges_letter)}` : '';
+                 const extraMeta = [yearPart, heatPart, gesPart].filter(Boolean).join(' · ');
+                 const reasonsPart =
+                   Array.isArray(c.match_reasons) && c.match_reasons.length
+                     ? `<div style="font-size:11px;color:var(--ink-secondary);margin-top:2px;">Critères : ${c.match_reasons.map(esc).join(' · ')}</div>`
+                     : '';
+                 return `<li><span class="mono">${esc(c.address_ban)}</span> — ${c.surface_m2} m² · DPE ${esc(c.dpe_letter)} (${c.conso_kwh ?? '?'} kWh)${
+                   extraMeta ? ` · ${extraMeta}` : ''
+                 } · concordance <strong>${c.match_score_pct} %</strong> ${
+                   c.walk_minutes_nearest != null ? `· ~${c.walk_minutes_nearest.toFixed(0)} min de ${esc(c.nearest_station_name)}` : ''
+                 }${reasonsPart}</li>`;
+               })
                .join('')}
            </ul>
          </div>`
@@ -1568,6 +1581,8 @@
             <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
             <span class="tag ${l.is_valid_one_bedroom ? 'tag-ok' : 'tag-danger'}">${l.is_valid_one_bedroom ? '1 chambre validé' : 'Vérifier 1 chambre'}</span>
             ${l.dpe_letter ? `<span class="tag tag-neutral">DPE ${esc(l.dpe_letter)}${l.dpe_kwh ? ` (${l.dpe_kwh} kWh)` : ''}</span>` : ''}
+            ${l.construction_year ? `<span class="tag tag-neutral">Construit en ${esc(l.construction_year)}</span>` : ''}
+            ${l.heating_type ? `<span class="tag tag-neutral">Chauffage : ${esc(l.heating_type)}</span>` : ''}
           </div>
           <h2>${esc(l.title)}</h2>
           <div style="font-size:13px;color:var(--ink-secondary);">

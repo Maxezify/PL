@@ -522,10 +522,22 @@ pub struct AdemeCandidate {
     pub coord: CoordWgs84,
     pub surface_m2: f64,
     pub dpe_letter: String,
+    #[serde(default)]
+    pub ges_letter: Option<String>,
     pub conso_kwh: Option<f64>,
     pub ges_kg: Option<f64>,
     pub date_dpe: Option<String>,
     pub floor: Option<String>,
+    #[serde(default)]
+    pub construction_year: Option<u16>,
+    #[serde(default)]
+    pub construction_period: Option<String>,
+    #[serde(default)]
+    pub heating_energy: Option<String>,
+    #[serde(default)]
+    pub heating_mode: Option<String>,
+    #[serde(default)]
+    pub match_reasons: Vec<String>,
     pub match_score_pct: u8,
     pub walk_minutes_nearest: Option<f64>,
     pub nearest_station_name: Option<String>,
@@ -618,6 +630,8 @@ pub struct Listing {
     pub dpe_date: Option<String>,
     pub floor: Option<String>,
     pub construction_year: Option<u16>,
+    #[serde(default)]
+    pub heating_type: Option<String>,
     pub has_balcony_or_terrace: bool,
     pub has_elevator: Option<bool>,
     pub has_parking: bool,
@@ -673,6 +687,8 @@ pub struct IngestListingPayload {
     pub dpe_date: Option<String>,
     pub floor: Option<String>,
     pub construction_year: Option<u16>,
+    #[serde(default)]
+    pub heating_type: Option<String>,
     #[serde(default)]
     pub has_balcony_or_terrace: bool,
     pub has_elevator: Option<bool>,

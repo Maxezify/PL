@@ -260,47 +260,338 @@ pub async fn geocode_ban(client: &Client, query: &str, postal_code: Option<&str>
     })
 }
 
-/// API ADEME Open Data (`dpe03existant`) — Résolution d'adresse par n° DPE (13 car.) ou par empreinte DPE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeatingMode {
+    Individuel,
+    Collectif,
+    Mixte,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeatingEnergy {
+    Electricite,
+    Gaz,
+    ReseauUrbain,
+    Fioul,
+    Bois,
+    PompeAChaleur,
+}
+
+/// Normalise un libellé de chauffage portail ou ADEME en `(mode, énergie)`.
+pub fn parse_heating_profile(
+    raw_mode: Option<&str>,
+    raw_energy: Option<&str>,
+    raw_generator: Option<&str>,
+) -> (Option<HeatingMode>, Option<HeatingEnergy>) {
+    let combined = format!(
+        "{} {} {}",
+        raw_mode.unwrap_or(""),
+        raw_energy.unwrap_or(""),
+        raw_generator.unwrap_or("")
+    )
+    .to_lowercase();
+
+    if combined.trim().is_empty() {
+        return (None, None);
+    }
+
+    let mode = if combined.contains("mixte") {
+        Some(HeatingMode::Mixte)
+    } else if combined.contains("collectif")
+        || combined.contains("collective")
+        || combined.contains("commun")
+        || combined.contains("urbain")
+        || combined.contains("cpcu")
+        || combined.contains("réseau de chaleur")
+        || combined.contains("reseau de chaleur")
+    {
+        Some(HeatingMode::Collectif)
+    } else if combined.contains("individuel")
+        || combined.contains("individuelle")
+        || combined.contains("autonome")
+    {
+        Some(HeatingMode::Individuel)
+    } else {
+        None
+    };
+
+    let energy = if combined.contains("pompe à chaleur")
+        || combined.contains("pompe a chaleur")
+        || combined.contains("thermodynamique")
+        || combined.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "pac")
+    {
+        Some(HeatingEnergy::PompeAChaleur)
+    } else if combined.contains("urbain")
+        || combined.contains("réseau de chaleur")
+        || combined.contains("reseau de chaleur")
+        || combined.contains("cpcu")
+        || combined.contains("géothermie")
+        || combined.contains("geothermie")
+    {
+        Some(HeatingEnergy::ReseauUrbain)
+    } else if combined.contains("gaz")
+        || combined.contains("gpl")
+        || combined.contains("propane")
+        || combined.contains("butane")
+    {
+        Some(HeatingEnergy::Gaz)
+    } else if combined.contains("fioul") || combined.contains("fuel") || combined.contains("mazout") {
+        Some(HeatingEnergy::Fioul)
+    } else if combined.contains("bois")
+        || combined.contains("granul")
+        || combined.contains("pellet")
+        || combined.contains("poêle")
+        || combined.contains("poele")
+    {
+        Some(HeatingEnergy::Bois)
+    } else if combined.contains("électr")
+        || combined.contains("electr")
+        || combined.contains("convecteur")
+        || combined.contains("inertie")
+    {
+        Some(HeatingEnergy::Electricite)
+    } else {
+        None
+    };
+
+    (mode, energy)
+}
+
+/// Convertit une période de construction ADEME (`"avant 1948"`, `"1948-1974"`, `"après 2021"`) en intervalle `[min, max]`.
+pub fn parse_ademe_period(raw: &str) -> Option<(u16, u16)> {
+    let low = raw.trim().to_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    if low.contains("avant") {
+        let year = low
+            .split(|c: char| !c.is_ascii_digit())
+            .find_map(|tok| tok.parse::<u16>().ok())?;
+        return Some((1600, year.saturating_sub(1)));
+    }
+    if low.contains("après") || low.contains("apres") {
+        let year = low
+            .split(|c: char| !c.is_ascii_digit())
+            .find_map(|tok| tok.parse::<u16>().ok())?;
+        return Some((year.saturating_add(1), 2035));
+    }
+    let years: Vec<u16> = low
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|tok| {
+            if tok.len() == 4 {
+                tok.parse::<u16>().ok()
+            } else {
+                None
+            }
+        })
+        .collect();
+    if years.len() >= 2 && years[0] <= years[1] {
+        Some((years[0], years[1]))
+    } else if years.len() == 1 {
+        Some((years[0], years[0]))
+    } else {
+        None
+    }
+}
+
+fn parse_positive_floor_number(raw: &str) -> Option<u8> {
+    let low = raw.trim().to_lowercase();
+    if low.is_empty() || low.contains("rdc") || low.contains("rez") {
+        return None;
+    }
+    let digits: String = low
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u8>().ok().filter(|&n| n >= 1 && n <= 40)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AdemeQueryParams<'a> {
+    pub dpe_number: Option<&'a str>,
+    pub postal_code: &'a str,
+    pub surface_m2: f64,
+    pub dpe_letter: Option<&'a str>,
+    pub dpe_kwh: Option<f64>,
+    pub ges_letter: Option<&'a str>,
+    pub ges_kg: Option<f64>,
+    pub construction_year: Option<u16>,
+    pub heating_type: Option<&'a str>,
+    pub floor: Option<&'a str>,
+}
+
+/// Score un candidat ADEME par rapport aux caractéristiques connues de l'annonce
+/// (DPE kWh, GES, surface, année/période de construction, chauffage énergie+mode, étage).
+pub fn score_ademe_candidate(
+    params: &AdemeQueryParams<'_>,
+    cand_surface: f64,
+    cand_kwh: Option<f64>,
+    cand_ges: Option<f64>,
+    cand_year: Option<u16>,
+    cand_period: Option<&str>,
+    cand_heat_mode: Option<&str>,
+    cand_heat_energy: Option<&str>,
+    cand_heat_gen: Option<&str>,
+    cand_floor_num: Option<u8>,
+) -> (u8, Vec<String>) {
+    let mut reasons = Vec::new();
+    if params.dpe_number.filter(|s| s.trim().len() >= 10).is_some() {
+        reasons.push("Numéro DPE officiel exact".to_string());
+        return (100, reasons);
+    }
+
+    let mut score: i32 = 50;
+
+    if let (Some(k1), Some(k2)) = (params.dpe_kwh, cand_kwh) {
+        if (k1 - k2).abs() <= 1.0 {
+            score += 22;
+            reasons.push(format!("Conso {:.0} kWh ✓", k2));
+        } else if (k1 - k2).abs() <= 2.5 {
+            score += 14;
+            reasons.push(format!("Conso ~{:.0} kWh", k2));
+        }
+    }
+    if let (Some(g1), Some(g2)) = (params.ges_kg, cand_ges) {
+        if (g1 - g2).abs() <= 1.0 {
+            score += 10;
+            reasons.push(format!("GES {:.0} kg ✓", g2));
+        }
+    }
+    if (params.surface_m2 - cand_surface).abs() <= 0.5 {
+        score += 8;
+        reasons.push(format!("Surface {:.1} m² ✓", cand_surface));
+    }
+
+    // 1. Croisement année / période de construction
+    if let Some(y1) = params.construction_year {
+        if let Some(y2) = cand_year {
+            let diff = y1.abs_diff(y2);
+            if diff <= 2 {
+                score += 14;
+                reasons.push(format!("Année {} ✓", y2));
+            } else if diff <= 5 {
+                score += 6;
+                reasons.push(format!("Année ~{}", y2));
+            } else if diff >= 12 {
+                score -= 18;
+                reasons.push(format!("Année {} ≠ {}", y2, y1));
+            }
+        } else if let Some(per) = cand_period {
+            if let Some((lo, hi)) = parse_ademe_period(per) {
+                if y1 >= lo.saturating_sub(2) && y1 <= hi.saturating_add(2) {
+                    score += 10;
+                    reasons.push(format!("Période {} ✓", per));
+                } else if y1 + 10 < lo || y1 > hi + 10 {
+                    score -= 15;
+                    reasons.push(format!("Période {} ≠ {}", per, y1));
+                }
+            }
+        }
+    }
+
+    // 2. Croisement système de chauffage (énergie + mode individuel/collectif)
+    if let Some(listing_heat) = params.heating_type.filter(|s| !s.trim().is_empty()) {
+        let (l_mode, l_energy) = parse_heating_profile(Some(listing_heat), None, None);
+        let (c_mode, c_energy) = parse_heating_profile(cand_heat_mode, cand_heat_energy, cand_heat_gen);
+
+        if let (Some(le), Some(ce)) = (l_energy, c_energy) {
+            if le == ce {
+                score += 12;
+                reasons.push(format!(
+                    "Énergie {} ✓",
+                    cand_heat_energy.unwrap_or("compatible")
+                ));
+            } else if matches!(
+                (le, ce),
+                (HeatingEnergy::PompeAChaleur, HeatingEnergy::Electricite)
+                    | (HeatingEnergy::Electricite, HeatingEnergy::PompeAChaleur)
+            ) {
+                score += 6;
+                reasons.push("Énergie électrique/PAC ✓".to_string());
+            } else {
+                score -= 20;
+                reasons.push(format!(
+                    "Énergie {} ≠ annonce",
+                    cand_heat_energy.unwrap_or("différente")
+                ));
+            }
+        }
+
+        if let (Some(lm), Some(cm)) = (l_mode, c_mode) {
+            if lm == cm {
+                score += 8;
+                reasons.push(format!(
+                    "Chauffage {} ✓",
+                    cand_heat_mode.unwrap_or("compatible")
+                ));
+            } else if lm != HeatingMode::Mixte && cm != HeatingMode::Mixte {
+                score -= 12;
+                reasons.push(format!(
+                    "Mode {} ≠ annonce",
+                    cand_heat_mode.unwrap_or("différent")
+                ));
+            }
+        }
+    }
+
+    // 3. Étage (uniquement si ADEME fournit un étage strictement > 0, car ADEME laisse souvent 0 par défaut)
+    if let (Some(lf), Some(cf)) = (params.floor.and_then(parse_positive_floor_number), cand_floor_num.filter(|&n| n > 0)) {
+        if lf == cf {
+            score += 8;
+            reasons.push(format!("Étage {} ✓", cf));
+        } else {
+            score -= 8;
+            reasons.push(format!("Étage {} ≠ {}", cf, lf));
+        }
+    }
+
+    (score.clamp(0, 100) as u8, reasons)
+}
+
+/// API ADEME Open Data (`dpe03existant`) — Résolution d'adresse par n° DPE (13 car.) ou par empreinte DPE
+/// croisée avec année/période de construction, chauffage (énergie + mode), GES et étage.
 pub async fn search_ademe_dpe_candidates(
     client: &Client,
-    dpe_number: Option<&str>,
-    postal_code: &str,
-    surface_m2: f64,
-    dpe_letter: Option<&str>,
-    dpe_kwh: Option<f64>,
-    ges_kg: Option<f64>,
+    params: &AdemeQueryParams<'_>,
     stations: &[Station],
     walking_speed_kmh: f64,
 ) -> Vec<AdemeCandidate> {
     let mut qs_parts = Vec::new();
-    if let Some(num) = dpe_number.filter(|s| s.trim().len() >= 10) {
+    if let Some(num) = params.dpe_number.filter(|s| s.trim().len() >= 10) {
         qs_parts.push(format!("numero_dpe:\"{}\"", num.trim()));
     } else {
-        if postal_code.len() != 5 {
+        if params.postal_code.len() != 5 {
             return Vec::new();
         }
         // Sans valeur kWh ni lettre DPE, le croisement serait trop bruité
-        if dpe_kwh.is_none() && dpe_letter.is_none() {
+        if params.dpe_kwh.is_none() && params.dpe_letter.is_none() {
             return Vec::new();
         }
-        qs_parts.push(format!("code_postal_ban:{}", postal_code));
+        qs_parts.push(format!("code_postal_ban:{}", params.postal_code));
         qs_parts.push("type_batiment:appartement".to_string());
-        if surface_m2 > 10.0 {
-            let s_min = (surface_m2 - 1.5).max(10.0);
-            let s_max = surface_m2 + 1.5;
+        if params.surface_m2 > 10.0 {
+            let s_min = (params.surface_m2 - 1.5).max(10.0);
+            let s_max = params.surface_m2 + 1.5;
             qs_parts.push(format!("surface_habitable_logement:[{:.1} TO {:.1}]", s_min, s_max));
         }
-        if let Some(letter) = dpe_letter.filter(|l| l.len() == 1) {
+        if let Some(letter) = params.dpe_letter.filter(|l| l.len() == 1) {
             qs_parts.push(format!("etiquette_dpe:{}", letter.to_uppercase()));
         }
-        if let Some(kwh) = dpe_kwh.filter(|&k| k > 10.0) {
+        if let Some(ges_let) = params.ges_letter.filter(|l| l.len() == 1) {
+            let gl = ges_let.to_uppercase();
+            if matches!(gl.as_str(), "A" | "B" | "C" | "D" | "E" | "F" | "G") {
+                qs_parts.push(format!("etiquette_ges:{}", gl));
+            }
+        }
+        if let Some(kwh) = params.dpe_kwh.filter(|&k| k > 10.0) {
             qs_parts.push(format!(
                 "conso_5_usages_par_m2_ep:[{:.0} TO {:.0}]",
                 (kwh - 2.0).max(0.0),
                 kwh + 2.0
             ));
         }
-        if let Some(ges) = ges_kg.filter(|&g| g >= 0.0) {
+        if let Some(ges) = params.ges_kg.filter(|&g| g >= 0.0) {
             qs_parts.push(format!(
                 "emission_ges_5_usages_par_m2:[{:.0} TO {:.0}]",
                 (ges - 2.0).max(0.0),
@@ -311,7 +602,7 @@ pub async fn search_ademe_dpe_candidates(
 
     let qs = qs_parts.join(" AND ");
     let url = format!(
-        "https://data.ademe.fr/data-fair/api/v1/datasets/dpe03existant/lines?size=8&qs={}&select=numero_dpe,adresse_ban,code_postal_ban,_geopoint,surface_habitable_logement,etiquette_dpe,conso_5_usages_par_m2_ep,emission_ges_5_usages_par_m2,date_etablissement_dpe,numero_etage_appartement",
+        "https://data.ademe.fr/data-fair/api/v1/datasets/dpe03existant/lines?size=20&qs={}&select=numero_dpe,adresse_ban,code_postal_ban,_geopoint,surface_habitable_logement,etiquette_dpe,etiquette_ges,conso_5_usages_par_m2_ep,emission_ges_5_usages_par_m2,date_etablissement_dpe,numero_etage_appartement,annee_construction,periode_construction,type_energie_principale_chauffage,type_installation_chauffage,type_generateur_chauffage_principal",
         urlencoding::encode(&qs)
     );
 
@@ -349,26 +640,46 @@ pub async fn search_ademe_dpe_candidates(
         let cand_ges = row
             .get("emission_ges_5_usages_par_m2")
             .and_then(|v| v.as_f64());
+        let cand_year = row
+            .get("annee_construction")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+            .and_then(|y| u16::try_from(y).ok())
+            .filter(|&y| (1600..=2035).contains(&y));
+        let cand_period = row
+            .get("periode_construction")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let cand_heat_energy = row
+            .get("type_energie_principale_chauffage")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let cand_heat_mode = row
+            .get("type_installation_chauffage")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let cand_heat_gen = row
+            .get("type_generateur_chauffage_principal")
+            .and_then(|v| v.as_str());
+        let cand_floor_str = row
+            .get("numero_etage_appartement")
+            .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())));
+        let cand_floor_num = cand_floor_str.as_deref().and_then(parse_positive_floor_number);
 
-        // Calcul d'un score de concordance transparent (0..100)
-        let mut match_score: i32 = if dpe_number.is_some() { 100 } else { 55 };
-        if dpe_number.is_none() {
-            if let (Some(k1), Some(k2)) = (dpe_kwh, cand_kwh) {
-                if (k1 - k2).abs() <= 1.0 {
-                    match_score += 25;
-                } else if (k1 - k2).abs() <= 2.5 {
-                    match_score += 15;
-                }
-            }
-            if let (Some(g1), Some(g2)) = (ges_kg, cand_ges) {
-                if (g1 - g2).abs() <= 1.0 {
-                    match_score += 12;
-                }
-            }
-            if (surface_m2 - cand_surface).abs() <= 0.5 {
-                match_score += 8;
-            }
-        }
+        let (match_score_pct, match_reasons) = score_ademe_candidate(
+            params,
+            cand_surface,
+            cand_kwh,
+            cand_ges,
+            cand_year,
+            cand_period.as_deref(),
+            cand_heat_mode.as_deref(),
+            cand_heat_energy.as_deref(),
+            cand_heat_gen,
+            cand_floor_num,
+        );
 
         let (nearest_name, walk_min) = find_nearest_station(coord, stations)
             .map(|(st, dist_m)| {
@@ -391,7 +702,7 @@ pub async fn search_ademe_dpe_candidates(
             postal_code: row
                 .get("code_postal_ban")
                 .and_then(|v| v.as_str())
-                .unwrap_or(postal_code)
+                .unwrap_or(params.postal_code)
                 .to_string(),
             coord,
             surface_m2: cand_surface,
@@ -400,22 +711,37 @@ pub async fn search_ademe_dpe_candidates(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            ges_letter: row
+                .get("etiquette_ges")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_uppercase())
+                .filter(|s| !s.is_empty()),
             conso_kwh: cand_kwh,
             ges_kg: cand_ges,
             date_dpe: row
                 .get("date_etablissement_dpe")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
-            floor: row
-                .get("numero_etage_appartement")
-                .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string()))),
-            match_score_pct: match_score.clamp(0, 100) as u8,
+            floor: cand_floor_str,
+            construction_year: cand_year,
+            construction_period: cand_period,
+            heating_energy: cand_heat_energy,
+            heating_mode: cand_heat_mode,
+            match_reasons,
+            match_score_pct,
             walk_minutes_nearest: walk_min,
             nearest_station_name: nearest_name,
         });
     }
 
     out.sort_by(|a, b| b.match_score_pct.cmp(&a.match_score_pct));
+    // Élimine les candidats clairement contredits par l'année de construction ou le chauffage quand de meilleurs candidats existent
+    if let Some(best_score) = out.first().map(|c| c.match_score_pct) {
+        if best_score >= 60 {
+            out.retain(|c| c.match_score_pct >= 45 || best_score.saturating_sub(c.match_score_pct) < 20);
+        }
+    }
+    out.truncate(8);
     out
 }
 
@@ -473,18 +799,19 @@ pub async fn resolve_listing_geo(
 ) -> GeoResolution {
     // Niveau 1 : Coordonnées exactes ou adresse complète explicite ou numéro DPE 13 chiffres
     if let Some(dpe_num) = payload.dpe_number.as_deref().filter(|s| s.trim().len() >= 10) {
-        let cands = search_ademe_dpe_candidates(
-            client,
-            Some(dpe_num),
-            &payload.postal_code,
-            payload.surface_m2,
-            payload.dpe_letter.as_deref(),
-            payload.dpe_kwh,
-            payload.ges_kg,
-            stations,
-            walking_speed_kmh,
-        )
-        .await;
+        let params = AdemeQueryParams {
+            dpe_number: Some(dpe_num),
+            postal_code: &payload.postal_code,
+            surface_m2: payload.surface_m2,
+            dpe_letter: payload.dpe_letter.as_deref(),
+            dpe_kwh: payload.dpe_kwh,
+            ges_letter: payload.ges_letter.as_deref(),
+            ges_kg: payload.ges_kg,
+            construction_year: payload.construction_year,
+            heating_type: payload.heating_type.as_deref(),
+            floor: payload.floor.as_deref(),
+        };
+        let cands = search_ademe_dpe_candidates(client, &params, stations, walking_speed_kmh).await;
         if let Some(best) = cands.first() {
             return build_resolved_geo(
                 client,
@@ -555,19 +882,20 @@ pub async fn resolve_listing_geo(
         }
     }
 
-    // Niveau 2 : Croisement Open Data ADEME DPE (si kWh ou lettre + surface)
-    let mut cands = search_ademe_dpe_candidates(
-        client,
-        None,
-        &payload.postal_code,
-        payload.surface_m2,
-        payload.dpe_letter.as_deref(),
-        payload.dpe_kwh,
-        payload.ges_kg,
-        stations,
-        walking_speed_kmh,
-    )
-    .await;
+    // Niveau 2 : Croisement Open Data ADEME DPE (DPE + GES + surface + année construction + chauffage + étage)
+    let params = AdemeQueryParams {
+        dpe_number: None,
+        postal_code: &payload.postal_code,
+        surface_m2: payload.surface_m2,
+        dpe_letter: payload.dpe_letter.as_deref(),
+        dpe_kwh: payload.dpe_kwh,
+        ges_letter: payload.ges_letter.as_deref(),
+        ges_kg: payload.ges_kg,
+        construction_year: payload.construction_year,
+        heating_type: payload.heating_type.as_deref(),
+        floor: payload.floor.as_deref(),
+    };
+    let mut cands = search_ademe_dpe_candidates(client, &params, stations, walking_speed_kmh).await;
 
     // Si le portail (ex. Leboncoin / SeLoger) fournit une zone approximative, on s'en sert pour départager les candidats ADEME
     if let Some(approx_c) = valid_payload_coord {
@@ -583,6 +911,7 @@ pub async fn resolve_listing_geo(
                     let dist = haversine_meters(approx_c, c.coord);
                     if dist <= 500.0 {
                         c.match_score_pct = c.match_score_pct.saturating_add(8).min(99);
+                        c.match_reasons.push("Dans le cercle portail ≤500 m ✓".to_string());
                     }
                 }
                 cands.sort_by(|a, b| b.match_score_pct.cmp(&a.match_score_pct));
@@ -590,7 +919,13 @@ pub async fn resolve_listing_geo(
         }
     }
 
-    if cands.len() == 1 || (cands.len() >= 2 && cands[0].match_score_pct >= 85 && same_building(&cands)) {
+    let dominant_match = cands.len() >= 2
+        && cands[0].match_score_pct >= 82
+        && cands[0].match_score_pct >= cands[1].match_score_pct.saturating_add(18);
+    if (cands.len() == 1 && cands[0].match_score_pct >= 55)
+        || (cands.len() >= 2 && cands[0].match_score_pct >= 85 && same_building(&cands))
+        || dominant_match
+    {
         let best = &cands[0];
         return build_resolved_geo(
             client,
@@ -918,5 +1253,64 @@ mod tests {
             "ign_bdtopo-valhalla@48.82260,2.55040",
             &new_poly
         ));
+    }
+
+    #[test]
+    fn ademe_scoring_disambiguates_by_construction_year_and_heating() {
+        assert_eq!(parse_ademe_period("avant 1948"), Some((1600, 1947)));
+        assert_eq!(parse_ademe_period("1948-1974"), Some((1948, 1974)));
+        assert_eq!(parse_ademe_period("après 2021"), Some((2022, 2035)));
+
+        assert_eq!(
+            parse_heating_profile(Some("Collectif · Gaz naturel"), None, None),
+            (Some(HeatingMode::Collectif), Some(HeatingEnergy::Gaz))
+        );
+        assert_eq!(
+            parse_heating_profile(Some("individuel"), Some("Électricité"), None),
+            (Some(HeatingMode::Individuel), Some(HeatingEnergy::Electricite))
+        );
+
+        let params = AdemeQueryParams {
+            postal_code: "93100",
+            surface_m2: 40.5,
+            dpe_letter: Some("D"),
+            dpe_kwh: Some(210.0),
+            ges_letter: Some("C"),
+            construction_year: Some(1960),
+            heating_type: Some("Collectif · Gaz"),
+            floor: Some("3e étage"),
+            ..Default::default()
+        };
+
+        // Candidat exact : 1960, collectif gaz naturel, 3e étage
+        let (good_score, good_reasons) = score_ademe_candidate(
+            &params,
+            40.5,
+            Some(210.0),
+            None,
+            Some(1960),
+            Some("1948-1974"),
+            Some("collectif"),
+            Some("Gaz naturel"),
+            None,
+            Some(3),
+        );
+        // Candidat trompeur : 2015, individuel électrique, 1er étage
+        let (bad_score, _) = score_ademe_candidate(
+            &params,
+            40.5,
+            Some(210.0),
+            None,
+            Some(2015),
+            Some("2013-2021"),
+            Some("individuel"),
+            Some("Électricité"),
+            None,
+            Some(1),
+        );
+
+        assert!(good_score >= 90, "good_score={} reasons={:?}", good_score, good_reasons);
+        assert!(bad_score <= 45, "bad_score={}", bad_score);
+        assert!(good_score >= bad_score + 40);
     }
 }
