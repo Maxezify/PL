@@ -93,6 +93,50 @@ pub fn find_nearest_station<'a>(coord: CoordWgs84, stations: &'a [Station]) -> O
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
 }
 
+/// Vérifie qu'un isochrone mis en cache en base correspond bien aux coordonnées actuelles de la gare.
+/// Évite d'afficher un ancien polygone décalé après correction des coordonnées (ex. Villiers-Champigny-Bry, Champigny Centre).
+pub fn is_cached_isochrone_valid_for_station(
+    station_id: &str,
+    center: CoordWgs84,
+    cached_source: &str,
+    geojson_val: &Value,
+) -> bool {
+    if !point_in_isochrone(center, geojson_val) {
+        return false;
+    }
+    if let Some((_, coords_part)) = cached_source.split_once('@') {
+        if let Some((lat_s, lon_s)) = coords_part.split_once(',') {
+            if let (Ok(lat), Ok(lon)) = (lat_s.trim().parse::<f64>(), lon_s.trim().parse::<f64>()) {
+                return haversine_meters(center, CoordWgs84 { lat, lon }) <= 35.0;
+            }
+        }
+        return false;
+    }
+    // Cache hérité sans balise `@lat,lon` (antérieur à v0.2.10) : invalider pour les gares recalées de > 75 m.
+    const MOVED_LEGACY_STATIONS: &[&str] = &[
+        "villiers-champigny-bry",
+        "champigny-centre",
+        "coteaux-beauclair",
+        "val-de-fontenay",
+        "mairie-de-vitry-sur-seine",
+        "chelles",
+        "la-dhuys",
+        "porte-de-vincennes",
+        "liberte",
+        "montreuil-hopital",
+        "noisy-champs",
+        "boissy-saint-leger",
+        "croix-de-chavaux",
+        "maisons-alfort-stade",
+        "bussy-saint-georges",
+        "le-vert-de-maisons",
+        "serge-gainsbourg",
+        "maisons-alfort-les-juilliottes",
+        "charenton-ecoles",
+    ];
+    !MOVED_LEGACY_STATIONS.contains(&station_id)
+}
+
 /// API IGN Géoplateforme — Isochrone piéton réel (BD TOPO®).
 pub async fn fetch_ign_pedestrian_isochrone(
     client: &Client,
@@ -109,7 +153,10 @@ pub async fn fetch_ign_pedestrian_isochrone(
             if resp.status().is_success() {
                 if let Ok(body) = resp.json::<Value>().await {
                     if let Some(geom) = body.get("geometry").cloned() {
-                        return Ok((geom, format!("ign_{}", resource)));
+                        return Ok((
+                            geom,
+                            format!("ign_{}@{:.5},{:.5}", resource, center.lat, center.lon),
+                        ));
                     }
                 }
             }
@@ -687,6 +734,45 @@ async fn build_resolved_geo(
     }
 }
 
+/// Recalcule la gare la plus proche et l'itinéraire piéton d'un bien déjà géocodé
+/// (utile après recalage des coordonnées officielles des gares GPE / Métro).
+pub async fn refresh_geo_nearest_station(
+    client: &Client,
+    geo: &mut GeoResolution,
+    stations: &[Station],
+    walking_speed_kmh: f64,
+    max_walk_minutes: u8,
+) -> bool {
+    let Some(coord) = geo.coord else {
+        return false;
+    };
+    let Some((st, _)) = find_nearest_station(coord, stations) else {
+        return false;
+    };
+
+    let station_changed = geo.nearest_station_id.as_deref() != Some(st.id.as_str());
+    let route = fetch_ign_pedestrian_route(client, coord, st.coord, walking_speed_kmh).await;
+    let dist_changed = geo
+        .walk_distance_m
+        .map(|old_m| old_m.abs_diff(route.distance_m) >= 40)
+        .unwrap_or(true);
+
+    if !station_changed && !dist_changed {
+        return false;
+    }
+
+    geo.nearest_station_id = Some(st.id.clone());
+    geo.nearest_station_name = Some(st.name.clone());
+    geo.nearest_station_lines = st.lines.clone();
+    geo.walk_minutes = Some(route.duration_min);
+    geo.walk_distance_m = Some(route.distance_m);
+    geo.walk_minutes_min = Some(route.duration_min);
+    geo.walk_minutes_max = Some(route.duration_min);
+    geo.within_10_min = Some(route.duration_min <= max_walk_minutes as f64);
+    geo.route_geojson = route.geometry;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,5 +807,48 @@ mod tests {
         assert!(point_in_isochrone(center, &poly));
         let far = CoordWgs84 { lat: 48.8700, lon: 2.5200 };
         assert!(!point_in_isochrone(far, &poly));
+    }
+
+    #[test]
+    fn rejects_stale_cached_isochrone_after_station_relocation() {
+        let new_vcb = CoordWgs84 {
+            lat: 48.823987,
+            lon: 2.526383,
+        };
+        let old_vcb = CoordWgs84 {
+            lat: 48.8226,
+            lon: 2.5504,
+        };
+        let old_poly = fallback_isochrone_polygon(old_vcb, 680.0);
+        let new_poly = fallback_isochrone_polygon(new_vcb, 680.0);
+
+        // Ancien polygone centré 1,76 km trop à l'est : rejeté
+        assert!(!is_cached_isochrone_valid_for_station(
+            "villiers-champigny-bry",
+            new_vcb,
+            "ign_bdtopo-valhalla",
+            &old_poly
+        ));
+        // Cache hérité sans balise @lat,lon sur gare déplacée : rejeté
+        assert!(!is_cached_isochrone_valid_for_station(
+            "villiers-champigny-bry",
+            new_vcb,
+            "ign_bdtopo-valhalla",
+            &new_poly
+        ));
+        // Nouveau cache balisé avec les coordonnées exactes : accepté
+        assert!(is_cached_isochrone_valid_for_station(
+            "villiers-champigny-bry",
+            new_vcb,
+            "ign_bdtopo-valhalla@48.82399,2.52638",
+            &new_poly
+        ));
+        // Cache balisé avec anciennes coordonnées : rejeté
+        assert!(!is_cached_isochrone_valid_for_station(
+            "villiers-champigny-bry",
+            new_vcb,
+            "ign_bdtopo-valhalla@48.82260,2.55040",
+            &new_poly
+        ));
     }
 }

@@ -1044,7 +1044,7 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
 name = "maxence-immo-domain"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "maxence-immo-finance"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "chrono",
  "maxence-immo-domain",
@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "maxence-immo-geo"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "geo",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "maxence-immo-scoring"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "chrono",
  "maxence-immo-domain",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "maxence-immo-server"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "axum",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "maxence-immo-storage"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "chrono",

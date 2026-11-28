@@ -19,8 +19,8 @@ use maxence_immo_finance::{
     compute_all_envelopes, compute_property_plan, dossier::render_feasibility_dossier_html,
 };
 use maxence_immo_geo::{
-    build_http_client, fetch_ign_pedestrian_isochrone, resolve_listing_geo,
-    stations::default_east_paris_stations,
+    build_http_client, fetch_ign_pedestrian_isochrone, is_cached_isochrone_valid_for_station,
+    refresh_geo_nearest_station, resolve_listing_geo, stations::default_east_paris_stations,
 };
 use maxence_immo_scoring::{
     compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom, is_strict_duplicate,
@@ -107,8 +107,19 @@ impl AppState {
                 .collect();
             for st in &mut stations {
                 if let Some(c) = map.get(&st.id) {
-                    st.isochrone_10m_geojson = Some(c.isochrone_10m_geojson.clone());
-                    st.isochrone_source = c.source.clone();
+                    if is_cached_isochrone_valid_for_station(
+                        &st.id,
+                        st.coord,
+                        &c.source,
+                        &c.isochrone_10m_geojson,
+                    ) {
+                        st.isochrone_10m_geojson = Some(c.isochrone_10m_geojson.clone());
+                        st.isochrone_source = c.source.clone();
+                    } else {
+                        st.isochrone_10m_geojson =
+                            Some(maxence_immo_geo::fallback_isochrone_polygon(st.coord, 680.0));
+                        st.isochrone_source = "estimation_locale".to_string();
+                    }
                 } else {
                     st.isochrone_10m_geojson =
                         Some(maxence_immo_geo::fallback_isochrone_polygon(st.coord, 680.0));
@@ -1947,6 +1958,20 @@ async fn api_reclassify_all_listings(
                 estimate_annual_property_tax(&tax_info, &listing.postal_code, listing.surface_m2);
             listing.annual_property_tax = Some(Decimal::from(est_annual));
             changed = true;
+        }
+
+        if listing.geo.coord.is_some() {
+            if refresh_geo_nearest_station(
+                &state.http,
+                &mut listing.geo,
+                &stations,
+                profile.walking_speed_kmh,
+                profile.max_walk_minutes,
+            )
+            .await
+            {
+                changed = true;
+            }
         }
 
         if changed {
