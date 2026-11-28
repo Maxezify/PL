@@ -6,16 +6,201 @@ use maxence_immo_domain::{
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
-/// Génère une empreinte robuste pour dédupliquer le même bien publié dans plusieurs agences.
+/// Génère une empreinte discriminative pour indexer un bien (code postal, surface exacte au dixième, pièces, DPE, tranche de prix).
 pub fn compute_dedup_fingerprint(postal_code: &str, surface_m2: f64, rooms: Option<u8>, dpe: Option<&str>) -> String {
     let cp = postal_code.trim();
-    let surf_bucket = (surface_m2 / 2.0).round() as i32 * 2;
+    let surf_tenths = (surface_m2 * 10.0).round() as i32;
     let r = rooms.unwrap_or(2);
     let dpe_norm = dpe
         .map(|s| s.trim().to_uppercase())
         .filter(|s| s.len() == 1)
         .unwrap_or_else(|| "X".to_string());
-    format!("{}:{}:{}p:{}", cp, surf_bucket, r, dpe_norm)
+    format!("{}:{}:{}p:{}", cp, surf_tenths, r, dpe_norm)
+}
+
+fn normalize_floor_token(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim().to_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if s.contains("rdc") || s.contains("rez-de-chauss") || s.contains("rez de chauss") || s == "0" {
+        return Some("0".to_string());
+    }
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits)
+    }
+}
+
+fn addresses_conflict(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(sa), Some(sb)) = (a.map(str::trim), b.map(str::trim)) else {
+        return false;
+    };
+    if sa.len() < 4 || sb.len() < 4 {
+        return false;
+    }
+    let tokens = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| {
+                w.len() >= 3
+                    && !matches!(
+                        *w,
+                        "rue"
+                            | "avenue"
+                            | "ave"
+                            | "boulevard"
+                            | "allée"
+                            | "allee"
+                            | "impasse"
+                            | "place"
+                            | "chemin"
+                            | "route"
+                            | "villa"
+                            | "square"
+                            | "cours"
+                            | "les"
+                            | "des"
+                            | "sur"
+                            | "sous"
+                            | "marne"
+                            | "paris"
+                            | "noisy"
+                            | "grand"
+                            | "sec"
+                            | "champs"
+                    )
+            })
+            .map(String::from)
+            .collect()
+    };
+    let ta = tokens(sa);
+    let tb = tokens(sb);
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    // Conflit avéré si aucun mot distinctif de rue/quartier n'est partagé
+    !ta.iter().any(|w| tb.contains(w))
+}
+
+fn addresses_match(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(sa), Some(sb)) = (a.map(str::trim), b.map(str::trim)) else {
+        return false;
+    };
+    sa.len() >= 4 && sb.len() >= 4 && !addresses_conflict(Some(sa), Some(sb))
+}
+
+/// Vérifie de manière stricte si une annonce entrante (avec une URL différente) est réellement
+/// un doublon physique d'une annonce déjà en base (ex: même bien publié par deux agences ou sur
+/// deux portails), sans jamais fusionner deux appartements distincts du même code postal.
+pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) -> bool {
+    // 1. Numéro DPE ADEME (13 caractères) identique = même logement à 100 %
+    if let (Some(a), Some(b)) = (
+        existing.dpe_number.as_deref().map(str::trim).filter(|s| s.len() >= 10),
+        incoming.dpe_number.as_deref().map(str::trim).filter(|s| s.len() >= 10),
+    ) {
+        if a.eq_ignore_ascii_case(b) {
+            return true;
+        }
+        // Deux numéros DPE officiels différents = deux logements distincts garantis
+        return false;
+    }
+
+    // 2. Même code postal valide & même type d'opération (ne jamais fusionner Ancien et Neuf/BRS)
+    let cp_a = existing.postal_code.trim();
+    let cp_b = incoming.postal_code.trim();
+    if cp_a.len() != 5 || cp_a != cp_b {
+        return false;
+    }
+    if existing.property_type != incoming.property_type {
+        return false;
+    }
+
+    // 3. Même nombre de pièces (si connu sur les deux)
+    if let (Some(ra), Some(rb)) = (existing.rooms, incoming.rooms) {
+        if ra != rb {
+            return false;
+        }
+    }
+
+    // 4. Surface quasi-identique (±0,5 m² max)
+    if (existing.surface_m2 - incoming.surface_m2).abs() > 0.55 {
+        return false;
+    }
+
+    // 5. Prix cohérent (±4 % max d'écart d'honoraires entre agences)
+    let pa = existing.price.to_f64().unwrap_or(0.0);
+    let pb = incoming.price.to_f64().unwrap_or(0.0);
+    if pa <= 0.0 || pb <= 0.0 {
+        return false;
+    }
+    let price_diff_pct = ((pa - pb).abs() / pa.max(pb)) * 100.0;
+    if price_diff_pct > 4.0 {
+        return false;
+    }
+
+    // 6. Étages et adresses ne doivent jamais se contredire
+    if let (Some(fa), Some(fb)) = (
+        normalize_floor_token(existing.floor.as_deref()),
+        normalize_floor_token(incoming.floor.as_deref()),
+    ) {
+        if fa != fb {
+            return false;
+        }
+    }
+    if addresses_conflict(existing.raw_address.as_deref(), incoming.raw_address.as_deref()) {
+        return false;
+    }
+
+    let same_portal = existing
+        .source_portal
+        .trim()
+        .eq_ignore_ascii_case(incoming.source_portal.trim());
+
+    // 7. En Neuf / TVA 5,5 % / BRS, un programme comporte plusieurs lots identiques :
+    //    ne jamais fusionner deux URLs différentes du même portail !
+    if existing.property_type != maxence_immo_domain::PropertyType::Ancien && same_portal {
+        return false;
+    }
+
+    // 8. Exiger une lettre DPE connue et identique (jamais fusionner deux DPE inconnus sur le seul CP+m²)
+    let dpe_a = existing
+        .dpe_letter
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| s.len() == 1);
+    let dpe_b = incoming
+        .dpe_letter
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| s.len() == 1);
+    let dpe_exact = match (&dpe_a, &dpe_b) {
+        (Some(a), Some(b)) if a == b => true,
+        (Some(_), Some(_)) => return false,
+        _ => false,
+    };
+
+    let kwh_exact = match (existing.dpe_kwh, incoming.dpe_kwh) {
+        (Some(ka), Some(kb)) => {
+            if (ka - kb).abs() > 3.0 {
+                return false;
+            }
+            true
+        }
+        _ => false,
+    };
+    let addr_match = addresses_match(existing.raw_address.as_deref(), incoming.raw_address.as_deref());
+
+    // Fusion autorisée uniquement avec une preuve forte d'identité commune :
+    // - inter-portails (ex: SeLoger vs Leboncoin) + DPE connu identique (ou adresse identique)
+    // - ou même portail Ancien + DPE kWh identique (ou adresse identique + DPE identique)
+    if !same_portal {
+        dpe_exact || addr_match
+    } else {
+        (dpe_exact && (kwh_exact || addr_match)) || (addr_match && price_diff_pct <= 1.5)
+    }
 }
 
 /// Vérifie rigoureusement le critère « 1 chambre » (T2 véritable).
@@ -518,4 +703,228 @@ pub fn compute_dvf_diff_pct(price: Decimal, surface_m2: f64, local_median_m2: De
     let price_m2 = price.to_f64()? / surface_m2;
     let med = local_median_m2.to_f64()?;
     Some(((price_m2 - med) / med * 1000.0).round() / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use maxence_immo_domain::{GeoResolution, ListingStatus, PropertyType};
+    use rust_decimal_macros::dec;
+
+    fn sample_listing(
+        portal: &str,
+        pt: PropertyType,
+        price: Decimal,
+        surface_m2: f64,
+        dpe: Option<&str>,
+        kwh: Option<f64>,
+        floor: Option<&str>,
+        addr: Option<&str>,
+    ) -> Listing {
+        let now = Utc::now();
+        Listing {
+            id: "id-1".to_string(),
+            fingerprint: compute_dedup_fingerprint("93160", surface_m2, Some(2), dpe),
+            title: "T2 40 m² Noisy-le-Grand".to_string(),
+            url: Some("https://www.seloger.com/annonce/achat/93160/AAA".to_string()),
+            source_portal: portal.to_string(),
+            property_type: pt,
+            price,
+            surface_m2,
+            rooms: Some(2),
+            bedrooms: Some(1),
+            is_valid_one_bedroom: true,
+            one_bedroom_note: String::new(),
+            commune: "Noisy-le-Grand".to_string(),
+            postal_code: "93160".to_string(),
+            raw_address: addr.map(String::from),
+            dpe_letter: dpe.map(String::from),
+            dpe_kwh: kwh,
+            ges_letter: None,
+            ges_kg: None,
+            dpe_number: None,
+            dpe_date: None,
+            floor: floor.map(String::from),
+            construction_year: None,
+            has_balcony_or_terrace: false,
+            has_elevator: None,
+            has_parking: false,
+            monthly_copro_charges: None,
+            annual_property_tax: None,
+            monthly_brs_fee: None,
+            description: None,
+            image_url: None,
+            status: ListingStatus::Nouveau,
+            user_notes: String::new(),
+            price_history: Vec::new(),
+            alternate_urls: Vec::new(),
+            dvf_local_median_m2: None,
+            dvf_diff_pct: None,
+            geo: GeoResolution {
+                confidence: AddressConfidence::Approximate,
+                confidence_label: String::new(),
+                resolved_address: None,
+                coord: None,
+                nearest_station_id: None,
+                nearest_station_name: None,
+                nearest_station_lines: Vec::new(),
+                walk_minutes: None,
+                walk_distance_m: None,
+                walk_minutes_min: None,
+                walk_minutes_max: None,
+                within_10_min: None,
+                route_geojson: None,
+                ademe_candidates: Vec::new(),
+                georisques_flood_alert: false,
+                georisques_summary: None,
+            },
+            financing: None,
+            score: ListingScore {
+                total: 70,
+                transit_score: 70,
+                finance_score: 70,
+                dvf_score: 70,
+                quality_score: 70,
+                risk_score: 70,
+                verdict: String::new(),
+                strengths: Vec::new(),
+                warnings: Vec::new(),
+                phone_questions: Vec::new(),
+            },
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn sample_payload(
+        portal: &str,
+        pt: PropertyType,
+        price: Decimal,
+        surface_m2: f64,
+        dpe: Option<&str>,
+        kwh: Option<f64>,
+        floor: Option<&str>,
+        addr: Option<&str>,
+    ) -> IngestListingPayload {
+        IngestListingPayload {
+            title: "T2 Noisy-le-Grand".to_string(),
+            url: Some("https://www.seloger.com/annonce/achat/93160/BBB".to_string()),
+            source_portal: portal.to_string(),
+            property_type: pt,
+            price,
+            surface_m2,
+            rooms: Some(2),
+            bedrooms: Some(1),
+            commune: "Noisy-le-Grand".to_string(),
+            postal_code: "93160".to_string(),
+            raw_address: addr.map(String::from),
+            coord: None,
+            dpe_letter: dpe.map(String::from),
+            dpe_kwh: kwh,
+            ges_letter: None,
+            ges_kg: None,
+            dpe_number: None,
+            dpe_date: None,
+            floor: floor.map(String::from),
+            construction_year: None,
+            has_balcony_or_terrace: false,
+            has_elevator: None,
+            has_parking: false,
+            monthly_copro_charges: None,
+            annual_property_tax: None,
+            monthly_brs_fee: None,
+            description: None,
+            image_url: None,
+        }
+    }
+
+    #[test]
+    fn strict_dedup_keeps_distinct_apartments_and_merges_true_duplicates() {
+        let existing = sample_listing(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(195000),
+            40.0,
+            Some("D"),
+            Some(210.0),
+            Some("2e étage"),
+            Some("Rue de l'Université"),
+        );
+
+        // 1. Deux T2 différents sur SeLoger (40 vs 41 m², prix différents) -> JAMAIS fusionner
+        let diff_flat = sample_payload(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(219000),
+            41.0,
+            Some("D"),
+            None,
+            None,
+            None,
+        );
+        assert!(!is_strict_duplicate(&existing, &diff_flat));
+
+        // 2. Même surface et prix proche mais rue différente -> JAMAIS fusionner
+        let diff_street = sample_payload(
+            "Leboncoin",
+            PropertyType::Ancien,
+            dec!(197000),
+            40.0,
+            Some("D"),
+            Some(210.0),
+            Some("2e étage"),
+            Some("Avenue Aristide Briand"),
+        );
+        assert!(!is_strict_duplicate(&existing, &diff_street));
+
+        // 3. Même immeuble mais étage différent -> JAMAIS fusionner
+        let diff_floor = sample_payload(
+            "Leboncoin",
+            PropertyType::Ancien,
+            dec!(196000),
+            40.0,
+            Some("D"),
+            Some(210.0),
+            Some("5e étage"),
+            Some("Rue de l'Université"),
+        );
+        assert!(!is_strict_duplicate(&existing, &diff_floor));
+
+        // 4. Deux lots Neuf VEFA distincts sur SeLoger (même CP, même surface, DPE inconnu) -> JAMAIS fusionner
+        let existing_neuf = sample_listing(
+            "SeLoger",
+            PropertyType::NeufVefa,
+            dec!(215000),
+            40.0,
+            None,
+            None,
+            None,
+            None,
+        );
+        let lot2_neuf = sample_payload(
+            "SeLoger",
+            PropertyType::NeufVefa,
+            dec!(216000),
+            40.0,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!is_strict_duplicate(&existing_neuf, &lot2_neuf));
+
+        // 5. Vrai doublon inter-portails (SeLoger + Leboncoin : même CP, surface ±0.3 m², prix ±2 %, même DPE D) -> FUSIONNE
+        let cross_portal_dup = sample_payload(
+            "Leboncoin",
+            PropertyType::Ancien,
+            dec!(199000),
+            40.2,
+            Some("D"),
+            Some(210.0),
+            Some("2e"),
+            Some("Rue de l'Université"),
+        );
+        assert!(is_strict_duplicate(&existing, &cross_portal_dup));
+    }
 }

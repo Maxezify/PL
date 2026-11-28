@@ -186,24 +186,55 @@ impl Storage {
         }
     }
 
+    pub fn find_listing_by_url(&self, url: &str) -> Result<Option<Listing>> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT payload_json FROM listings WHERE url = ?1 LIMIT 1",
+                params![trimmed],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(s) = raw {
+            return Ok(Some(serde_json::from_str(&s)?));
+        }
+        drop(conn);
+        // Vérifie aussi les URLs alternatives enregistrées sur les doublons fusionnés
+        for item in self.list_listings()? {
+            if item.alternate_urls.iter().any(|u| u.trim() == trimmed) {
+                return Ok(Some(item));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn list_listings_by_postal_code(&self, postal_code: &str) -> Result<Vec<Listing>> {
+        let cp = postal_code.trim();
+        if cp.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .list_listings()?
+            .into_iter()
+            .filter(|l| l.postal_code.trim() == cp)
+            .collect())
+    }
+
     pub fn find_listing_by_url_or_fingerprint(
         &self,
         url: Option<&str>,
         fingerprint: &str,
     ) -> Result<Option<Listing>> {
-        let conn = self.conn.lock().unwrap();
         if let Some(u) = url.filter(|s| !s.trim().is_empty()) {
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT payload_json FROM listings WHERE url = ?1 LIMIT 1",
-                    params![u],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(s) = raw {
-                return Ok(Some(serde_json::from_str(&s)?));
+            if let Some(found) = self.find_listing_by_url(u)? {
+                return Ok(Some(found));
             }
         }
+        let conn = self.conn.lock().unwrap();
         let raw: Option<String> = conn
             .query_row(
                 "SELECT payload_json FROM listings WHERE fingerprint = ?1 LIMIT 1",

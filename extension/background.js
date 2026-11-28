@@ -190,6 +190,7 @@ async function pushHud(ctx, tabId) {
       hud: {
         status: ctx.job.status,
         captured_count: ctx.job.captured_count,
+        merged_count: ctx.job.merged_count || 0,
         max_listings: ctx.job.max_listings,
         current_page: ctx.job.current_page,
         max_pages: ctx.job.max_pages,
@@ -446,10 +447,17 @@ async function runCrawlLoop(ctx) {
 
         if (capRes?.captured) {
           ctx.knownUrls.add(card.url);
-          await reportCrawlStatus(ctx, {
-            captured_count: (ctx.job.captured_count || 0) + 1,
-            current_action: `Capturée (${capRes.score ?? '?'}/100) : ${capRes.title || 'Annonce'}`,
-          });
+          if (capRes.created) {
+            await reportCrawlStatus(ctx, {
+              captured_count: (ctx.job.captured_count || 0) + 1,
+              current_action: `Ajoutée (${capRes.score ?? '?'}/100) : ${capRes.title || 'Annonce'}`,
+            });
+          } else {
+            await reportCrawlStatus(ctx, {
+              merged_count: (ctx.job.merged_count || 0) + 1,
+              current_action: `Doublon fusionné / mis à jour : ${capRes.title || 'Annonce'}`,
+            });
+          }
         } else if (!ctx.stopRequested) {
           await reportCrawlStatus(ctx, {
             skipped_count: (ctx.job.skipped_count || 0) + 1,
@@ -503,16 +511,19 @@ async function runCrawlLoop(ctx) {
   }
 
   ctx.finished = true;
+  const newN = ctx.job.captured_count || 0;
+  const mergedN = ctx.job.merged_count || 0;
+  const mergedSuffix = mergedN > 0 ? `, ${mergedN} doublon${mergedN > 1 ? 's' : ''}` : '';
   if (ctx.stopRequested) {
     await reportCrawlStatus(ctx, {
       status: 'stopped',
-      current_action: `Collecte arrêtée (${ctx.job.captured_count} annonce${ctx.job.captured_count > 1 ? 's' : ''} capturée${ctx.job.captured_count > 1 ? 's' : ''}).`,
+      current_action: `Collecte arrêtée (${newN} nouvelle${newN > 1 ? 's' : ''}${mergedSuffix}).`,
     });
     await pushHud(ctx, ctx.searchTabId);
   } else {
     await reportCrawlStatus(ctx, {
       status: 'completed',
-      current_action: `Collecte terminée : ${ctx.job.captured_count} annonce${ctx.job.captured_count > 1 ? 's' : ''} capturée${ctx.job.captured_count > 1 ? 's' : ''} (${ctx.job.pages_done} page${ctx.job.pages_done > 1 ? 's' : ''}).`,
+      current_action: `Collecte terminée : ${newN} nouvelle${newN > 1 ? 's' : ''}${mergedSuffix} (${ctx.job.pages_done} page${ctx.job.pages_done > 1 ? 's' : ''}).`,
     });
     await pushHud(ctx, ctx.searchTabId);
     if (ctx.job.close_when_done && !ctx.windowClosed) {

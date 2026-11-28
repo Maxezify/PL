@@ -2173,13 +2173,15 @@
 
     titleEl.textContent = `Collecte ${job.portal || 'portail'}`;
     const capCount = job.captured_count || 0;
+    const mergedCount = job.merged_count || 0;
     const skipCount = job.skipped_count || 0;
     const maxL = job.max_listings || 0;
     const curPage = job.current_page || 1;
     const maxP = job.max_pages || 0;
-    const capTxt = maxL > 0 ? `${capCount}/${maxL} capturées` : `${capCount} capturée${capCount > 1 ? 's' : ''}`;
+    const capTxt = maxL > 0 ? `${capCount}/${maxL} nouvelles` : `${capCount} nouvelle${capCount > 1 ? 's' : ''}`;
+    const mergedTxt = mergedCount > 0 ? ` · ${mergedCount} doublon${mergedCount > 1 ? 's' : ''}` : '';
     const pageTxt = maxP > 0 ? `Page ${curPage}/${maxP}` : `Page ${curPage}`;
-    countsEl.textContent = `${capTxt} · ${skipCount} ignorée${skipCount > 1 ? 's' : ''} · ${pageTxt}`;
+    countsEl.textContent = `${capTxt}${mergedTxt} · ${skipCount} ignorée${skipCount > 1 ? 's' : ''} · ${pageTxt}`;
     actionEl.textContent = job.current_action || '';
 
     let pct = 12;
@@ -2190,7 +2192,7 @@
     } else if (maxP > 0) {
       pct = Math.min(95, Math.round(((curPage - 0.5) / maxP) * 100));
     } else {
-      pct = Math.min(92, 18 + (capCount + skipCount) * 3);
+      pct = Math.min(92, 18 + (capCount + mergedCount + skipCount) * 3);
     }
     fillEl.style.width = `${pct}%`;
 

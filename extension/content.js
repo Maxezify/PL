@@ -1165,7 +1165,7 @@
 
     const capStr = hud.max_listings > 0
       ? `${hud.captured_count || 0}/${hud.max_listings}`
-      : `${hud.captured_count || 0} cap.`;
+      : `${hud.captured_count || 0} nouv.${hud.merged_count ? ` · ${hud.merged_count} dbl` : ''}`;
     const pageStr = hud.max_pages > 0
       ? `P.${hud.current_page || 1}/${hud.max_pages}`
       : `P.${hud.current_page || 1}`;
@@ -1212,6 +1212,11 @@
   }
 
   async function captureDetailForCrawl() {
+    // Annuler tout scan passif automatique pour éviter un double envoi concurrent sur le même onglet
+    clearTimeout(timer);
+    clearTimeout(retryTimer);
+    clearTimeout(scrollTimer);
+
     if (detectCaptchaOnPage()) {
       return { captcha: true, captured: false };
     }
@@ -1230,10 +1235,21 @@
       return { captcha: true, captured: false };
     }
 
-    const payload = extractListingFromPage();
+    let payload = extractListingFromPage();
+    if (!payload) {
+      // Seconde tentative après hydratation React/Next tardive (SeLoger / Bien'ici / Leboncoin)
+      await new Promise((r) => setTimeout(r, 1500));
+      if (detectCaptchaOnPage()) {
+        return { captcha: true, captured: false };
+      }
+      payload = extractListingFromPage();
+    }
     if (!payload) {
       return { captcha: false, captured: false, reason: 'Annonce incomplète ou non exploitable' };
     }
+
+    lastCapturedKey = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}`;
+    lastCapturedHasAddress = Boolean(payload.raw_address);
 
     return new Promise((resolve) => {
       chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
@@ -1249,6 +1265,8 @@
         resolve({
           captcha: false,
           captured: true,
+          created: Boolean(resp.data?.created),
+          deduplicated: Boolean(resp.data?.deduplicated),
           title: resp.data?.listing?.title || payload.title,
           score: resp.data?.listing?.score?.total ?? null,
         });

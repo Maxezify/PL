@@ -23,7 +23,7 @@ use maxence_immo_geo::{
     stations::default_east_paris_stations,
 };
 use maxence_immo_scoring::{
-    compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom,
+    compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom, is_strict_duplicate,
     rank_stations_for_profile, score_listing,
 };
 use maxence_immo_storage::Storage;
@@ -63,6 +63,8 @@ pub struct CrawlJob {
     pub skip_known: bool,
     pub status: String, // "pending" | "running" | "paused" | "paused_captcha" | "completed" | "stopped" | "error"
     pub captured_count: usize,
+    #[serde(default)]
+    pub merged_count: usize,
     pub skipped_count: usize,
     pub pages_done: usize,
     pub current_page: usize,
@@ -1333,10 +1335,21 @@ async fn api_ingest_listing(
         payload.dpe_letter.as_deref(),
     );
 
-    let existing = state
-        .storage
-        .find_listing_by_url_or_fingerprint(payload.url.as_deref(), &fingerprint)
-        .map_err(internal_err)?;
+    let mut existing = if let Some(u) = payload.url.as_deref().filter(|s| !s.trim().is_empty()) {
+        state.storage.find_listing_by_url(u).map_err(internal_err)?
+    } else {
+        None
+    };
+
+    if existing.is_none() && !payload.postal_code.trim().is_empty() {
+        let same_cp = state
+            .storage
+            .list_listings_by_postal_code(&payload.postal_code)
+            .map_err(internal_err)?;
+        existing = same_cp
+            .into_iter()
+            .find(|cand| is_strict_duplicate(cand, &payload));
+    }
 
     let now = Utc::now();
     let (mut listing, created, deduplicated, price_dropped) = if let Some(mut prev) = existing {
@@ -3237,6 +3250,7 @@ struct CrawlJobDetailResponse {
 struct CrawlStatusUpdateRequest {
     status: Option<String>,
     captured_count: Option<usize>,
+    merged_count: Option<usize>,
     skipped_count: Option<usize>,
     pages_done: Option<usize>,
     current_page: Option<usize>,
@@ -3375,6 +3389,7 @@ async fn api_crawl_start(
         skip_known: req.skip_known.unwrap_or(true),
         status: "pending".to_string(),
         captured_count: 0,
+        merged_count: 0,
         skipped_count: 0,
         pages_done: 0,
         current_page: 1,
@@ -3470,6 +3485,9 @@ async fn api_crawl_update_status(
         }
         if let Some(c) = req.captured_count {
             job.captured_count = c;
+        }
+        if let Some(m) = req.merged_count {
+            job.merged_count = m;
         }
         if let Some(sk) = req.skipped_count {
             job.skipped_count = sk;

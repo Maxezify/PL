@@ -7,3 +7,6 @@ edition.workspace = true
 maxence-immo-domain = { path = "../domain" }
 rust_decimal.workspace = true
 rust_decimal_macros.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
