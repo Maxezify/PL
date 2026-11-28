@@ -240,6 +240,8 @@
       construction_year: null,
       monthly_copro_charges: null,
       annual_property_tax: null,
+      energy_min: null,
+      energy_max: null,
       has_balcony: false,
       has_elevator: null,
       has_parking: false,
@@ -256,14 +258,14 @@
     }
 
     let nodesVisited = 0;
-    const MAX_NODES = 1400;
+    const MAX_NODES = 1600;
 
     function visit(node, depth) {
-      if (!node || typeof node !== 'object' || depth > 9 || nodesVisited > MAX_NODES) return;
+      if (!node || typeof node !== 'object' || depth > 10 || nodesVisited > MAX_NODES) return;
       nodesVisited += 1;
 
       if (Array.isArray(node)) {
-        if (node.length > 40) return;
+        if (node.length > 45) return;
         for (const item of node) visit(item, depth + 1);
         return;
       }
@@ -359,6 +361,47 @@
         if (v >= 1 && v <= 300) out.ges_kg = v;
       }
 
+      // Charges de copropriété, Taxe foncière et Facture énergétique DPE structurées
+      if (!out.monthly_copro_charges) {
+        const annC = Number(node.annualCharges ?? node.yearlyCharges ?? node.coOwnershipAnnualCharges ?? node.condominiumAnnualFees ?? node.annualCoOwnershipFees);
+        if (Number.isFinite(annC) && annC >= 240 && annC <= 10800) {
+          out.monthly_copro_charges = String(Math.round(annC / 12));
+        } else {
+          const moC = Number(node.monthlyCharges ?? node.coOwnershipMonthlyCharges ?? node.monthlyCoOwnershipFees);
+          if (Number.isFinite(moC) && moC >= 20 && moC <= 900) {
+            out.monthly_copro_charges = String(Math.round(moC));
+          }
+        }
+      }
+      if (!out.annual_property_tax) {
+        const pt = Number(node.propertyTax ?? node.landTax ?? node.annualPropertyTax);
+        if (Number.isFinite(pt) && pt >= 200 && pt <= 5500) {
+          out.annual_property_tax = String(Math.round(pt));
+        }
+      }
+      if (!out.energy_min || !out.energy_max) {
+        const eMin = Number(
+          node.energyCostMin ??
+            node.minEnergyConsumptionCost ??
+            node.annualEnergyCostMin ??
+            node.minEnergyBill ??
+            node.energyBill?.min ??
+            node.energyBill?.lowerBound
+        );
+        const eMax = Number(
+          node.energyCostMax ??
+            node.maxEnergyConsumptionCost ??
+            node.annualEnergyCostMax ??
+            node.maxEnergyBill ??
+            node.energyBill?.max ??
+            node.energyBill?.upperBound
+        );
+        if (Number.isFinite(eMin) && Number.isFinite(eMax) && eMin >= 150 && eMax >= eMin && eMax <= 6000) {
+          out.energy_min = Math.round(eMin);
+          out.energy_max = Math.round(eMax);
+        }
+      }
+
       // Année de construction / livraison
       const cy = node.constructionYear ?? node.yearOfConstruction ?? node.deliveryYear;
       if (!out.construction_year && typeof cy === 'number' && cy >= 1850 && cy <= 2035) {
@@ -386,6 +429,26 @@
         }
         if (k === 'energy_rate' && !out.dpe_letter && /^[a-g]$/.test(v)) out.dpe_letter = v.toUpperCase();
         if (k === 'ges' && !out.ges_letter && /^[a-g]$/.test(v)) out.ges_letter = v.toUpperCase();
+        if ((k === 'annual_charges' || k === 'co_ownership_annual_charges') && !out.monthly_copro_charges) {
+          const n = parseFloat(v.replace(',', '.'));
+          if (Number.isFinite(n) && n >= 240 && n <= 10800) {
+            out.monthly_copro_charges = String(Math.round(n / 12));
+          }
+        }
+        if ((k === 'property_tax' || k === 'land_tax' || k === 'taxe_fonciere') && !out.annual_property_tax) {
+          const n = parseFloat(v.replace(',', '.'));
+          if (Number.isFinite(n) && n >= 200 && n <= 5500) {
+            out.annual_property_tax = String(Math.round(n));
+          }
+        }
+        if ((k === 'energy_cost_min' || k === 'estimated_energy_cost_min' || k === 'dpe_min_amount' || k === 'min_energy_cost') && !out.energy_min) {
+          const n = parseFloat(v.replace(',', '.'));
+          if (Number.isFinite(n) && n >= 150 && n <= 6000) out.energy_min = Math.round(n);
+        }
+        if ((k === 'energy_cost_max' || k === 'estimated_energy_cost_max' || k === 'dpe_max_amount' || k === 'max_energy_cost') && !out.energy_max) {
+          const n = parseFloat(v.replace(',', '.'));
+          if (Number.isFinite(n) && n >= 150 && n <= 6000) out.energy_max = Math.round(n);
+        }
       }
 
       for (const val of Object.values(node)) {
@@ -394,6 +457,10 @@
     }
 
     visit(root, 0);
+    if (out.energy_min && out.energy_max && out.energy_max < out.energy_min) {
+      out.energy_min = null;
+      out.energy_max = null;
+    }
     return out;
   }
 
@@ -752,6 +819,185 @@
     return `${typo} ${typeTag} · ${surf}${ch}${loc ? ` — ${loc}` : ''}`.replace(/\s+/g, ' ').trim();
   }
 
+  function parseFrenchAmount(raw) {
+    if (raw == null) return null;
+    const clean = String(raw)
+      .replace(/[\s\u00A0\u202F]/g, '')
+      .replace(',', '.');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(clean)) return null;
+    const n = parseFloat(clean);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  /**
+   * Extrait la fourchette annuelle estimée de facture énergétique DPE (en €/an) :
+   * - SeLoger : "Estimation de la facture énergétique \n entre 590 et 810 \n €/an"
+   * - Leboncoin : "Estimation de la facture énergétique \n entre 1 030 et 1 440 € / an"
+   * - Description ALUR : "Montant estimé des dépenses annuelles d'énergie... entre 740 € et 1 060 € par an"
+   */
+  function parseEnergyBill(text, structured) {
+    if (
+      structured?.energy_min >= 150 &&
+      structured?.energy_max >= structured.energy_min &&
+      structured?.energy_max <= 6000
+    ) {
+      return {
+        min: String(Math.round(structured.energy_min)),
+        max: String(Math.round(structured.energy_max)),
+      };
+    }
+
+    const numPat = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}|\\d{3,4})';
+    const patterns = [
+      new RegExp(
+        `estimation\\s+de\\s+la\\s+facture\\s+[ée]nerg[ée]tique\\s*[:\\-]?\\s*entre\\s+${numPat}\\s*(?:€\\s*)?(?:et|[àa]|-|–)\\s*${numPat}\\s*€(?:\\s*\\/\\s*an|\\s*par\\s+an)?`,
+        'i'
+      ),
+      new RegExp(
+        `(?:d[ée]penses?\\s+(?:th[ée]oriques?\\s+)?annuelles?\\s+d['’][ée]nergie|montant\\s+estim[ée]\\s+des\\s+d[ée]penses?\\s+annuelles?\\s+d['’][ée]nergie|facture\\s+[ée]nerg[ée]tique|co[ûu]t\\s+annuel\\s+(?:estim[ée]\\s+)?(?:d['’])?[ée]nergie)[\\s\\S]{0,110}?\\bentre\\s+${numPat}\\s*(?:€\\s*)?(?:et|[àa]|-|–)\\s*${numPat}\\s*€`,
+        'i'
+      ),
+      new RegExp(
+        `(?:estimation\\s+de\\s+la\\s+facture\\s+[ée]nerg[ée]tique|facture\\s+[ée]nerg[ée]tique)[\\s\\S]{0,60}?\\bde\\s+${numPat}\\s*(?:€\\s*)?(?:[àa]|et|-|–)\\s*${numPat}\\s*€`,
+        'i'
+      ),
+    ];
+
+    for (const re of patterns) {
+      const m = text.match(re);
+      if (!m) continue;
+      const lo = parseFrenchAmount(m[1]);
+      const hi = parseFrenchAmount(m[2]);
+      if (lo && hi && lo >= 150 && hi >= lo && hi <= 6000 && hi <= lo * 3.5) {
+        return { min: String(Math.round(lo)), max: String(Math.round(hi)) };
+      }
+    }
+    return { min: null, max: null };
+  }
+
+  /**
+   * Extrait rigoureusement les charges de copropriété mensuelles (€ / mois) sans faux positifs :
+   * - Gère les espaces milliers ("1 455 €", "3 000 € / an")
+   * - Ignore les millésimes ("Charges de copropriété 2025 : 1 455 € soit 121 €/mois")
+   * - Gère les libellés Leboncoin/SeLoger multi-lignes ("Charges annuelles de copropriété \n 3 000 € / an")
+   * - Gère /an, /trimestre, /mois et la clause ALUR ("quote-part annuelle du budget prévisionnel")
+   */
+  function parseCoproCharges(text, structured) {
+    if (structured?.monthly_copro_charges) {
+      const v = parseFrenchAmount(structured.monthly_copro_charges);
+      if (v && v >= 20 && v <= 900) return String(Math.round(v));
+    }
+
+    const amt = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{2,4}(?:[.,]\\d{1,2})?)';
+    const optYear = '(?:\\s+(?:en\\s+|pour\\s+)?20[12]\\d)?';
+
+    // 1. Format explicite double : "Charges de copropriété 2025 : 1 455 € soit 121 €/mois"
+    const dualRe = new RegExp(
+      `charges(?:\\s+annuelles|\\s+courantes)?(?:\\s+de\\s+copropri[ée]t[ée])?${optYear}[^\\n€]{0,35}?${amt}\\s*€[^\\n]{0,30}?\\bsoit\\s+(?:env\\.?\\s*|environ\\s*)?${amt}\\s*€\\s*(?:\\/\\s*mois|par\\s+mois|mensuel)`,
+      'i'
+    );
+    const dualM = text.match(dualRe);
+    if (dualM) {
+      const mo = parseFrenchAmount(dualM[2]);
+      if (mo && mo >= 20 && mo <= 900) return String(Math.round(mo));
+    }
+
+    // 2. Libellé explicitement annuel (ex. Leboncoin "Charges annuelles de copropriété \n 3 000 € / an")
+    const annualExplicitPatterns = [
+      new RegExp(
+        `charges\\s+annuelles\\s+de\\s+copropri[ée]t[ée]${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€(?:\\s*\\/\\s*an|\\s*par\\s+an)?`,
+        'i'
+      ),
+      new RegExp(
+        `(?:quote[\\s\\-]part\\s+(?:annuelle\\s+)?(?:moyenne\\s+)?(?:du\\s+budget\\s+pr[ée]visionnel|des\\s+charges(?:\\s+courantes)?)|montant\\s+moyen\\s+annuel\\s+de\\s+la\\s+quote[\\s\\-]part)[^€\\n]{0,65}?${amt}\\s*€`,
+        'i'
+      ),
+      new RegExp(
+        `charges(?:\\s+courantes)?\\s+de\\s+copropri[ée]t[ée]${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${amt}\\s*€\\s*(?:\\/\\s*an|par\\s+an|annuel(?:les?)?)`,
+        'i'
+      ),
+      new RegExp(
+        `charges(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?\\s*[:\\-]\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€\\s*(?:\\/\\s*an|par\\s+an)`,
+        'i'
+      ),
+    ];
+    for (const re of annualExplicitPatterns) {
+      const m = text.match(re);
+      if (!m) continue;
+      const ann = parseFrenchAmount(m[1]);
+      if (ann && ann >= 240 && ann <= 10800) {
+        return String(Math.round(ann / 12));
+      }
+    }
+
+    // 3. Format trimestriel explicite
+    const trimRe = new RegExp(
+      `charges(?:\\s+courantes)?(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€\\s*(?:\\/\\s*trim(?:estre)?|par\\s+trimestre)`,
+      'i'
+    );
+    const trimM = text.match(trimRe);
+    if (trimM) {
+      const tr = parseFrenchAmount(trimM[1]);
+      if (tr && tr >= 60 && tr <= 2700) return String(Math.round(tr / 3));
+    }
+
+    // 4. Format mensuel explicite
+    const monthlyPatterns = [
+      new RegExp(
+        `charges\\s+mensuelles(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€`,
+        'i'
+      ),
+      new RegExp(
+        `charges(?:\\s+courantes)?(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${amt}\\s*€\\s*(?:\\/\\s*mois|par\\s+mois|mensuel(?:les?)?)`,
+        'i'
+      ),
+    ];
+    for (const re of monthlyPatterns) {
+      const m = text.match(re);
+      if (!m) continue;
+      const mo = parseFrenchAmount(m[1]);
+      if (mo && mo >= 20 && mo <= 900) return String(Math.round(mo));
+    }
+
+    // 5. "Charges de copropriété [2025] : 1 455 €" sans unité explicite -> désambiguïsation prudente
+    const unqualRe = new RegExp(
+      `charges(?:\\s+courantes)?\\s+de\\s+copropri[ée]t[ée]${optYear}\\s*[:\\-]\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€`,
+      'i'
+    );
+    const unqualM = text.match(unqualRe);
+    if (unqualM) {
+      const v = parseFrenchAmount(unqualM[1]);
+      if (v && v >= 650 && v <= 9000) return String(Math.round(v / 12));
+      if (v && v >= 30 && v <= 450) return String(Math.round(v));
+      // Zone ambiguë 451..649 sans unité -> on ne devine pas
+    }
+
+    return null;
+  }
+
+  /**
+   * Extrait la taxe foncière annuelle réelle (€ / an) sans jamais confondre l'année ("2025")
+   * avec le montant et en gérant les espaces milliers ("1 080 €").
+   */
+  function parsePropertyTax(text, structured) {
+    if (structured?.annual_property_tax) {
+      const v = parseFrenchAmount(structured.annual_property_tax);
+      if (v && v >= 200 && v <= 5500) return String(Math.round(v));
+    }
+
+    const amt = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{3,4}(?:[.,]\\d{1,2})?)';
+    const re = new RegExp(
+      `taxe\\s+fonci[èe]re(?:\\s+(?:en\\s+|pour\\s+)?20[12]\\d)?\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${amt}\\s*€`,
+      'i'
+    );
+    const m = text.match(re);
+    if (m) {
+      const v = parseFrenchAmount(m[1]);
+      if (v && v >= 200 && v <= 5500) return String(Math.round(v));
+    }
+    return null;
+  }
+
   function extractListingFromPage() {
     const rawUrl = window.location.href;
     const url = canonicalizeListingUrl(rawUrl);
@@ -823,15 +1069,9 @@
       }
     }
 
-    const coproMatch = bodyText.match(/charges(?:\s+de\s+copropri[ée]t[ée])?[^€\n]{0,35}?(\d{2,4})\s*€\s*\/\s*(mois|an)/i);
-    let monthly_copro_charges = structured.monthly_copro_charges;
-    if (!monthly_copro_charges && coproMatch) {
-      const raw = parseInt(coproMatch[1], 10);
-      monthly_copro_charges = String(coproMatch[2].toLowerCase() === 'an' ? Math.round(raw / 12) : raw);
-    }
-
-    const taxMatch = bodyText.match(/taxe\s+fonci[èe]re[^€\n]{0,30}?(\d{3,4})\s*€/i);
-    const annual_property_tax = structured.annual_property_tax || (taxMatch ? taxMatch[1] : null);
+    const monthly_copro_charges = parseCoproCharges(bodyText, structured);
+    const annual_property_tax = parsePropertyTax(bodyText, structured);
+    const energyBill = parseEnergyBill(bodyText, structured);
 
     const brsFeeMatch = bodyText.match(/redevance\s+(?:fonci[èe]re|brs|ofs)[^€\n]{0,30}?(\d{2,3}(?:[.,]\d{1,2})?)\s*€/i);
     const monthly_brs_fee = brsFeeMatch ? brsFeeMatch[1].replace(',', '.') : null;
@@ -876,7 +1116,9 @@
       monthly_copro_charges,
       annual_property_tax,
       monthly_brs_fee,
-      description: bodyText.slice(0, 2200),
+      annual_energy_cost_min: energyBill.min,
+      annual_energy_cost_max: energyBill.max,
+      description: bodyText.slice(0, 6000),
       image_url: document.querySelector('meta[property="og:image"]')?.content || null,
     };
   }
@@ -1211,6 +1453,31 @@
     });
   }
 
+  function expandDescriptionIfTruncated() {
+    try {
+      const buttons = Array.from(document.querySelectorAll('button, a[role="button"], span[role="button"]'));
+      let clicked = 0;
+      for (const btn of buttons) {
+        if (clicked >= 2) break;
+        const txt = (btn.innerText || btn.textContent || '').trim();
+        if (
+          /^(voir\s+plus|lire\s+la\s+suite|afficher\s+plus|afficher\s+la\s+suite|en\s+savoir\s+plus\s+sur\s+ce\s+bien|voir\s+toute\s+la\s+description)$/i.test(
+            txt
+          )
+        ) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            btn.click();
+            clicked += 1;
+          }
+        }
+      }
+      return clicked > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function captureDetailForCrawl() {
     // Annuler tout scan passif automatique pour éviter un double envoi concurrent sur le même onglet
     clearTimeout(timer);
@@ -1220,14 +1487,18 @@
     if (detectCaptchaOnPage()) {
       return { captcha: true, captured: false };
     }
-    // Défilement doux pour déclencher le chargement paresseux de la section "Quartier" (adresse exacte)
+    // Défilement doux pour déclencher le chargement paresseux de "Détails du prix", "Charges futures" et "Quartier"
     const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     if (maxScroll > 200) {
-      window.scrollTo({ top: Math.round(maxScroll * 0.45), behavior: 'smooth' });
-      await new Promise((r) => setTimeout(r, 650));
+      window.scrollTo({ top: Math.round(maxScroll * 0.42), behavior: 'smooth' });
+      await new Promise((r) => setTimeout(r, 600));
+      if (expandDescriptionIfTruncated()) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
       window.scrollTo({ top: Math.round(maxScroll * 0.72), behavior: 'smooth' });
       await new Promise((r) => setTimeout(r, 850));
     } else {
+      expandDescriptionIfTruncated();
       await new Promise((r) => setTimeout(r, 500));
     }
 

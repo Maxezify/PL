@@ -1581,8 +1581,21 @@
                  <div class="stat-box"><span>Saut réel vs locataire</span><strong>${Number(plan.saut_de_charge) >= 0 ? '+' : ''}${fmtEur(plan.saut_de_charge)}/m</strong></div>
                </div>
                <p style="font-size:12px;color:var(--ink-secondary);margin:6px 0 0;">
-                 Détail charges proprio/mois : Copro <strong>${fmtEur(plan.monthly_copro_charges)}</strong>${plan.copro_is_estimated ? ' (est.)' : ''} · Taxe foncière <strong>${fmtEur(plan.monthly_property_tax)}</strong>${plan.tax_is_estimated ? ' (est.)' : ''} · MRH <strong>${fmtEur(plan.monthly_home_insurance)}</strong> · Entretien <strong>${fmtEur(plan.monthly_maintenance)}</strong>.
+                 Détail charges proprio/mois : Copro <strong>${fmtEur(plan.monthly_copro_charges)}</strong>${plan.copro_is_estimated ? ' (est.)' : ' (annonce)'} · Taxe foncière <strong>${fmtEur(plan.monthly_property_tax)}</strong>${plan.tax_is_estimated ? ' (est.)' : ''} · MRH <strong>${fmtEur(plan.monthly_home_insurance)}</strong> · Entretien <strong>${fmtEur(plan.monthly_maintenance)}</strong>.
                </p>
+               ${
+                 plan.monthly_energy_cost != null
+                   ? `<p style="font-size:12px;color:var(--ink-primary);margin:4px 0 0;">
+                        ⚡ Facture énergétique DPE : <strong>~${fmtEur(plan.monthly_energy_cost)}/mois</strong>
+                        ${
+                          l.annual_energy_cost_min != null && l.annual_energy_cost_max != null
+                            ? `(${fmtEur(l.annual_energy_cost_min)}–${fmtEur(l.annual_energy_cost_max)}/an)`
+                            : ''
+                        }
+                        → Coût mensuel global <strong>énergie incluse : ${fmtEur(plan.total_monthly_with_energy)}/mois</strong>.
+                      </p>`
+                   : ''
+               }
                <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
                  Garantie : <strong>${esc(plan.guarantee_label)}</strong> (${fmtEur(plan.guarantee_upfront)}) · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong> · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
                </p>
@@ -1646,6 +1659,13 @@
             <div class="tax-input-row">
               <input type="number" step="0.01" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
               <button type="button" class="btn btn-secondary btn-sm" id="btn-estimate-listing-tax" title="Estimer automatiquement via les taux officiels DGFiP de la commune">Estimer (DGFiP)</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Facture énergie DPE (€ / an min–max)</span>
+            <div style="display:flex;gap:6px;">
+              <input type="number" step="1" name="annual_energy_cost_min" value="${l.annual_energy_cost_min ?? ''}" placeholder="Min (ex: 590)" style="flex:1;min-width:0;" />
+              <input type="number" step="1" name="annual_energy_cost_max" value="${l.annual_energy_cost_max ?? ''}" placeholder="Max (ex: 810)" style="flex:1;min-width:0;" />
             </div>
           </label>
           <label class="field">
@@ -1769,6 +1789,8 @@
       const copro = fd.get('monthly_copro_charges');
       const tax = fd.get('annual_property_tax');
       const brsFee = fd.get('monthly_brs_fee');
+      const enMin = fd.get('annual_energy_cost_min');
+      const enMax = fd.get('annual_energy_cost_max');
       await api(`/api/listings/${l.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
@@ -1778,6 +1800,8 @@
           monthly_copro_charges: copro ? decStr(copro) : null,
           annual_property_tax: tax ? decStr(tax) : null,
           monthly_brs_fee: brsFee ? decStr(brsFee) : null,
+          annual_energy_cost_min: enMin ? decStr(enMin) : null,
+          annual_energy_cost_max: enMax ? decStr(enMax) : null,
           commune: fd.get('commune') || null,
           postal_code: fd.get('postal_code') || null,
         }),

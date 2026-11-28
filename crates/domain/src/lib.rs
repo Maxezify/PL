@@ -397,6 +397,10 @@ pub struct PropertyFinancingPlan {
     pub tax_is_estimated: bool,
     pub monthly_brs_fee: Decimal,
     pub total_monthly_housing_cost: Decimal,
+    #[serde(default)]
+    pub monthly_energy_cost: Option<Decimal>,
+    #[serde(default)]
+    pub total_monthly_with_energy: Decimal,
     pub debt_ratio_pct: Decimal,
     #[serde(default)]
     pub total_effort_ratio_pct: Decimal,
@@ -619,6 +623,10 @@ pub struct Listing {
     pub monthly_copro_charges: Option<Decimal>,
     pub annual_property_tax: Option<Decimal>,
     pub monthly_brs_fee: Option<Decimal>,
+    #[serde(default)]
+    pub annual_energy_cost_min: Option<Decimal>,
+    #[serde(default)]
+    pub annual_energy_cost_max: Option<Decimal>,
     pub description: Option<String>,
     pub image_url: Option<String>,
     pub status: ListingStatus,
@@ -634,7 +642,7 @@ pub struct Listing {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Charge utile envoyée par l'extension Helium ou le formulaire manuel.
+/// Charge utile envoyée par l'extension Web Chrome ou le formulaire manuel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestListingPayload {
     pub title: String,
@@ -666,6 +674,10 @@ pub struct IngestListingPayload {
     pub monthly_copro_charges: Option<Decimal>,
     pub annual_property_tax: Option<Decimal>,
     pub monthly_brs_fee: Option<Decimal>,
+    #[serde(default)]
+    pub annual_energy_cost_min: Option<Decimal>,
+    #[serde(default)]
+    pub annual_energy_cost_max: Option<Decimal>,
     pub description: Option<String>,
     pub image_url: Option<String>,
 }

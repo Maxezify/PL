@@ -1466,6 +1466,26 @@ pub fn compute_property_plan(
         );
     }
 
+    let monthly_energy_cost = match (listing.annual_energy_cost_min, listing.annual_energy_cost_max) {
+        (Some(lo), Some(hi)) if lo > Decimal::ZERO && hi >= lo => {
+            Some(round2(((lo + hi) / dec!(2)) / dec!(12)))
+        }
+        (Some(lo), _) if lo > Decimal::ZERO => Some(round2(lo / dec!(12))),
+        (_, Some(hi)) if hi > Decimal::ZERO => Some(round2(hi / dec!(12))),
+        _ => None,
+    };
+    let total_monthly_with_energy =
+        round2(total_monthly_housing + monthly_energy_cost.unwrap_or(Decimal::ZERO));
+    if let Some(mo_en) = monthly_energy_cost {
+        if mo_en >= dec!(108) {
+            warnings.push(format!(
+                "Facture énergétique DPE élevée (~{:.0} €/mois, soit ~{:.0} €/an) : vérifier si le chauffage est collectif (inclus dans la copro) ou individuel.",
+                mo_en,
+                mo_en * dec!(12)
+            ));
+        }
+    }
+
     let financeable = debt_ratio_pct <= hcsf_pct && reste_a_vivre >= min_rav && usury_ok && budget_ok;
 
     let deleg_diff_pct = (profile.insurance_rate_pct - profile.delegation_insurance_rate_pct)
@@ -1498,6 +1518,8 @@ pub fn compute_property_plan(
         tax_is_estimated,
         monthly_brs_fee,
         total_monthly_housing_cost: total_monthly_housing,
+        monthly_energy_cost,
+        total_monthly_with_energy,
         debt_ratio_pct,
         total_effort_ratio_pct,
         budget_ok,

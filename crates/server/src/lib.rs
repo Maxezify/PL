@@ -1266,6 +1266,283 @@ fn property_type_specificity(pt: maxence_immo_domain::PropertyType) -> u8 {
     }
 }
 
+fn normalize_text_spaces(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c == '\u{00A0}' || c == '\u{202F}' || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Trouve le premier montant français (ex: `1 455 €`, `3 000 €`, `595 €`, `121,50 €`)
+/// dans une fenêtre de `max_bytes` octets, en ignorant les nombres non suivis de `€` (ex: année `2025`).
+fn parse_next_euro_amount(slice: &str, max_bytes: usize) -> Option<(f64, usize)> {
+    let limit = slice
+        .char_indices()
+        .take_while(|(idx, _)| *idx <= max_bytes)
+        .last()
+        .map(|(idx, ch)| idx + ch.len_utf8())
+        .unwrap_or(0)
+        .min(slice.len());
+    let window = &slice[..limit];
+
+    let mut search_from = 0;
+    while let Some(rel_euro) = window[search_from..].find('€') {
+        let euro_pos = search_from + rel_euro;
+        let before = window[..euro_pos].trim_end();
+        let mut start = before.len();
+        for (idx, ch) in before.char_indices().rev() {
+            if ch.is_ascii_digit() || ch == ' ' || ch == ',' || ch == '.' {
+                start = idx;
+            } else {
+                break;
+            }
+        }
+        let token = before[start..].trim();
+        let candidate = if let Some(pos) = token.rfind(|c: char| !c.is_ascii_digit() && c != ' ' && c != ',' && c != '.') {
+            token[pos + 1..].trim()
+        } else {
+            token
+        };
+        let parts: Vec<&str> = candidate.split(' ').filter(|p| !p.is_empty()).collect();
+        let clean_num = if parts.len() >= 2 {
+            let last = *parts.last().unwrap();
+            let last_int = last.split(|c| c == ',' || c == '.').next().unwrap_or("");
+            let prev = parts[parts.len() - 2];
+            if last_int.len() == 3 && (1..=2).contains(&prev.len()) && prev.bytes().all(|b| b.is_ascii_digit()) {
+                format!("{}{}", prev, last).replace(',', ".")
+            } else {
+                last.replace(',', ".")
+            }
+        } else if parts.len() == 1 {
+            parts[0].replace(',', ".")
+        } else {
+            String::new()
+        };
+
+        if let Ok(val) = clean_num.parse::<f64>() {
+            if val.is_finite() && val > 0.0 {
+                return Some((val, euro_pos + '€'.len_utf8()));
+            }
+        }
+        search_from = euro_pos + '€'.len_utf8();
+    }
+    None
+}
+
+fn parse_french_number_prefix(slice: &str) -> Option<(f64, usize)> {
+    let trimmed_start = slice.len() - slice.trim_start().len();
+    let s = &slice[trimmed_start..];
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_digit() {
+        return None;
+    }
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i <= 2
+        && i + 4 <= bytes.len()
+        && bytes[i] == b' '
+        && bytes[i + 1].is_ascii_digit()
+        && bytes[i + 2].is_ascii_digit()
+        && bytes[i + 3].is_ascii_digit()
+        && (i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit())
+    {
+        i += 4;
+    }
+    let raw = s[..i].replace(' ', "");
+    let val = raw.parse::<f64>().ok()?;
+    Some((val, trimmed_start + i))
+}
+
+/// Extrait la fourchette annuelle estimée de facture énergétique DPE (€ / an) depuis un texte
+/// SeLoger / Leboncoin / description ALUR (ex: `entre 590 et 810 €/an`, `entre 1 030 et 1 440 € / an`).
+pub fn extract_energy_bill_from_text(raw: &str) -> Option<(Decimal, Decimal)> {
+    let norm = normalize_text_spaces(raw);
+    let low = norm.to_lowercase();
+    let anchors = [
+        "estimation de la facture énergétique",
+        "estimation de la facture energetique",
+        "facture énergétique",
+        "facture energetique",
+        "dépenses annuelles d'énergie",
+        "depenses annuelles d'energie",
+        "dépenses théoriques annuelles d'énergie",
+        "depenses theoriques annuelles d'energie",
+        "coût annuel d'énergie",
+        "cout annuel d'energie",
+    ];
+
+    for anchor in anchors {
+        let mut offset = 0;
+        while let Some(pos) = low[offset..].find(anchor) {
+            let start = offset + pos + anchor.len();
+            let end = (start + 150).min(low.len());
+            let mut safe_end = end;
+            while safe_end > start && !low.is_char_boundary(safe_end) {
+                safe_end -= 1;
+            }
+            let win = &low[start..safe_end];
+            let range_start = win
+                .find("entre ")
+                .map(|i| i + "entre ".len())
+                .or_else(|| win.find(" de ").map(|i| i + " de ".len()));
+            if let Some(rs) = range_start {
+                let after_kw = &win[rs..];
+                if let Some((lo, consumed1)) = parse_french_number_prefix(after_kw) {
+                    let rest = after_kw[consumed1..].trim_start().trim_start_matches('€').trim_start();
+                    let sep_len = if rest.starts_with("et ") {
+                        3
+                    } else if rest.starts_with("à ") {
+                        "à ".len()
+                    } else if rest.starts_with("a ") {
+                        2
+                    } else if rest.starts_with('-') {
+                        1
+                    } else if rest.starts_with('–') {
+                        '–'.len_utf8()
+                    } else {
+                        0
+                    };
+                    if sep_len > 0 {
+                        let after_sep = &rest[sep_len..];
+                        if let Some((hi, consumed2)) = parse_french_number_prefix(after_sep) {
+                            let tail = after_sep[consumed2..].trim_start();
+                            if tail.starts_with('€')
+                                && lo >= 150.0
+                                && hi >= lo
+                                && hi <= 6000.0
+                                && hi <= lo * 3.5
+                            {
+                                return Some((
+                                    Decimal::from(lo.round() as i64),
+                                    Decimal::from(hi.round() as i64),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            offset = start;
+        }
+    }
+    None
+}
+
+/// Extrait les charges de copropriété mensuelles (€ / mois) depuis une description ou fiche portail.
+pub fn extract_monthly_copro_from_text(raw: &str) -> Option<Decimal> {
+    let norm = normalize_text_spaces(raw);
+    let low = norm.to_lowercase();
+    let anchors: &[(&str, &str)] = &[
+        ("charges annuelles de copropriété", "annual"),
+        ("charges annuelles de copropriete", "annual"),
+        ("quote-part annuelle", "annual"),
+        ("quote-part du budget prévisionnel", "annual"),
+        ("quote-part du budget previsionnel", "annual"),
+        ("montant moyen annuel de la quote-part", "annual"),
+        ("charges mensuelles de copropriété", "monthly"),
+        ("charges mensuelles de copropriete", "monthly"),
+        ("charges mensuelles", "monthly"),
+        ("charges courantes de copropriété", "auto"),
+        ("charges courantes de copropriete", "auto"),
+        ("charges de copropriété", "auto"),
+        ("charges de copropriete", "auto"),
+    ];
+
+    for (anchor, hint) in anchors {
+        let mut offset = 0;
+        while let Some(pos) = low[offset..].find(anchor) {
+            let start = offset + pos + anchor.len();
+            let win = &low[start..];
+            if let Some((amt, after_idx)) = parse_next_euro_amount(win, 75) {
+                let tail_end = (after_idx + 45).min(win.len());
+                let mut safe_tail_end = tail_end;
+                while safe_tail_end > after_idx && !win.is_char_boundary(safe_tail_end) {
+                    safe_tail_end -= 1;
+                }
+                let tail = win[after_idx..safe_tail_end].trim_start();
+
+                // 1. Format explicite double : "1 455 € soit 121 €/mois"
+                if let Some(soit_pos) = tail.find("soit ") {
+                    let after_soit = &tail[soit_pos + 5..];
+                    if let Some((mo_amt, mo_after)) = parse_next_euro_amount(after_soit, 30) {
+                        let mo_tail = after_soit[mo_after..].trim_start();
+                        if (mo_tail.starts_with("/mois")
+                            || mo_tail.starts_with("/ mois")
+                            || mo_tail.starts_with("par mois")
+                            || mo_tail.starts_with("mensuel"))
+                            && (20.0..=900.0).contains(&mo_amt)
+                        {
+                            return Some(Decimal::from(mo_amt.round() as i64));
+                        }
+                    }
+                }
+
+                // 2. Unité explicite après € ou libellé explicite
+                let is_annual = *hint == "annual"
+                    || tail.starts_with("/an")
+                    || tail.starts_with("/ an")
+                    || tail.starts_with("par an")
+                    || tail.starts_with("annuel");
+                let is_quarterly =
+                    tail.starts_with("/trim") || tail.starts_with("/ trim") || tail.starts_with("par trim");
+                let is_monthly = *hint == "monthly"
+                    || tail.starts_with("/mois")
+                    || tail.starts_with("/ mois")
+                    || tail.starts_with("par mois")
+                    || tail.starts_with("mensuel");
+
+                if is_annual && (240.0..=10800.0).contains(&amt) {
+                    return Some(Decimal::from((amt / 12.0).round() as i64));
+                }
+                if is_quarterly && (60.0..=2700.0).contains(&amt) {
+                    return Some(Decimal::from((amt / 3.0).round() as i64));
+                }
+                if is_monthly && (20.0..=900.0).contains(&amt) {
+                    return Some(Decimal::from(amt.round() as i64));
+                }
+                if *hint == "auto" {
+                    if (650.0..=9000.0).contains(&amt) {
+                        return Some(Decimal::from((amt / 12.0).round() as i64));
+                    }
+                    if (30.0..=450.0).contains(&amt) {
+                        return Some(Decimal::from(amt.round() as i64));
+                    }
+                }
+            }
+            offset = start;
+        }
+    }
+    None
+}
+
+/// Extrait la taxe foncière annuelle (€ / an) sans jamais confondre l'année (`2025`) avec le montant.
+pub fn extract_annual_tax_from_text(raw: &str) -> Option<Decimal> {
+    let norm = normalize_text_spaces(raw);
+    let low = norm.to_lowercase();
+    for anchor in ["taxe foncière", "taxe fonciere"] {
+        let mut offset = 0;
+        while let Some(pos) = low[offset..].find(anchor) {
+            let start = offset + pos + anchor.len();
+            if let Some((amt, _)) = parse_next_euro_amount(&low[start..], 55) {
+                if (200.0..=5500.0).contains(&amt) {
+                    return Some(Decimal::from(amt.round() as i64));
+                }
+            }
+            offset = start;
+        }
+    }
+    None
+}
+
 async fn api_ingest_listing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1313,6 +1590,22 @@ async fn api_ingest_listing(
             &payload.commune,
             &payload.postal_code,
         );
+    }
+
+    // Extraction serveur complémentaire depuis la description si non déjà fournie par l'extension
+    if let Some(desc) = payload.description.as_deref() {
+        if payload.monthly_copro_charges.is_none() {
+            payload.monthly_copro_charges = extract_monthly_copro_from_text(desc);
+        }
+        if payload.annual_property_tax.is_none() {
+            payload.annual_property_tax = extract_annual_tax_from_text(desc);
+        }
+        if payload.annual_energy_cost_min.is_none() || payload.annual_energy_cost_max.is_none() {
+            if let Some((lo, hi)) = extract_energy_bill_from_text(desc) {
+                payload.annual_energy_cost_min = Some(lo);
+                payload.annual_energy_cost_max = Some(hi);
+            }
+        }
     }
 
     if payload.annual_property_tax.is_none() && !is_manual && !payload.postal_code.trim().is_empty() {
@@ -1420,6 +1713,12 @@ async fn api_ingest_listing(
         if prev.monthly_brs_fee.is_none() && payload.monthly_brs_fee.is_some() {
             prev.monthly_brs_fee = payload.monthly_brs_fee;
         }
+        if prev.annual_energy_cost_min.is_none() && payload.annual_energy_cost_min.is_some() {
+            prev.annual_energy_cost_min = payload.annual_energy_cost_min;
+        }
+        if prev.annual_energy_cost_max.is_none() && payload.annual_energy_cost_max.is_some() {
+            prev.annual_energy_cost_max = payload.annual_energy_cost_max;
+        }
         if prev.raw_address.is_none() && payload.raw_address.is_some() {
             prev.raw_address = payload.raw_address.clone();
             geo_needs_refresh = true;
@@ -1479,6 +1778,8 @@ async fn api_ingest_listing(
             monthly_copro_charges: payload.monthly_copro_charges,
             annual_property_tax: payload.annual_property_tax,
             monthly_brs_fee: payload.monthly_brs_fee,
+            annual_energy_cost_min: payload.annual_energy_cost_min,
+            annual_energy_cost_max: payload.annual_energy_cost_max,
             description: payload.description.clone(),
             image_url: payload.image_url.clone(),
             status: ListingStatus::Nouveau,
@@ -1617,6 +1918,28 @@ async fn api_reclassify_all_listings(
             changed = true;
         }
 
+        if let Some(desc) = listing.description.as_deref() {
+            if listing.monthly_copro_charges.is_none() {
+                if let Some(c) = extract_monthly_copro_from_text(desc) {
+                    listing.monthly_copro_charges = Some(c);
+                    changed = true;
+                }
+            }
+            if let Some(real_tax) = extract_annual_tax_from_text(desc) {
+                if listing.annual_property_tax != Some(real_tax) {
+                    listing.annual_property_tax = Some(real_tax);
+                    changed = true;
+                }
+            }
+            if listing.annual_energy_cost_min.is_none() || listing.annual_energy_cost_max.is_none() {
+                if let Some((lo, hi)) = extract_energy_bill_from_text(desc) {
+                    listing.annual_energy_cost_min = Some(lo);
+                    listing.annual_energy_cost_max = Some(hi);
+                    changed = true;
+                }
+            }
+        }
+
         if listing.annual_property_tax.is_none() && !listing.postal_code.trim().is_empty() {
             let tax_info =
                 resolve_municipal_taxe_fonciere(&state, &listing.postal_code, &listing.commune).await;
@@ -1649,7 +1972,7 @@ async fn api_reclassify_all_listings(
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
     let message = if updated_count > 0 {
         format!(
-            "{} annonce{} reclassifiée{} / enrichie{} (Neuf/TVA/BRS, titres, communes, taxe foncière DGFiP & plans LBP recalculés) !",
+            "{} annonce{} reclassifiée{} / enrichie{} (Neuf/TVA/BRS, copro, facture énergie, taxe foncière & plans LBP recalculés) !",
             updated_count,
             if updated_count > 1 { "s" } else { "" },
             if updated_count > 1 { "s" } else { "" },
@@ -1674,6 +1997,8 @@ struct PatchListingRequest {
     monthly_copro_charges: Option<Decimal>,
     annual_property_tax: Option<Decimal>,
     monthly_brs_fee: Option<Decimal>,
+    annual_energy_cost_min: Option<Decimal>,
+    annual_energy_cost_max: Option<Decimal>,
     price: Option<Decimal>,
     property_type: Option<maxence_immo_domain::PropertyType>,
     title: Option<String>,
@@ -1706,6 +2031,12 @@ async fn api_patch_listing(
     }
     if req.monthly_brs_fee.is_some() {
         listing.monthly_brs_fee = req.monthly_brs_fee;
+    }
+    if req.annual_energy_cost_min.is_some() {
+        listing.annual_energy_cost_min = req.annual_energy_cost_min;
+    }
+    if req.annual_energy_cost_max.is_some() {
+        listing.annual_energy_cost_max = req.annual_energy_cost_max;
     }
     if let Some(p) = req.price {
         if p > Decimal::ZERO && p != listing.price {
@@ -1802,6 +2133,8 @@ async fn api_resolve_listing_address(
         monthly_copro_charges: listing.monthly_copro_charges,
         annual_property_tax: listing.annual_property_tax,
         monthly_brs_fee: listing.monthly_brs_fee,
+        annual_energy_cost_min: listing.annual_energy_cost_min,
+        annual_energy_cost_max: listing.annual_energy_cost_max,
         description: listing.description.clone(),
         image_url: listing.image_url.clone(),
     };
@@ -3759,5 +4092,49 @@ mod tests {
         let noisy = postal_code_to_insee_and_fallback("93130").expect("Noisy-le-Sec");
         assert_eq!(noisy.insee, "93053");
         assert!(noisy.tfb_pct > paris.tfb_pct);
+    }
+
+    #[test]
+    fn extracts_energy_bill_copro_and_tax_from_real_portal_texts() {
+        // Capture 1 (SeLoger — Détails du prix avec retours à la ligne)
+        let seloger_block = "Détails du prix\nPrix du bien 128 923 €\nÀ partir de 685 €/mois\nEstimation de la facture\nénergétique\nentre 590 et 810\n€/an";
+        assert_eq!(
+            extract_energy_bill_from_text(seloger_block),
+            Some((Decimal::from(590), Decimal::from(810)))
+        );
+        // Ne doit PAS confondre "À partir de 685 €/mois" avec des charges de copro !
+        assert_eq!(extract_monthly_copro_from_text(seloger_block), None);
+
+        // Capture 2 (Description libre avec année 2025 + séparateur milliers + "soit 121 €/mois")
+        let desc_block = "- Taxe Foncière 2025 : 595 €\n\n- Charges de copropriété 2025 : 1 455 € soit 121 €/mois\n";
+        assert_eq!(extract_annual_tax_from_text(desc_block), Some(Decimal::from(595)));
+        assert_eq!(extract_monthly_copro_from_text(desc_block), Some(Decimal::from(121)));
+
+        // Capture 3 (Leboncoin — Charges futures du bien avec espaces insécables)
+        let lbc_block = "Charges futures du bien\nCharges annuelles de copropriété\n3\u{202F}000 € / an\nEstimation de la facture énergétique\nentre 1\u{00A0}030 et 1\u{00A0}440 € / an";
+        assert_eq!(extract_monthly_copro_from_text(lbc_block), Some(Decimal::from(250)));
+        assert_eq!(
+            extract_energy_bill_from_text(lbc_block),
+            Some((Decimal::from(1030), Decimal::from(1440)))
+        );
+
+        // Cas piégeux : Taxe foncière >= 1 000 € avec année 2025 + quote-part ALUR + trimestriel
+        assert_eq!(
+            extract_annual_tax_from_text("Taxe foncière 2025 : 1 080 €"),
+            Some(Decimal::from(1080))
+        );
+        assert_eq!(
+            extract_monthly_copro_from_text("Montant moyen annuel de la quote-part du budget prévisionnel : 1 800 €"),
+            Some(Decimal::from(150))
+        );
+        assert_eq!(
+            extract_monthly_copro_from_text("Charges de copropriété : 480 € / trimestre"),
+            Some(Decimal::from(160))
+        );
+        // Ne doit PAS confondre les années d'indexation DPE ("entre 2021 et 2023") avec une facture !
+        assert_eq!(
+            extract_energy_bill_from_text("Prix moyens des énergies indexés entre 2021 et 2023."),
+            None
+        );
     }
 }

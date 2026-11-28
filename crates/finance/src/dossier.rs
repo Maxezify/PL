@@ -92,6 +92,21 @@ pub fn render_feasibility_dossier_html(
                 fmt_eur(l.initial_monthly_payment)
             ));
         }
+        let energy_note = match (listing.annual_energy_cost_min, listing.annual_energy_cost_max, plan.monthly_energy_cost) {
+            (Some(lo), Some(hi), Some(mo)) => format!(
+                " · Facture énergie DPE : {}–{}/an (~{}/mois, total énergie incl. : {}/mois)",
+                fmt_eur(lo),
+                fmt_eur(hi),
+                fmt_eur(mo),
+                fmt_eur(plan.total_monthly_with_energy)
+            ),
+            (_, _, Some(mo)) => format!(
+                " · Facture énergie DPE : ~{}/mois (total énergie incl. : {}/mois)",
+                fmt_eur(mo),
+                fmt_eur(plan.total_monthly_with_energy)
+            ),
+            _ => String::new(),
+        };
         format!(
             "<section class='block'>
                 <h2>Plan de financement dédié au bien ciblé</h2>
@@ -106,7 +121,7 @@ pub fn render_feasibility_dossier_html(
                     <div class='kpi'><span>Coût mensuel TOUT COMPRIS</span><strong>{} / mois</strong></div>
                     <div class='kpi'><span>HCSF / Effort réel</span><strong>{:.1} % / {:.1} %</strong></div>
                 </div>
-                <p style='font-size:12px;color:#526275;margin:-8px 0 12px;'>Détail charges propriétaire mensuelles : Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{:+.0} €/mois</strong>.</p>
+                <p style='font-size:12px;color:#526275;margin:-8px 0 12px;'>Détail charges propriétaire mensuelles : Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{:+.0} €/mois</strong>{}.</p>
                 <table>
                     <thead><tr><th>Ligne de financement</th><th class='num'>Capital</th><th class='num'>Taux</th><th class='num'>Durée</th><th class='num'>Échéance init.</th></tr></thead>
                     <tbody>{}</tbody>
@@ -138,6 +153,7 @@ pub fn render_feasibility_dossier_html(
             fmt_eur(plan.monthly_maintenance),
             fmt_eur(plan.reste_a_vivre),
             plan.saut_de_charge,
+            energy_note,
             lines_html
         )
     } else {

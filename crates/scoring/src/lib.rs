@@ -631,6 +631,22 @@ pub fn score_listing(
             phone_questions.push("Quelle est l'étiquette DPE officielle et sa date de réalisation ?".to_string());
         }
     }
+    if let (Some(lo), Some(hi)) = (listing.annual_energy_cost_min, listing.annual_energy_cost_max) {
+        let avg = ((lo + hi).to_f64().unwrap_or(0.0)) / 2.0;
+        if avg > 0.0 && avg <= 750.0 {
+            quality_raw += 4.0;
+            strengths.push(format!(
+                "Facture énergétique DPE maîtrisée ({:.0}–{:.0} €/an, soit ~{:.0} €/mois)",
+                lo, hi, avg / 12.0
+            ));
+        } else if avg >= 1300.0 {
+            quality_raw -= 5.0;
+            warnings.push(format!(
+                "Facture énergétique DPE élevée ({:.0}–{:.0} €/an, soit ~{:.0} €/mois) : vérifier si chauffage inclus dans la copro.",
+                lo, hi, avg / 12.0
+            ));
+        }
+    }
     let quality_raw = quality_raw.clamp(0.0, 100.0);
 
     // 5. Score Risques & Certitude (0..100)
@@ -753,6 +769,8 @@ mod tests {
             monthly_copro_charges: None,
             annual_property_tax: None,
             monthly_brs_fee: None,
+            annual_energy_cost_min: None,
+            annual_energy_cost_max: None,
             description: None,
             image_url: None,
             status: ListingStatus::Nouveau,
@@ -834,6 +852,8 @@ mod tests {
             monthly_copro_charges: None,
             annual_property_tax: None,
             monthly_brs_fee: None,
+            annual_energy_cost_min: None,
+            annual_energy_cost_max: None,
             description: None,
             image_url: None,
         }
