@@ -54,6 +54,7 @@ pub struct AppState {
     pub http: Client,
     pub events_tx: broadcast::Sender<String>,
     pub port: u16,
+    pub data_dir: PathBuf,
 }
 
 impl AppState {
@@ -148,6 +149,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/backup/export", get(api_export_backup))
         .route("/api/backup/import", post(api_import_backup))
         .route("/api/open-external", post(api_open_external))
+        .route("/api/update/check", get(api_check_update))
+        .route("/api/update/install", post(api_install_update))
         .route("/api/events", get(api_sse_events))
         .fallback(serve_ui_asset)
         .layer(cors)
@@ -159,6 +162,10 @@ pub async fn start_server(
     db_path: PathBuf,
     port: u16,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    let data_dir = db_path
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     let storage = Arc::new(Storage::open(db_path)?);
     let (events_tx, _) = broadcast::channel::<String>(64);
     let state = AppState {
@@ -166,6 +173,7 @@ pub async fn start_server(
         http: build_http_client(),
         events_tx,
         port,
+        data_dir,
     };
 
     let router = build_router(state);
@@ -255,6 +263,7 @@ async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
 struct BootstrapResponse {
     app_name: String,
     version: String,
+    build_sha: String,
     port: u16,
     local_token: String,
     profile: BorrowerProfile,
@@ -288,6 +297,7 @@ async fn api_bootstrap(
     Ok(Json(BootstrapResponse {
         app_name: "Maxence-Immo".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        build_sha: env!("MAXENCE_BUILD_SHA").to_string(),
         port: state.port,
         local_token,
         profile,
@@ -869,11 +879,34 @@ const ALLOWED_PORTAL_HOSTS: &[&str] = &[
     "www.pap.fr",
     "immobilier.notaires.fr",
     "www.immobilier.notaires.fr",
+    "logic-immo.com",
+    "www.logic-immo.com",
+    "immobilier.lefigaro.fr",
+    "orpi.com",
+    "www.orpi.com",
+    "century21.fr",
+    "www.century21.fr",
+    "laforet.com",
+    "www.laforet.com",
+    "foncia.com",
+    "www.foncia.com",
+    "nexity.fr",
+    "www.nexity.fr",
+    "bouygues-immobilier.com",
+    "www.bouygues-immobilier.com",
+    "kaufmanbroad.fr",
+    "www.kaufmanbroad.fr",
+    "vinci-immobilier.com",
+    "www.vinci-immobilier.com",
+    "eiffage-immobilier.fr",
+    "www.eiffage-immobilier.fr",
 ];
 
-/// Valide qu'une URL externe est strictement en HTTPS sur un portail immobilier autorisé
-/// et ne contient aucun caractère de contrôle.
-pub fn validate_portal_url(raw: &str) -> Result<String, String> {
+const GITHUB_REPO: &str = "Maxezify/PL";
+
+/// Valide qu'une URL externe est autorisée (portails immobiliers HTTPS, page releases GitHub
+/// officielle du projet, ou dossier LBP local sur `127.0.0.1:<local_port>`).
+pub fn validate_portal_url_with_port(raw: &str, local_port: u16) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 {
         return Err("URL vide ou trop longue.".to_string());
@@ -882,23 +915,52 @@ pub fn validate_portal_url(raw: &str) -> Result<String, String> {
         return Err("L'URL contient des caractères invalides.".to_string());
     }
     let parsed = reqwest::Url::parse(trimmed).map_err(|_| "URL mal formée.".to_string())?;
-    if parsed.scheme() != "https" {
-        return Err("Seul le protocole HTTPS est autorisé.".to_string());
-    }
     let host = parsed
         .host_str()
         .map(|h| h.to_ascii_lowercase())
         .ok_or_else(|| "Hôte manquant dans l'URL.".to_string())?;
+
+    // Autoriser l'ouverture du dossier LBP généré localement dans le navigateur externe (impression PDF)
+    if parsed.scheme() == "http" && local_port > 0 && (host == "127.0.0.1" || host == "localhost") {
+        if parsed.port() == Some(local_port) {
+            let p = parsed.path();
+            let is_local_dossier = p == "/api/dossier/feasibility"
+                || (p.starts_with("/api/listings/") && p.ends_with("/lbp-dossier"));
+            if is_local_dossier {
+                return Ok(parsed.to_string());
+            }
+        }
+        return Err("Chemin local non autorisé.".to_string());
+    }
+
+    if parsed.scheme() != "https" {
+        return Err("Seul le protocole HTTPS est autorisé.".to_string());
+    }
+
+    if host == "github.com" {
+        let path_lower = parsed.path().to_ascii_lowercase();
+        if path_lower.starts_with("/maxezify/pl/") || path_lower == "/maxezify/pl" {
+            return Ok(parsed.to_string());
+        }
+        return Err("Seul le dépôt officiel Maxezify/PL est autorisé sur GitHub.".to_string());
+    }
+
     if !ALLOWED_PORTAL_HOSTS.contains(&host.as_str()) {
         return Err(format!("Domaine non autorisé : {}", host));
     }
     Ok(parsed.to_string())
 }
 
+/// Raccourci de validation stricte pour les portails externes HTTPS (sans dossier local).
+pub fn validate_portal_url(raw: &str) -> Result<String, String> {
+    validate_portal_url_with_port(raw, 0)
+}
+
 async fn api_open_external(
+    State(state): State<AppState>,
     Json(req): Json<OpenExternalRequest>,
 ) -> Result<Json<OpenExternalResponse>, (StatusCode, String)> {
-    let clean_url = validate_portal_url(&req.url)
+    let clean_url = validate_portal_url_with_port(&req.url, state.port)
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
     #[cfg(target_os = "windows")]
@@ -918,6 +980,414 @@ async fn api_open_external(
     Ok(Json(OpenExternalResponse {
         opened,
         url: clean_url,
+    }))
+}
+
+#[derive(Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubReleasePayload {
+    tag_name: String,
+    name: Option<String>,
+    html_url: String,
+    body: Option<String>,
+    published_at: Option<String>,
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Deserialize)]
+struct UpdateManifest {
+    version: Option<String>,
+    commit: Option<String>,
+    published_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UpdateCheckResponse {
+    status: String,
+    current_version: String,
+    current_commit: String,
+    latest_version: Option<String>,
+    latest_commit: Option<String>,
+    update_available: bool,
+    release_name: Option<String>,
+    release_url: String,
+    installer_url: Option<String>,
+    installer_name: Option<String>,
+    extension_url: Option<String>,
+    published_at: Option<String>,
+    notes: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct UpdateInstallResponse {
+    started: bool,
+    version: String,
+    installer_path: String,
+    backup_path: Option<String>,
+    message: String,
+}
+
+pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = clean.split('-').next().unwrap_or(clean);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_update_available(
+    current_version: &str,
+    current_commit: &str,
+    latest_version: &str,
+    latest_commit: Option<&str>,
+) -> bool {
+    match (
+        parse_semver_tuple(current_version),
+        parse_semver_tuple(latest_version),
+    ) {
+        (Some(cur), Some(lat)) => {
+            if lat > cur {
+                return true;
+            }
+            if lat < cur {
+                return false;
+            }
+        }
+        _ => {
+            if latest_version.trim_start_matches('v') != current_version.trim_start_matches('v') {
+                return true;
+            }
+        }
+    }
+
+    if let Some(lat_sha) = latest_commit {
+        let cur_sha = current_commit.trim();
+        let lat_sha = lat_sha.trim();
+        if !cur_sha.is_empty()
+            && !lat_sha.is_empty()
+            && cur_sha != "local"
+            && lat_sha != "local"
+            && !lat_sha.eq_ignore_ascii_case(cur_sha)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn fetch_latest_github_release(http: &Client) -> Result<GitHubReleasePayload, String> {
+    let api_url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
+    let resp = http
+        .get(&api_url)
+        .header(header::ACCEPT, "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| format!("Impossible de contacter GitHub : {}", e))?;
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("NO_RELEASE".to_string());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API a répondu HTTP {}", resp.status()));
+    }
+    resp.json::<GitHubReleasePayload>()
+        .await
+        .map_err(|e| format!("Réponse GitHub illisible : {}", e))
+}
+
+fn find_release_assets(
+    release: &GitHubReleasePayload,
+) -> (Option<&GitHubReleaseAsset>, Option<&GitHubReleaseAsset>, Option<&GitHubReleaseAsset>) {
+    let installer = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("Maxence-Immo-Setup-x64.exe"))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+        })
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        });
+
+    let extension = release
+        .assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().contains("extension") && a.name.ends_with(".zip"));
+
+    let manifest = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("update-manifest.json"));
+
+    (installer, extension, manifest)
+}
+
+async fn api_check_update(State(state): State<AppState>) -> Json<UpdateCheckResponse> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_commit = env!("MAXENCE_BUILD_SHA").to_string();
+    let fallback_releases_url = format!("https://github.com/{}/releases", GITHUB_REPO);
+
+    let release = match fetch_latest_github_release(&state.http).await {
+        Ok(r) => r,
+        Err(code) if code == "NO_RELEASE" => {
+            return Json(UpdateCheckResponse {
+                status: "no_release".to_string(),
+                current_version,
+                current_commit,
+                latest_version: None,
+                latest_commit: None,
+                update_available: false,
+                release_name: None,
+                release_url: fallback_releases_url,
+                installer_url: None,
+                installer_name: None,
+                extension_url: None,
+                published_at: None,
+                notes: String::new(),
+                message: "Aucune release publiée pour le moment sur GitHub (build en cours ou premier déploiement).".to_string(),
+            });
+        }
+        Err(err_msg) => {
+            return Json(UpdateCheckResponse {
+                status: "offline".to_string(),
+                current_version,
+                current_commit,
+                latest_version: None,
+                latest_commit: None,
+                update_available: false,
+                release_name: None,
+                release_url: fallback_releases_url,
+                installer_url: None,
+                installer_name: None,
+                extension_url: None,
+                published_at: None,
+                notes: String::new(),
+                message: err_msg,
+            });
+        }
+    };
+
+    let (installer, extension, manifest_asset) = find_release_assets(&release);
+    let mut latest_version = release.tag_name.trim_start_matches('v').to_string();
+    let mut latest_commit: Option<String> = None;
+    let mut published_at = release.published_at.clone();
+
+    if let Some(m_asset) = manifest_asset {
+        if m_asset
+            .browser_download_url
+            .starts_with(&format!("https://github.com/{}/releases/download/", GITHUB_REPO))
+        {
+            if let Ok(resp) = state.http.get(&m_asset.browser_download_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(manifest) = resp.json::<UpdateManifest>().await {
+                        if let Some(v) = manifest.version.filter(|v| !v.trim().is_empty()) {
+                            latest_version = v.trim_start_matches('v').to_string();
+                        }
+                        if let Some(c) = manifest.commit.filter(|c| !c.trim().is_empty()) {
+                            latest_commit = Some(c.chars().take(7).collect());
+                        }
+                        if manifest.published_at.is_some() {
+                            published_at = manifest.published_at;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let update_available = is_update_available(
+        &current_version,
+        &current_commit,
+        &latest_version,
+        latest_commit.as_deref(),
+    );
+
+    let message = if update_available {
+        format!(
+            "Nouvelle version v{} disponible (installée : v{}).",
+            latest_version, current_version
+        )
+    } else {
+        format!(
+            "Vous utilisez déjà la dernière version (v{}).",
+            current_version
+        )
+    };
+
+    let installer_url = installer.map(|a| a.browser_download_url.clone());
+    let installer_name = installer.map(|a| a.name.clone());
+    let extension_url = extension.map(|a| a.browser_download_url.clone());
+
+    Json(UpdateCheckResponse {
+        status: if update_available {
+            "update_available".to_string()
+        } else {
+            "up_to_date".to_string()
+        },
+        current_version,
+        current_commit,
+        latest_version: Some(latest_version),
+        latest_commit,
+        update_available,
+        release_name: release.name,
+        release_url: release.html_url,
+        installer_url,
+        installer_name,
+        extension_url,
+        published_at,
+        notes: release.body.unwrap_or_default(),
+        message,
+    })
+}
+
+async fn api_install_update(
+    State(state): State<AppState>,
+) -> Result<Json<UpdateInstallResponse>, (StatusCode, String)> {
+    let release = fetch_latest_github_release(&state.http)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let (installer, _, _) = find_release_assets(&release);
+    let installer = installer.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            "Aucun installeur Windows (.exe) trouvé dans la dernière release GitHub.".to_string(),
+        )
+    })?;
+
+    let expected_prefix = format!("https://github.com/{}/releases/download/", GITHUB_REPO);
+    if !installer.browser_download_url.starts_with(&expected_prefix)
+        || !installer.name.to_ascii_lowercase().ends_with(".exe")
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "URL d'installeur GitHub invalide.".to_string(),
+        ));
+    }
+
+    // 1. Sauvegarde automatique de sécurité avant la mise à jour (toutes vos données locales)
+    let backup_path = match state.storage.export_backup() {
+        Ok(bundle) => {
+            let backups_dir = state.data_dir.join("backups");
+            let _ = std::fs::create_dir_all(&backups_dir);
+            let file_name = format!(
+                "auto-before-update-{}.json",
+                Utc::now().format("%Y%m%d-%H%M%S")
+            );
+            let target = backups_dir.join(file_name);
+            if let Ok(json_str) = serde_json::to_string_pretty(&bundle) {
+                if std::fs::write(&target, json_str).is_ok() {
+                    Some(target.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+
+    // 2. Téléchargement de l'installeur officiel depuis GitHub Releases (timeout 180s)
+    let dl_client = Client::builder()
+        .timeout(Duration::from_secs(180))
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent(format!("Maxence-Immo/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(internal_err)?;
+
+    let resp = dl_client
+        .get(&installer.browser_download_url)
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Échec du téléchargement de la mise à jour : {}", e),
+            )
+        })?;
+
+    if !resp.status().is_success() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("Téléchargement refusé (HTTP {})", resp.status()),
+        ));
+    }
+
+    let bytes = resp.bytes().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Flux de téléchargement interrompu : {}", e),
+        )
+    })?;
+
+    if bytes.len() < 100_000 {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            "Fichier téléchargé incomplet ou invalide.".to_string(),
+        ));
+    }
+
+    let safe_name = installer
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .collect::<String>();
+    let target_exe = std::env::temp_dir().join(if safe_name.ends_with(".exe") {
+        safe_name
+    } else {
+        "Maxence-Immo-Setup-x64.exe".to_string()
+    });
+
+    std::fs::write(&target_exe, &bytes).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Impossible d'écrire l'installeur temporaire : {}", e),
+        )
+    })?;
+
+    // 3. Lancement direct de l'installeur NSIS sous Windows (conserve 100 % la base SQLite)
+    #[cfg(target_os = "windows")]
+    let started = std::process::Command::new(&target_exe).spawn().is_ok();
+
+    #[cfg(not(target_os = "windows"))]
+    let started = false;
+
+    let version = release.tag_name.trim_start_matches('v').to_string();
+    let message = if started {
+        format!(
+            "Installeur Maxence-Immo v{} téléchargé et lancé ! Suivez l'assistant Windows : toutes vos données locales ont été sauvegardées.",
+            version
+        )
+    } else {
+        format!(
+            "Installeur Maxence-Immo v{} téléchargé dans {}.",
+            version,
+            target_exe.display()
+        )
+    };
+
+    Ok(Json(UpdateInstallResponse {
+        started,
+        version,
+        installer_path: target_exe.to_string_lossy().to_string(),
+        backup_path,
+        message,
     }))
 }
 
@@ -956,14 +1426,39 @@ mod tests {
             "https://www.bienici.com/recherche/achat/fontenay-sous-bois-94120/appartement/2-pieces?prix-max=250000&surface-min=34&tri=publication-desc",
         );
         assert!(ok_bienici.is_ok());
+
+        let ok_gh = validate_portal_url("https://github.com/Maxezify/PL/releases");
+        assert!(ok_gh.is_ok());
+
+        let ok_dossier =
+            validate_portal_url_with_port("http://127.0.0.1:8787/api/dossier/feasibility", 8787);
+        assert!(ok_dossier.is_ok());
+
+        let ok_prop_dossier = validate_portal_url_with_port(
+            "http://127.0.0.1:8787/api/listings/abc-123/lbp-dossier",
+            8787,
+        );
+        assert!(ok_prop_dossier.is_ok());
     }
 
     #[test]
     fn rejects_non_https_or_untrusted_hosts() {
         assert!(validate_portal_url("http://www.seloger.com/").is_err());
         assert!(validate_portal_url("https://evil.example.com/phish").is_err());
+        assert!(validate_portal_url("https://github.com/other/repo").is_err());
+        assert!(validate_portal_url_with_port("http://127.0.0.1:8787/api/profile", 8787).is_err());
+        assert!(validate_portal_url_with_port("http://127.0.0.1:9999/api/dossier/feasibility", 8787).is_err());
         assert!(validate_portal_url("javascript:alert(1)").is_err());
         assert!(validate_portal_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_portal_url("https://www.seloger.com/test\nwhoami").is_err());
+    }
+
+    #[test]
+    fn compares_semver_and_commit_sha_for_updates() {
+        assert!(is_update_available("0.1.0", "abc1234", "0.2.0", Some("abc1234")));
+        assert!(!is_update_available("0.2.0", "abc1234", "0.2.0", Some("abc1234")));
+        assert!(is_update_available("0.2.0", "abc1234", "0.2.0", Some("def5678")));
+        assert!(!is_update_available("0.2.0", "local", "0.2.0", Some("def5678")));
+        assert!(!is_update_available("0.3.0", "abc1234", "0.2.0", Some("def5678")));
     }
 }

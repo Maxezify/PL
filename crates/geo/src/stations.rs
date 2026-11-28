@@ -22,9 +22,10 @@ struct RawStation {
     anru_brs: bool,
 }
 
-/// Référentiel complet des 44 gares de l'Est parisien :
+/// Référentiel complet des 58 gares de l'Est & Sud-Est parisien :
 /// RER A Est (Tronc commun + A2 Boissy + A4 Marne-la-Vallée)
-/// + Grand Paris Express Est (Ligne 15 Sud, Ligne 15 Est, Ligne 16).
+/// + Grand Paris Express Est (Ligne 15 Sud, Ligne 15 Est, Ligne 16)
+/// + Métros Ligne 1, Ligne 8 et Ligne 9 Est / Sud-Est (hors Paris intra-muros).
 pub fn default_east_paris_stations() -> Vec<Station> {
     let raw = vec![
         // ================= PÔLES D'INTERCONNEXION RER A + GPE =================
@@ -519,10 +520,10 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             cp: "94000",
             lat: 48.7959,
             lon: 2.4496,
-            lines: &["M15 Sud"],
+            lines: &["M8", "M15 Sud"],
             existing_conn: &["M8"],
-            horizon: StationHorizon::Automne2027,
-            horizon_label: "GPE M15 Sud · Automne 2027 (M8 aujourd'hui)",
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 8) · M15 Sud Automne 2027",
             min_paris: 24,
             median_m2: dec!(4450),
             dvf_count: 155,
@@ -876,6 +877,279 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             flood_note: "Hors zone inondable ; projets ANRU / BRS.",
             anru_brs: true,
         },
+
+        // ================= MÉTRO LIGNE 1 (EST HORS PARIS) =================
+        RawStation {
+            id: "saint-mande",
+            name: "Saint-Mandé",
+            commune: "Saint-Mandé",
+            dept: "94",
+            cp: "94160",
+            lat: 48.8465,
+            lon: 2.4189,
+            lines: &["M1"],
+            existing_conn: &["M1"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 1)",
+            min_paris: 11,
+            median_m2: dec!(9150),
+            dvf_count: 135,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; lisière Bois de Vincennes.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "berault",
+            name: "Bérault",
+            commune: "Saint-Mandé / Vincennes",
+            dept: "94",
+            cp: "94300",
+            lat: 48.8453,
+            lon: 2.4284,
+            lines: &["M1"],
+            existing_conn: &["M1", "RER A (Vincennes proche)"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 1)",
+            min_paris: 12,
+            median_m2: dec!(8950),
+            dvf_count: 140,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "chateau-de-vincennes",
+            name: "Château de Vincennes",
+            commune: "Vincennes",
+            dept: "94",
+            cp: "94300",
+            lat: 48.8443,
+            lon: 2.4404,
+            lines: &["M1"],
+            existing_conn: &["M1"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Terminus Métro 1)",
+            min_paris: 14,
+            median_m2: dec!(8700),
+            dvf_count: 160,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; face au Bois de Vincennes.",
+            anru_brs: false,
+        },
+
+        // ================= MÉTRO LIGNE 9 (EST HORS PARIS) =================
+        RawStation {
+            id: "robespierre",
+            name: "Robespierre",
+            commune: "Montreuil",
+            dept: "93",
+            cp: "93100",
+            lat: 48.8562,
+            lon: 2.4237,
+            lines: &["M9"],
+            existing_conn: &["M9"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 9)",
+            min_paris: 14,
+            median_m2: dec!(6650),
+            dvf_count: 185,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Bas-Montreuil hors zone inondable majeure.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "croix-de-chavaux",
+            name: "Croix de Chavaux",
+            commune: "Montreuil",
+            dept: "93",
+            cp: "93100",
+            lat: 48.8583,
+            lon: 2.4357,
+            lines: &["M9"],
+            existing_conn: &["M9"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 9)",
+            min_paris: 16,
+            median_m2: dec!(6350),
+            dvf_count: 210,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Centre de Montreuil hors PPRI.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "mairie-de-montreuil",
+            name: "Mairie de Montreuil",
+            commune: "Montreuil",
+            dept: "93",
+            cp: "93100",
+            lat: 48.8623,
+            lon: 2.4418,
+            lines: &["M9"],
+            existing_conn: &["M9"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Terminus Métro 9)",
+            min_paris: 18,
+            median_m2: dec!(6150),
+            dvf_count: 225,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; programmes neufs / BRS sur Montreuil.",
+            anru_brs: true,
+        },
+
+        // ================= MÉTRO LIGNE 8 (SUD-EST HORS PARIS) =================
+        // (Note : Créteil – L'Échat est déjà référencée plus haut en interconnexion M8 + M15 Sud)
+        RawStation {
+            id: "liberte",
+            name: "Liberté",
+            commune: "Charenton-le-Pont",
+            dept: "94",
+            cp: "94220",
+            lat: 48.8257,
+            lon: 2.4071,
+            lines: &["M8"],
+            existing_conn: &["M8"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8)",
+            min_paris: 13,
+            median_m2: dec!(7650),
+            dvf_count: 145,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Nord de la station hors PPRI ; vigilance côté sud vers la Seine/Marne.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "charenton-ecoles",
+            name: "Charenton – Écoles",
+            commune: "Charenton-le-Pont",
+            dept: "94",
+            cp: "94220",
+            lat: 48.8214,
+            lon: 2.4139,
+            lines: &["M8"],
+            existing_conn: &["M8"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8)",
+            min_paris: 15,
+            median_m2: dec!(7550),
+            dvf_count: 165,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Centre-ville/plateau hors PPRI, vigilance quais de Marne au sud.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "ecole-veterinaire-maisons-alfort",
+            name: "École Vétérinaire de Maisons-Alfort",
+            commune: "Maisons-Alfort",
+            dept: "94",
+            cp: "94700",
+            lat: 48.8147,
+            lon: 2.4216,
+            lines: &["M8"],
+            existing_conn: &["M8"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8)",
+            min_paris: 17,
+            median_m2: dec!(6150),
+            dvf_count: 155,
+            flood: FloodRiskLevel::EleveMarneSeine,
+            flood_note: "Confluence Marne/Seine toute proche : contrôler impérativement la rue sur Géorisques.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "maisons-alfort-stade",
+            name: "Maisons-Alfort – Stade",
+            commune: "Maisons-Alfort",
+            dept: "94",
+            cp: "94700",
+            lat: 48.8087,
+            lon: 2.4357,
+            lines: &["M8"],
+            existing_conn: &["M8"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8)",
+            min_paris: 19,
+            median_m2: dec!(5850),
+            dvf_count: 170,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Secteur central globalement hors PPRI ; vigilance vers les bords de Marne.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "maisons-alfort-les-juilliottes",
+            name: "Maisons-Alfort – Les Juilliottes",
+            commune: "Maisons-Alfort",
+            dept: "94",
+            cp: "94700",
+            lat: 48.8027,
+            lon: 2.4461,
+            lines: &["M8"],
+            existing_conn: &["M8"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8)",
+            min_paris: 21,
+            median_m2: dec!(5250),
+            dvf_count: 145,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Vigilance PPRI ponctuelle côté nord/est vers la Marne.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "creteil-universite",
+            name: "Créteil – Université",
+            commune: "Créteil",
+            dept: "94",
+            cp: "94000",
+            lat: 48.7897,
+            lon: 2.4508,
+            lines: &["M8"],
+            existing_conn: &["M8", "TVM"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8 + TVM)",
+            min_paris: 25,
+            median_m2: dec!(4150),
+            dvf_count: 165,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Secteur surélevé globalement hors PPRI majeur.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "creteil-prefecture",
+            name: "Créteil – Préfecture",
+            commune: "Créteil",
+            dept: "94",
+            cp: "94000",
+            lat: 48.7798,
+            lon: 2.4593,
+            lines: &["M8"],
+            existing_conn: &["M8"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 8)",
+            min_paris: 27,
+            median_m2: dec!(4050),
+            dvf_count: 190,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Quartier du Lac / Préfecture hors PPRI Marne.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "pointe-du-lac",
+            name: "Pointe du Lac",
+            commune: "Créteil",
+            dept: "94",
+            cp: "94000",
+            lat: 48.7687,
+            lon: 2.4643,
+            lines: &["M8"],
+            existing_conn: &["M8", "Câble C1"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Terminus Métro 8)",
+            min_paris: 29,
+            median_m2: dec!(3950),
+            dvf_count: 140,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; écoquartier récent avec programmes neufs / BRS.",
+            anru_brs: true,
+        },
     ];
 
     raw.into_iter()
@@ -922,7 +1196,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
 }
 
 /// Identifiants officiels SeLoger (plateforme AVIV AD08FR / AD09FR) et slugs Bien'ici / SeLoger Neuf
-/// vérifiés pour chacune des 44 gares de l'Est parisien.
+/// vérifiés pour chacune des 58 gares de l'Est & Sud-Est parisien.
 fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'static str]) {
     match station_id {
         // Pôles d'interconnexion RER A + GPE
@@ -979,6 +1253,25 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
         "le-bourget-rer" => ("le-bourget", &["AD08FR36641"]),
         "la-courneuve-six-routes" => ("la-courneuve", &["AD08FR36644"]),
 
+        // Métro Ligne 1 (Est hors Paris)
+        "saint-mande" => ("saint-mande", &["AD08FR36708"]),
+        "berault" => ("vincennes", &["AD08FR36708", "AD08FR36720"]),
+        "chateau-de-vincennes" => ("vincennes", &["AD08FR36720"]),
+
+        // Métro Ligne 9 (Est hors Paris)
+        "robespierre" | "croix-de-chavaux" | "mairie-de-montreuil" => {
+            ("montreuil", &["AD08FR36654"])
+        }
+
+        // Métro Ligne 8 (Sud-Est hors Paris)
+        "liberte" | "charenton-ecoles" => ("charenton-le-pont", &["AD08FR36683"]),
+        "ecole-veterinaire-maisons-alfort"
+        | "maisons-alfort-stade"
+        | "maisons-alfort-les-juilliottes" => ("maisons-alfort", &["AD08FR36696"]),
+        "creteil-universite" | "creteil-prefecture" | "pointe-du-lac" => {
+            ("creteil", &["AD08FR36687"])
+        }
+
         other => panic!("Station sans métadonnées portail vérifiées : {}", other),
     }
 }
@@ -990,7 +1283,7 @@ mod tests {
     #[test]
     fn every_east_paris_station_has_verified_portal_metadata() {
         let stations = default_east_paris_stations();
-        assert_eq!(stations.len(), 44);
+        assert_eq!(stations.len(), 58);
         for st in &stations {
             assert!(
                 !st.commune_slug.is_empty(),
@@ -1007,6 +1300,17 @@ mod tests {
                     id.starts_with("AD08FR") || id.starts_with("AD09FR"),
                     "Code SeLoger invalide {} pour {}",
                     id,
+                    st.id
+                );
+            }
+            if st
+                .lines
+                .iter()
+                .any(|l| l == "M1" || l == "M8" || l == "M9")
+            {
+                assert_ne!(
+                    st.department, "75",
+                    "Station métro hors Paris ne doit pas être dans Paris (75) : {}",
                     st.id
                 );
             }

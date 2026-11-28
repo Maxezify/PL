@@ -12,6 +12,8 @@
     searchNegoPct: 5,
     searchPreset: 'top_budget',
     searchCustomStationIds: [],
+    activeDossierPath: null,
+    lastUpdateInfo: null,
     map: null,
     mapLayers: { isochrones: null, stations: null, listings: null, route: null },
     pendingBackup: null,
@@ -93,6 +95,174 @@
     }
   }
 
+  function openDossierModal(apiPath, title = 'Dossier Faisabilité — La Banque Postale') {
+    state.activeDossierPath = apiPath;
+    $('#dossier-modal-title').textContent = title;
+    const frame = $('#dossier-preview-frame');
+    frame.src = `${apiPath}${apiPath.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+    $('#dossier-modal').classList.remove('hidden');
+  }
+
+  function closeDossierModal() {
+    $('#dossier-modal').classList.add('hidden');
+  }
+
+  async function downloadActiveDossierHtml() {
+    if (!state.activeDossierPath) return;
+    try {
+      const res = await fetch(state.activeDossierPath);
+      if (!res.ok) throw new Error(`Erreur HTTP ${res.status}`);
+      const html = await res.text();
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `maxence-immo-dossier-lbp-${new Date().toISOString().slice(0, 10)}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('Dossier LBP téléchargé (.html imprimable en PDF) !', 'ok');
+    } catch (err) {
+      toast(`Téléchargement impossible : ${err.message}`, 'error');
+    }
+  }
+
+  function renderUpdateModal(info) {
+    const body = $('#update-modal-body');
+    const actions = $('#update-modal-actions');
+    const shaSuffix = info.current_commit && info.current_commit !== 'local' ? ` (${info.current_commit})` : '';
+    const latestShaSuffix = info.latest_commit ? ` (${info.latest_commit})` : '';
+
+    const statusClass = info.update_available ? 'available' : info.status === 'up_to_date' ? 'ok' : '';
+    const badgeHtml = info.update_available
+      ? `<span class="tag tag-warn">Mise à jour disponible</span>`
+      : info.status === 'up_to_date'
+        ? `<span class="tag tag-ok">À jour</span>`
+        : `<span class="tag tag-neutral">${esc(info.status)}</span>`;
+
+    const notesHtml = info.notes && info.notes.trim()
+      ? `<div>
+           <div class="search-control-label" style="margin-bottom:6px;">Notes de version</div>
+           <div class="update-notes-box">${esc(info.notes.trim())}</div>
+         </div>`
+      : '';
+
+    body.innerHTML = `
+      <div class="update-status-card ${statusClass}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong>${esc(info.message)}</strong>
+          ${badgeHtml}
+        </div>
+        <div class="update-version-row">
+          <span>Version installée :</span>
+          <strong class="mono">v${esc(info.current_version)}${esc(shaSuffix)}</strong>
+        </div>
+        ${
+          info.latest_version
+            ? `<div class="update-version-row">
+                 <span>Dernière version GitHub :</span>
+                 <strong class="mono">v${esc(info.latest_version)}${esc(latestShaSuffix)}</strong>
+               </div>`
+            : ''
+        }
+        ${
+          info.published_at
+            ? `<div class="update-version-row">
+                 <span>Publiée le :</span>
+                 <span class="mono" style="font-size:12px;color:var(--ink-secondary);">${new Date(info.published_at).toLocaleString('fr-FR')}</span>
+               </div>`
+            : ''
+        }
+      </div>
+      ${notesHtml}
+      <p style="margin:0;font-size:12px;color:var(--ink-secondary);line-height:1.45;">
+        La mise à jour sauvegarde automatiquement vos données locales dans un fichier JSON de sécurité avant de lancer l'installeur Windows : votre profil LBP, vos annonces et vos isochrones IGN sont conservés à 100 %.
+      </p>
+    `;
+
+    actions.innerHTML = `
+      ${
+        info.installer_url
+          ? `<button type="button" class="btn btn-primary" id="btn-install-update">${
+              info.update_available ? 'Télécharger &amp; Installer la mise à jour' : 'Réinstaller la dernière version'
+            }</button>`
+          : ''
+      }
+      ${
+        info.extension_url
+          ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-open-ext-zip">Extension Chrome (.zip) ↗</button>`
+          : ''
+      }
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-open-release-gh">Voir sur GitHub ↗</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-recheck-update">Revérifier</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-close-update-modal-2">Fermer</button>
+    `;
+
+    const installBtn = $('#btn-install-update');
+    if (installBtn) {
+      installBtn.addEventListener('click', async () => {
+        installBtn.disabled = true;
+        installBtn.textContent = 'Sauvegarde & téléchargement…';
+        try {
+          const res = await api('/api/update/install', { method: 'POST' });
+          toast(res.message || 'Installeur lancé !', 'ok');
+          installBtn.textContent = 'Installeur lancé ✓';
+        } catch (err) {
+          toast(`Mise à jour : ${err.message}`, 'error');
+          installBtn.disabled = false;
+          installBtn.textContent = 'Réessayer le téléchargement';
+        }
+      });
+    }
+
+    const extBtn = $('#btn-open-ext-zip');
+    if (extBtn && info.extension_url) {
+      extBtn.addEventListener('click', () => openPortalUrl(info.extension_url, "l'Extension Web Chrome"));
+    }
+
+    $('#btn-open-release-gh').addEventListener('click', () =>
+      openPortalUrl(info.release_url || 'https://github.com/Maxezify/PL/releases', 'GitHub Releases')
+    );
+    $('#btn-recheck-update').addEventListener('click', () => checkForUpdates(false));
+    $('#btn-close-update-modal-2').addEventListener('click', () => $('#update-modal').classList.add('hidden'));
+  }
+
+  async function checkForUpdates(silent = false) {
+    if (!silent) {
+      $('#update-modal-body').innerHTML = `<p style="color:var(--ink-secondary);font-size:13px;">Vérification de la dernière version sur GitHub…</p>`;
+    }
+    try {
+      const info = await api('/api/update/check');
+      state.lastUpdateInfo = info;
+      const badge = $('#sidebar-update-badge');
+      const sideBtn = $('#btn-open-update-modal');
+      if (info.update_available) {
+        badge.classList.remove('hidden');
+        badge.textContent = `v${info.latest_version || 'MAJ'}`;
+        sideBtn.classList.add('has-update');
+        if (silent) {
+          toast(`Mise à jour Maxence-Immo v${info.latest_version} disponible !`, 'info');
+        }
+      } else {
+        badge.classList.add('hidden');
+        sideBtn.classList.remove('has-update');
+      }
+      if (!silent) {
+        renderUpdateModal(info);
+      }
+    } catch (err) {
+      if (!silent) {
+        $('#update-modal-body').innerHTML = `<div class="update-status-card"><strong>Impossible de vérifier les mises à jour</strong><p style="margin:6px 0 0;font-size:12px;color:var(--ink-secondary);">${esc(err.message)}</p></div>`;
+      }
+    }
+  }
+
+  function openUpdateModal() {
+    $('#update-modal').classList.remove('hidden');
+    checkForUpdates(false);
+  }
+
   async function loadBootstrap() {
     state.data = await api('/api/bootstrap');
     renderAll();
@@ -120,6 +290,8 @@
     $('#nav-badge-stations').textContent = d.station_opportunities.length;
     $('#nav-badge-listings').textContent = d.listings.length;
     $('#engine-meta').textContent = `127.0.0.1:${d.port}`;
+    const verEl = $('#app-version-tag');
+    if (verEl && d.version) verEl.textContent = `v${d.version}`;
     $('#ov-walk-limit').textContent = d.profile.max_walk_minutes;
     $('#local-token-display').textContent = d.local_token;
     $('#local-endpoint-display').textContent = `http://127.0.0.1:${d.port}`;
@@ -298,6 +470,14 @@
         return list.filter((o) => o.station.is_interchange_rer_a_gpe);
       case 'rer_a':
         return list.filter((o) => o.station.has_rer_a);
+      case 'metro_est':
+        return list.filter((o) => o.station.lines.some((l) => l === 'M1' || l === 'M8' || l === 'M9'));
+      case 'm1':
+        return list.filter((o) => o.station.lines.includes('M1'));
+      case 'm8':
+        return list.filter((o) => o.station.lines.includes('M8'));
+      case 'm9':
+        return list.filter((o) => o.station.lines.includes('M9'));
       case 'm15_sud':
         return list.filter((o) => o.station.lines.includes('M15 Sud'));
       case 'm15_est_16':
@@ -307,6 +487,23 @@
       default:
         return list;
     }
+  }
+
+  function stationAccentColor(st) {
+    if (st.is_interchange_rer_a_gpe) return '#c45d3a';
+    if (st.has_rer_a) return '#c8323b';
+    if (st.lines.includes('M1')) return '#e6b800';
+    if (st.lines.includes('M8')) return '#b47ad1';
+    if (st.lines.includes('M9')) return '#9da800';
+    return '#1b6ca8';
+  }
+
+  function lineBadgeClass(line) {
+    if (line === 'RER A') return 'rera';
+    if (line === 'M1') return 'm1';
+    if (line === 'M8') return 'm8';
+    if (line === 'M9') return 'm9';
+    return 'gpe';
   }
 
   function renderMap() {
@@ -319,11 +516,7 @@
     ops.forEach((op) => {
       const st = op.station;
       const isSelected = state.selectedStationId === st.id;
-      const color = st.is_interchange_rer_a_gpe
-        ? '#c45d3a'
-        : st.has_rer_a
-          ? '#c8323b'
-          : '#1b6ca8';
+      const color = stationAccentColor(st);
 
       if (st.isochrone_10m_geojson) {
         L.geoJSON(st.isochrone_10m_geojson, {
@@ -431,7 +624,7 @@
   function renderStationInspector(op) {
     const st = op.station;
     const badges = st.lines
-      .map((l) => `<span class="line-badge ${l === 'RER A' ? 'rera' : 'gpe'}">${esc(l)}</span>`)
+      .map((l) => `<span class="line-badge ${lineBadgeClass(l)}">${esc(l)}</span>`)
       .join('');
     const floodTag =
       st.flood_risk === 'eleve_marne_seine'
@@ -570,6 +763,15 @@
     }
     if (state.searchPreset === 'rer_a') {
       return allOps.filter((o) => o.station.has_rer_a).slice(0, 8);
+    }
+    if (state.searchPreset === 'm8') {
+      return allOps.filter((o) => o.station.lines.includes('M8'));
+    }
+    if (state.searchPreset === 'm9') {
+      return allOps.filter((o) => o.station.lines.includes('M9'));
+    }
+    if (state.searchPreset === 'm1') {
+      return allOps.filter((o) => o.station.lines.includes('M1'));
     }
     if (state.searchPreset === 'm15_sud') {
       return allOps.filter((o) => o.station.lines.includes('M15 Sud')).slice(0, 8);
@@ -1024,8 +1226,8 @@
         </div>
         <div class="detail-actions">
           <div class="score-chip ${scoreClass(l.score.total)}" style="width:50px;height:50px;font-size:18px;">${l.score.total}</div>
-          <a class="btn btn-primary btn-sm" href="/api/listings/${esc(l.id)}/lbp-dossier" target="_blank" rel="noopener">Dossier LBP (PDF)</a>
-          ${l.url ? `<a class="btn btn-secondary btn-sm" href="${esc(l.url)}" target="_blank" rel="noopener">Ouvrir annonce ↗</a>` : ''}
+          <button type="button" class="btn btn-primary btn-sm" id="btn-listing-dossier-pdf">Dossier LBP (PDF)</button>
+          ${l.url ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-listing-open-url">Ouvrir annonce ↗</button>` : ''}
           <button class="btn btn-danger btn-sm" id="btn-del-listing">Supprimer</button>
         </div>
       </div>
@@ -1137,6 +1339,18 @@
         </div>
       </form>
     `;
+
+    $('#btn-listing-dossier-pdf').addEventListener('click', () => {
+      openDossierModal(
+        `/api/listings/${encodeURIComponent(l.id)}/lbp-dossier`,
+        `Dossier LBP — ${l.title}`
+      );
+    });
+
+    const openListingBtn = $('#btn-listing-open-url');
+    if (openListingBtn && l.url) {
+      openListingBtn.addEventListener('click', () => openPortalUrl(l.url, "l'annonce"));
+    }
 
     $('#btn-del-listing').addEventListener('click', async () => {
       if (!confirm('Supprimer définitivement cette annonce ?')) return;
@@ -1446,13 +1660,48 @@
 
     $('#btn-sync-isochrones').addEventListener('click', async () => {
       try {
-        await api('/api/stations/sync-isochrones', { method: 'POST' });
+        const res = await api('/api/stations/sync-isochrones', { method: 'POST' });
+        const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 58);
         $('#iso-progress-wrap').classList.remove('hidden');
-        toast('Téléchargement des 44 isochrones piétons réels IGN lancé (~12 sec)…');
+        toast(`Téléchargement des ${total} isochrones piétons réels IGN lancé (~15 sec)…`);
       } catch (err) {
         toast(err.message, 'error');
       }
     });
+
+    $$('[data-open-dossier]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        openDossierModal(
+          btn.dataset.openDossier,
+          btn.dataset.dossierTitle || 'Dossier Faisabilité — La Banque Postale'
+        );
+      })
+    );
+
+    $('#btn-close-dossier-modal').addEventListener('click', closeDossierModal);
+    $('#btn-print-dossier').addEventListener('click', () => {
+      const frame = $('#dossier-preview-frame');
+      try {
+        if (frame && frame.contentWindow) {
+          frame.contentWindow.focus();
+          frame.contentWindow.print();
+          return;
+        }
+      } catch (_) {}
+      window.print();
+    });
+    $('#btn-open-dossier-browser').addEventListener('click', () => {
+      if (!state.data || !state.activeDossierPath) return;
+      openPortalUrl(`http://127.0.0.1:${state.data.port}${state.activeDossierPath}`, 'le dossier LBP (PDF)');
+    });
+    $('#btn-download-dossier-html').addEventListener('click', downloadActiveDossierHtml);
+
+    const closeUpdateModal = () => $('#update-modal').classList.add('hidden');
+    $('#btn-open-update-modal').addEventListener('click', openUpdateModal);
+    $('#btn-open-update-modal-2').addEventListener('click', openUpdateModal);
+    $('#btn-close-update-modal').addEventListener('click', closeUpdateModal);
+    $('#btn-close-update-modal-2').addEventListener('click', closeUpdateModal);
+    $('#btn-recheck-update').addEventListener('click', () => checkForUpdates(false));
 
     $$('#search-mode-pills .pill').forEach((p) =>
       p.addEventListener('click', () => {
@@ -1537,7 +1786,8 @@
       try {
         state.data = await api('/api/profile', { method: 'PUT', body: JSON.stringify(payload) });
         renderAll();
-        toast('Profil enregistré — enveloppes LBP, 44 gares et annonces recalculés !', 'ok');
+        const stCount = state.data.station_opportunities.length;
+        toast(`Profil enregistré — enveloppes LBP, ${stCount} gares et annonces recalculés !`, 'ok');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -1622,6 +1872,14 @@
     $('#btn-close-manual-modal').addEventListener('click', closeManual);
     $('#btn-cancel-manual-modal').addEventListener('click', closeManual);
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeManual();
+        closeDossierModal();
+        closeUpdateModal();
+      }
+    });
+
     $('#btn-seed-demo').addEventListener('click', seedDemoListing);
     $('#btn-seed-demo-2').addEventListener('click', seedDemoListing);
 
@@ -1671,6 +1929,9 @@
 
   bindEvents();
   loadBootstrap()
-    .then(connectSse)
+    .then(() => {
+      connectSse();
+      setTimeout(() => checkForUpdates(true), 1800);
+    })
     .catch((err) => toast(`Erreur de démarrage : ${err.message}`, 'error'));
 })();

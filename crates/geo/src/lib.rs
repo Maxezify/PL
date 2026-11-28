@@ -692,9 +692,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_contains_all_44_east_stations_and_interchanges() {
+    fn catalog_contains_all_east_southeast_stations_and_interchanges() {
         let st = stations::default_east_paris_stations();
-        assert_eq!(st.len(), 44);
+        assert_eq!(st.len(), 58);
         let interchanges: Vec<&str> = st
             .iter()
             .filter(|s| s.is_interchange_rer_a_gpe)
@@ -703,6 +703,10 @@ mod tests {
         assert!(interchanges.contains(&"val-de-fontenay"));
         assert!(interchanges.contains(&"saint-maur-creteil"));
         assert!(interchanges.contains(&"noisy-champs"));
+        assert!(st.iter().any(|s| s.id == "chateau-de-vincennes" && s.lines.contains(&"M1".to_string())));
+        assert!(st.iter().any(|s| s.id == "mairie-de-montreuil" && s.lines.contains(&"M9".to_string())));
+        assert!(st.iter().any(|s| s.id == "charenton-ecoles" && s.lines.contains(&"M8".to_string())));
+        assert!(st.iter().any(|s| s.id == "creteil-lechat" && s.lines.contains(&"M8".to_string()) && s.lines.contains(&"M15 Sud".to_string())));
     }
 
     #[test]

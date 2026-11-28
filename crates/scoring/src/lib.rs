@@ -154,10 +154,18 @@ pub fn rank_stations_for_profile(
         };
 
         // 2. Qualité transport & horizon (35 pts)
+        let has_metro_est = st
+            .lines
+            .iter()
+            .any(|l| l == "M1" || l == "M8" || l == "M9");
         let mut transit_pts: f64 = if st.is_interchange_rer_a_gpe {
             35.0
+        } else if has_metro_est && st.has_gpe {
+            33.0
         } else if st.has_rer_a {
             29.0
+        } else if has_metro_est {
+            28.0
         } else if st.horizon == StationHorizon::Automne2027 && st.has_existing_rail_today {
             28.0
         } else if st.horizon == StationHorizon::Automne2027 {
@@ -201,9 +209,25 @@ pub fn rank_stations_for_profile(
         let mut highlights = Vec::new();
         if st.is_interchange_rer_a_gpe {
             highlights.push("Pôle d'interconnexion RER A + Grand Paris Express".to_string());
+        } else if has_metro_est && st.has_gpe {
+            highlights.push(format!(
+                "Interconnexion {} opérationnel + futur Grand Paris Express",
+                st.lines
+                    .iter()
+                    .filter(|l| *l == "M1" || *l == "M8" || *l == "M9")
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ));
         } else if st.has_rer_a {
             highlights.push(format!(
                 "RER A opérationnel ({} min de Paris centre)",
+                st.minutes_to_paris_center
+            ));
+        } else if has_metro_est {
+            highlights.push(format!(
+                "Métro {} opérationnel ({} min de Paris centre)",
+                st.lines.join(" / "),
                 st.minutes_to_paris_center
             ));
         } else if st.has_existing_rail_today {
