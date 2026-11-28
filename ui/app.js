@@ -918,12 +918,12 @@
       <p style="font-size:12.5px;color:var(--ink-secondary);margin:0 0 12px;">${esc(st.flood_note)}</p>
 
       <div class="inspector-search-box">
-        <div class="search-control-label" style="margin-bottom:8px;">Rechercher autour de cette gare (≤ ${fmtEur(computeSearchBudget(state.searchMode, state.searchNegoPct).maxPrice)} · ≥ ${Math.round(state.data.profile.min_surface_m2)} m²)</div>
+        <div class="search-control-label" style="margin-bottom:8px;">Rechercher autour de cette gare (≤ ${fmtEur(computeSearchBudget(state.searchMode, state.searchNegoPct).maxPrice)} · ≥ ${Math.round(state.data.profile.min_surface_m2)} m²${state.searchLaunchMode === 'auto' ? ' · collecte auto' : ''})</div>
         <div class="portal-btn-grid">
-          <button class="btn-portal primary" data-inspector-portal="seloger"><span>SeLoger</span><small>T2 · 1 ch. ↗</small></button>
-          <button class="btn-portal" data-inspector-portal="leboncoin"><span>Leboncoin</span><small>1 km GPS ↗</small></button>
-          <button class="btn-portal" data-inspector-portal="bienici"><span>Bien'ici</span><small>Récent ↗</small></button>
-          <button class="btn-portal" data-inspector-portal="selogerneuf"><span>SeLoger Neuf</span><small>${st.has_anru_tva55_or_brs && st.department !== '75' ? 'TVA 5,5 % ↗' : 'VEFA + PTZ ↗'}</small></button>
+          <button class="btn-portal primary" data-inspector-portal="seloger"><span>SeLoger</span><small>${state.searchLaunchMode === 'auto' ? 'Collecte auto ⚡' : 'T2 · 1 ch. ↗'}</small></button>
+          <button class="btn-portal" data-inspector-portal="leboncoin"><span>Leboncoin</span><small>${state.searchLaunchMode === 'auto' ? '1 km auto ⚡' : '1 km GPS ↗'}</small></button>
+          <button class="btn-portal" data-inspector-portal="bienici"><span>Bien'ici</span><small>${state.searchLaunchMode === 'auto' ? 'Collecte auto ⚡' : 'Récent ↗'}</small></button>
+          <button class="btn-portal" data-inspector-portal="selogerneuf"><span>SeLoger Neuf</span><small>${st.has_anru_tva55_or_brs && st.department !== '75' ? 'TVA 5,5 %' : 'VEFA + PTZ'}${state.searchLaunchMode === 'auto' ? ' ⚡' : ' ↗'}</small></button>
         </div>
       </div>
 
@@ -962,7 +962,7 @@
     $$('[data-inspector-portal]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const entry = inspUrls[btn.dataset.inspectorPortal];
-        if (entry) openPortalUrl(entry[0], entry[1]);
+        if (entry) launchSearchUrl(entry[0], entry[1]);
       });
     });
 
@@ -1219,6 +1219,18 @@
       customBox.classList.add('hidden');
     }
 
+    const isAutoCrawl = state.searchLaunchMode === 'auto';
+    const topSelogerBtn = $('#btn-hero-open-seloger-top');
+    if (topSelogerBtn) {
+      topSelogerBtn.textContent = isAutoCrawl
+        ? 'Rechercher sur SeLoger (collecte auto)'
+        : 'Rechercher sur SeLoger ↗';
+    }
+    const crawlOptsBox = $('#crawl-config-options');
+    if (crawlOptsBox) {
+      crawlOptsBox.style.opacity = isAutoCrawl ? '1' : '0.45';
+    }
+
     // 3. Cartes Hero : Multi-communes SeLoger + Multi-gares Leboncoin 1 km GPS
     $('#search-hero-grid').innerHTML = `
       <article class="search-hero-card">
@@ -1246,7 +1258,7 @@
         <div class="url-preview-box" title="${esc(selogerUrl)}">${esc(selogerUrl)}</div>
 
         <div class="search-actions-row">
-          <button type="button" class="btn btn-primary" id="btn-open-seloger-hero">Ouvrir sur SeLoger ↗</button>
+          <button type="button" class="btn btn-primary" id="btn-open-seloger-hero">${isAutoCrawl ? 'Ouvrir sur SeLoger (collecte auto)' : 'Ouvrir sur SeLoger ↗'}</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-url">Copier l'URL</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-recipe">Copier fiche alerte</button>
         </div>
@@ -1275,19 +1287,20 @@
         <div class="url-preview-box" title="${esc(lbcUrl)}">${esc(lbcUrl)}</div>
 
         <div class="search-actions-row">
-          <button type="button" class="btn btn-primary" id="btn-open-lbc-hero">Ouvrir sur Leboncoin ↗</button>
+          <button type="button" class="btn btn-primary" id="btn-open-lbc-hero">${isAutoCrawl ? 'Ouvrir sur Leboncoin (collecte auto)' : 'Ouvrir sur Leboncoin ↗'}</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-lbc-url">Copier l'URL</button>
         </div>
       </article>
     `;
 
-    $('#btn-open-seloger-hero').addEventListener('click', () => openPortalUrl(selogerUrl, 'SeLoger (multi-communes)'));
+    $('#btn-open-seloger-hero').addEventListener('click', () => launchSearchUrl(selogerUrl, 'SeLoger (multi-communes)'));
     $('#btn-copy-seloger-url').addEventListener('click', () => copyToClipboard(selogerUrl, 'Lien SeLoger copié !'));
     $('#btn-copy-seloger-recipe').addEventListener('click', () => copyToClipboard(alertRecipe, 'Fiche alerte SeLoger copiée !'));
-    $('#btn-open-lbc-hero').addEventListener('click', () => openPortalUrl(lbcUrl, 'Leboncoin (rayon 1 km GPS)'));
+    $('#btn-open-lbc-hero').addEventListener('click', () => launchSearchUrl(lbcUrl, 'Leboncoin (rayon 1 km GPS)'));
     $('#btn-copy-lbc-url').addEventListener('click', () => copyToClipboard(lbcUrl, 'Lien Leboncoin copié !'));
 
     // 4. Cartes chirurgicales par gare sélectionnée
+    const actionIcon = isAutoCrawl ? ' ⚡' : ' ↗';
     $('#search-station-cards').innerHTML = ops
       .map((op) => {
         const st = op.station;
@@ -1315,16 +1328,16 @@
 
             <div class="portal-btn-grid">
               <button type="button" class="btn-portal primary" data-card-station="${esc(st.id)}" data-card-portal="seloger">
-                <span>SeLoger</span><small>≤ ${fmtEur(budget.maxPrice)} ↗</small>
+                <span>SeLoger</span><small>≤ ${fmtEur(budget.maxPrice)}${actionIcon}</small>
               </button>
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="leboncoin">
-                <span>Leboncoin</span><small>1 km GPS ↗</small>
+                <span>Leboncoin</span><small>1 km GPS${actionIcon}</small>
               </button>
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="bienici">
-                <span>Bien'ici</span><small>${state.searchMode === 'neuf' || state.searchMode === 'brs_tva' ? 'Neuf' : state.searchMode === 'ancien' ? 'Ancien' : 'T2'} ↗</small>
+                <span>Bien'ici</span><small>${state.searchMode === 'neuf' || state.searchMode === 'brs_tva' ? 'Neuf' : state.searchMode === 'ancien' ? 'Ancien' : 'T2'}${actionIcon}</small>
               </button>
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="selogerneuf">
-                <span>SeLoger Neuf</span><small>${hasTva55 ? 'TVA 5,5 % ↗' : 'VEFA + PTZ ↗'}</small>
+                <span>SeLoger Neuf</span><small>${hasTva55 ? 'TVA 5,5 %' : 'VEFA + PTZ'}${actionIcon}</small>
               </button>
             </div>
           </article>
@@ -1339,17 +1352,17 @@
         const st = op.station;
         const portal = btn.dataset.cardPortal;
         if (portal === 'seloger') {
-          openPortalUrl(buildSelogerUrl([op], budget.maxPrice, minM2), `SeLoger (${st.name})`);
+          launchSearchUrl(buildSelogerUrl([op], budget.maxPrice, minM2), `SeLoger (${st.name})`);
         } else if (portal === 'leboncoin') {
-          openPortalUrl(buildLeboncoinUrl([op], budget.maxPrice, minM2), `Leboncoin 1 km (${st.name})`);
+          launchSearchUrl(buildLeboncoinUrl([op], budget.maxPrice, minM2), `Leboncoin 1 km (${st.name})`);
         } else if (portal === 'bienici') {
-          openPortalUrl(buildBieniciUrl(st, budget.maxPrice, minM2, state.searchMode), `Bien'ici (${st.name})`);
+          launchSearchUrl(buildBieniciUrl(st, budget.maxPrice, minM2, state.searchMode), `Bien'ici (${st.name})`);
         } else if (portal === 'selogerneuf') {
           const url =
             st.has_anru_tva55_or_brs && st.department !== '75'
               ? buildSelogerNeufTva55Url(st)
               : buildSelogerNeufUrl(st);
-          openPortalUrl(url, `SeLoger Neuf (${st.name})`);
+          launchSearchUrl(url, `SeLoger Neuf (${st.name})`);
         }
       });
     });
@@ -2159,23 +2172,37 @@
     }
 
     titleEl.textContent = `Collecte ${job.portal || 'portail'}`;
-    countsEl.textContent = `${job.captured_count || 0}/${job.max_listings || 20} capturées · ${job.skipped_count || 0} ignorées · Page ${job.current_page || 1}/${job.max_pages || 1}`;
+    const capCount = job.captured_count || 0;
+    const skipCount = job.skipped_count || 0;
+    const maxL = job.max_listings || 0;
+    const curPage = job.current_page || 1;
+    const maxP = job.max_pages || 0;
+    const capTxt = maxL > 0 ? `${capCount}/${maxL} capturées` : `${capCount} capturée${capCount > 1 ? 's' : ''}`;
+    const pageTxt = maxP > 0 ? `Page ${curPage}/${maxP}` : `Page ${curPage}`;
+    countsEl.textContent = `${capTxt} · ${skipCount} ignorée${skipCount > 1 ? 's' : ''} · ${pageTxt}`;
     actionEl.textContent = job.current_action || '';
 
-    const pct = job.status === 'completed'
-      ? 100
-      : Math.min(98, Math.round(((job.captured_count || 0) / Math.max(1, job.max_listings || 20)) * 100));
+    let pct = 12;
+    if (job.status === 'completed') {
+      pct = 100;
+    } else if (maxL > 0) {
+      pct = Math.min(98, Math.round((capCount / maxL) * 100));
+    } else if (maxP > 0) {
+      pct = Math.min(95, Math.round(((curPage - 0.5) / maxP) * 100));
+    } else {
+      pct = Math.min(92, 18 + (capCount + skipCount) * 3);
+    }
     fillEl.style.width = `${pct}%`;
 
     btnResume.classList.toggle('hidden', !isPaused);
     btnPause.classList.toggle('hidden', isPaused || isDone);
     btnStop.classList.toggle('hidden', isDone);
-    btnView.classList.toggle('hidden', !isDone && (job.captured_count || 0) === 0);
+    btnView.classList.toggle('hidden', !isDone && capCount === 0);
   }
 
   async function startAssistedCrawl(url, portalLabel = 'Portail') {
-    const maxListings = Number($('#crawl-max-listings')?.value || 20);
-    const maxPages = Number($('#crawl-max-pages')?.value || 2);
+    const maxPagesRaw = $('#crawl-max-pages')?.value;
+    const maxPages = maxPagesRaw !== undefined ? Number(maxPagesRaw) : 0;
     const closeWhenDone = Boolean($('#crawl-close-when-done')?.checked ?? true);
     const skipKnown = Boolean($('#crawl-skip-known')?.checked ?? true);
 
@@ -2185,7 +2212,7 @@
         body: JSON.stringify({
           url,
           portal: portalLabel,
-          max_listings: maxListings,
+          max_listings: 0,
           max_pages: maxPages,
           close_when_done: closeWhenDone,
           skip_known: skipKnown,

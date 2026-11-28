@@ -81,7 +81,7 @@
         <div class="engine-pill">
           <span class="status-dot ok" id="sse-dot"></span>
           <div>
-            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.6</span></div>
+            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.7</span></div>
             <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
           </div>
         </div>
@@ -221,7 +221,7 @@
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="tag tag-info" id="crawl-status-tag">Collecte en cours</span>
               <strong id="crawl-live-title">Collecte assistée</strong>
-              <span class="mono" id="crawl-live-counts" style="font-size:12px;color:var(--ink-secondary);">0/20 · Page 1/2</span>
+              <span class="mono" id="crawl-live-counts" style="font-size:12px;color:var(--ink-secondary);">0 capturée · Page 1</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-primary btn-sm hidden" id="btn-crawl-resume">Reprendre</button>
@@ -236,7 +236,7 @@
 
         <div class="extension-tip-banner">
           <div>
-            <strong>Collecte assistée (Extension Web Chrome v0.2.6) :</strong> en mode <strong>Collecte auto</strong>, cliquer sur <em>Rechercher sur…</em> ouvre une <strong>fenêtre dédiée Chrome</strong>, parcourt les annonces une par une (avec pause automatique si un CAPTCHA apparaît), passe à la page suivante puis ferme la fenêtre automatiquement à la fin.
+            <strong>Collecte assistée (Extension Web Chrome v0.2.7) :</strong> en mode <strong>Collecte auto</strong>, tous vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches chirurgicales par gare et carte) ouvrent une <strong>fenêtre dédiée Chrome</strong>, capturent <strong>toutes les annonces disponibles</strong> page après page (avec pause auto en cas de CAPTCHA), puis ferment la fenêtre à la fin.
           </div>
           <button class="btn btn-secondary btn-sm" data-jump="extension">Extension Chrome</button>
         </div>
@@ -278,29 +278,22 @@
             </div>
 
             <div class="search-control-group full-span">
-              <span class="search-control-label">4. Action au clic sur « Rechercher sur… »</span>
+              <span class="search-control-label">4. Action au clic sur « Rechercher / Ouvrir sur… » &amp; recherches chirurgicales</span>
               <div class="crawl-config-bar">
                 <div class="filter-group" id="search-launch-mode-pills">
-                  <button type="button" class="pill active" data-launch-mode="auto">Collecte assistée (fenêtre auto)</button>
+                  <button type="button" class="pill active" data-launch-mode="auto">Collecte assistée (toutes les annonces)</button>
                   <button type="button" class="pill" data-launch-mode="manual">Ouverture manuelle simple ↗</button>
                 </div>
                 <div class="crawl-config-options" id="crawl-config-options">
                   <label class="crawl-inline-field">
-                    <span>Max annonces</span>
-                    <select id="crawl-max-listings" class="select-compact">
-                      <option value="10">10</option>
-                      <option value="20" selected>20</option>
-                      <option value="35">35</option>
-                      <option value="50">50</option>
-                    </select>
-                  </label>
-                  <label class="crawl-inline-field">
-                    <span>Max pages</span>
+                    <span>Pages</span>
                     <select id="crawl-max-pages" class="select-compact">
+                      <option value="0" selected>Toutes les pages</option>
                       <option value="1">1 page</option>
-                      <option value="2" selected>2 pages</option>
+                      <option value="2">2 pages</option>
                       <option value="3">3 pages</option>
                       <option value="5">5 pages</option>
+                      <option value="10">10 pages</option>
                     </select>
                   </label>
                   <label class="crawl-inline-check">
@@ -591,7 +584,7 @@
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h2>Téléchargement &amp; Mise à jour automatique</h2>
-                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.6</span>
+                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.7</span>
               </div>
               <p class="panel-sub" id="ext-status-sub">
                 Maxence-Immo maintient automatiquement le dossier de l'extension à jour sur votre PC à chaque mise à jour de l'application (et sur demande depuis GitHub).

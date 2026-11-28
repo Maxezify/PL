@@ -311,13 +311,18 @@ async function startCrawlJob(jobId, endpoint, launchTabId) {
 }
 
 async function runCrawlLoop(ctx) {
+  const unlimitedListings = !ctx.job.max_listings || ctx.job.max_listings <= 0;
+  const unlimitedPages = !ctx.job.max_pages || ctx.job.max_pages <= 0;
+  const pageCap = unlimitedPages ? 50 : ctx.job.max_pages;
+  const fmtPage = (p) => (unlimitedPages ? `page ${p}` : `page ${p}/${pageCap}`);
+
   await reportCrawlStatus(ctx, {
     status: 'running',
     current_page: 1,
     current_action: `Chargement des résultats ${ctx.job.portal} (page 1)…`,
   });
 
-  for (let page = 1; page <= ctx.job.max_pages; page += 1) {
+  for (let page = 1; page <= pageCap; page += 1) {
     if (ctx.stopRequested || ctx.windowClosed) break;
     ctx.activeTabId = ctx.searchTabId;
 
@@ -330,7 +335,7 @@ async function runCrawlLoop(ctx) {
     while (!ctx.stopRequested && !ctx.windowClosed) {
       await reportCrawlStatus(ctx, {
         current_page: page,
-        current_action: `Analyse des annonces sur la page ${page}/${ctx.job.max_pages}…`,
+        current_action: `Analyse des annonces sur la ${fmtPage(page)}…`,
       });
       scanRes = await sendTabMessageWithRetry(ctx.searchTabId, {
         type: 'CRAWL_SCAN_SEARCH_PAGE',
@@ -361,9 +366,20 @@ async function runCrawlLoop(ctx) {
       break;
     }
 
+    // Garde-fou anti-boucle : si aucune carte inédite sur une page suivante, on a atteint la fin
+    const unseenOnPage = cards.filter((c) => !ctx.visitedUrls.has(c.url));
+    if (page > 1 && unseenOnPage.length === 0) {
+      await reportCrawlStatus(ctx, {
+        current_action: `Fin des résultats atteinte (toutes les annonces de la page ${page} ont déjà été parcourues).`,
+      });
+      break;
+    }
+
+    let cardPos = 0;
     for (const card of cards) {
+      cardPos += 1;
       if (ctx.stopRequested || ctx.windowClosed) break;
-      if (ctx.job.captured_count >= ctx.job.max_listings) break;
+      if (!unlimitedListings && ctx.job.captured_count >= ctx.job.max_listings) break;
       if (!(await waitWhilePaused(ctx, ctx.searchTabId))) break;
 
       if (ctx.visitedUrls.has(card.url)) continue;
@@ -372,14 +388,17 @@ async function runCrawlLoop(ctx) {
       if (ctx.job.skip_known && ctx.knownUrls.has(card.url)) {
         await reportCrawlStatus(ctx, {
           skipped_count: (ctx.job.skipped_count || 0) + 1,
-          current_action: `Annonce déjà enregistrée ignorée (${card.priceText || 'doublon'})…`,
+          current_action: `Annonce déjà enregistrée ignorée (${card.priceText || 'doublon'}) — ${cardPos}/${cards.length}…`,
         });
         continue;
       }
 
       // 1. Surligner le prix de l'annonce sur la page de résultats
+      const progressTxt = unlimitedListings
+        ? `${cardPos}/${cards.length} (${fmtPage(page)})`
+        : `${ctx.job.captured_count + 1}/${ctx.job.max_listings}`;
       await reportCrawlStatus(ctx, {
-        current_action: `Ouverture annonce (${card.priceText || 'prix'}) — ${ctx.job.captured_count + 1}/${ctx.job.max_listings}…`,
+        current_action: `Ouverture annonce (${card.priceText || 'prix'}) — ${progressTxt}…`,
       });
       try {
         await chrome.tabs.update(ctx.searchTabId, { active: true });
@@ -447,7 +466,7 @@ async function runCrawlLoop(ctx) {
       }
 
       if (ctx.stopRequested || ctx.windowClosed) break;
-      if (ctx.job.captured_count >= ctx.job.max_listings) break;
+      if (!unlimitedListings && ctx.job.captured_count >= ctx.job.max_listings) break;
 
       // Rythme respectueux entre deux annonces
       await humanDelay(2100, 3400);
@@ -456,12 +475,12 @@ async function runCrawlLoop(ctx) {
     await reportCrawlStatus(ctx, { pages_done: page });
 
     if (ctx.stopRequested || ctx.windowClosed) break;
-    if (ctx.job.captured_count >= ctx.job.max_listings) break;
-    if (page >= ctx.job.max_pages || !scanRes.hasNextPage) break;
+    if (!unlimitedListings && ctx.job.captured_count >= ctx.job.max_listings) break;
+    if (page >= pageCap || !scanRes.hasNextPage) break;
 
     // 3. Passage à la page suivante
     await reportCrawlStatus(ctx, {
-      current_action: `Passage à la page ${page + 1}/${ctx.job.max_pages}…`,
+      current_action: `Passage à la ${fmtPage(page + 1)}…`,
     });
     let prevUrl = '';
     try {

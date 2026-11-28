@@ -3317,8 +3317,8 @@ async fn serve_crawl_launch_page(
     <h1>Ouverture de la fenêtre dédiée ({portal})…</h1>
     <p id="status-msg">Transmission de la recherche à votre Extension Web Chrome. Cet onglet se fermera automatiquement dès que la fenêtre de collecte s'ouvre.</p>
     <div class="fallback" id="fallback-box">
-      <strong>L'Extension Web Chrome v0.2.4 n'a pas encore répondu.</strong>
-      <p style="margin:6px 0 8px;">Vérifiez que l'extension est installée et rechargée en <strong>v0.2.4</strong> dans <code>chrome://extensions</code> (icône ↻), puis cliquez sur Réessayer :</p>
+      <strong>L'Extension Web Chrome v{ver} n'a pas encore répondu.</strong>
+      <p style="margin:6px 0 8px;">Vérifiez que l'extension est installée et rechargée en <strong>v{ver}</strong> dans <code>chrome://extensions</code> (icône ↻), puis cliquez sur Réessayer :</p>
       <button class="btn" onclick="window.location.reload()">Réessayer</button>
       {manual_link}
     </div>
@@ -3331,6 +3331,7 @@ async fn serve_crawl_launch_page(
   </script>
 </body>
 </html>"#,
+        ver = env!("CARGO_PKG_VERSION"),
         job_id = html_escape_minimal(&safe_job_id),
         portal = html_escape_minimal(&portal_lbl),
         manual_link = if !target_url.is_empty() {
@@ -3355,8 +3356,10 @@ async fn api_crawl_start(
 
     let now = Utc::now().to_rfc3339();
     let job_id = Uuid::new_v4().to_string();
-    let max_listings = req.max_listings.unwrap_or(20).clamp(1, 60);
-    let max_pages = req.max_pages.unwrap_or(2).clamp(1, 5);
+    // 0 = illimité (capture toutes les annonces possibles sur chaque page)
+    let max_listings = req.max_listings.unwrap_or(0);
+    // 0 = toutes les pages disponibles (garde-fou anti-boucle à 50 pages dans l'extension)
+    let max_pages = req.max_pages.unwrap_or(0).min(50);
     let portal = req
         .portal
         .filter(|s| !s.trim().is_empty())

@@ -1163,6 +1163,13 @@
           ? 'COLLECTE TERMINÉE'
           : 'COLLECTE ASSISTÉE EN COURS';
 
+    const capStr = hud.max_listings > 0
+      ? `${hud.captured_count || 0}/${hud.max_listings}`
+      : `${hud.captured_count || 0} cap.`;
+    const pageStr = hud.max_pages > 0
+      ? `P.${hud.current_page || 1}/${hud.max_pages}`
+      : `P.${hud.current_page || 1}`;
+
     host.shadowRoot.innerHTML = `
       <style>
         .hud{font-family:-apple-system,Segoe UI,sans-serif;background:#101E30;color:#F6F5F0;padding:12px 15px;border-radius:12px;border-left:4px solid ${accent};box-shadow:0 14px 34px rgba(0,0,0,0.34);width:360px;font-size:12.5px;line-height:1.4;}
@@ -1179,7 +1186,7 @@
       <div class="hud">
         <div class="top">
           <span class="kicker">${label}</span>
-          <span class="count">${hud.captured_count || 0}/${hud.max_listings || 20} · P.${hud.current_page || 1}/${hud.max_pages || 1}</span>
+          <span class="count">${capStr} · ${pageStr}</span>
         </div>
         <div class="msg">${hud.current_action || ''}</div>
         <div class="btns">
