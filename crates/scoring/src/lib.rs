@@ -157,7 +157,7 @@ pub fn rank_stations_for_profile(
         let has_metro_est = st
             .lines
             .iter()
-            .any(|l| l == "M1" || l == "M8" || l == "M9");
+            .any(|l| l == "M1" || l == "M8" || l == "M9" || l == "M11");
         let mut transit_pts: f64 = if st.is_interchange_rer_a_gpe {
             35.0
         } else if has_metro_est && st.has_gpe {
@@ -214,7 +214,7 @@ pub fn rank_stations_for_profile(
                 "Interconnexion {} opérationnel + futur Grand Paris Express",
                 st.lines
                     .iter()
-                    .filter(|l| *l == "M1" || *l == "M8" || *l == "M9")
+                    .filter(|l| *l == "M1" || *l == "M8" || *l == "M9" || *l == "M11")
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" / ")

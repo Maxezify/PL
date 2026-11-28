@@ -22,10 +22,10 @@ struct RawStation {
     anru_brs: bool,
 }
 
-/// Référentiel complet des 58 gares de l'Est & Sud-Est parisien :
-/// RER A Est (Tronc commun + A2 Boissy + A4 Marne-la-Vallée)
-/// + Grand Paris Express Est (Ligne 15 Sud, Ligne 15 Est, Ligne 16)
-/// + Métros Ligne 1, Ligne 8 et Ligne 9 Est / Sud-Est (hors Paris intra-muros).
+/// Référentiel complet des 53 gares de l'Est & Sud-Est parisien :
+/// RER A Est (hors Paris intra-muros) + Grand Paris Express (M15 Sud, M15 Est jusqu'à Rosny, M16 Chelles)
+/// + Métros Ligne 1 (dès Porte de Vincennes), Ligne 8 (hors Paris), Ligne 9 (dès Porte de Montreuil)
+/// et Ligne 11 (de Porte des Lilas jusqu'à Rosny – Bois-Perrier).
 pub fn default_east_paris_stations() -> Vec<Station> {
     let raw = vec![
         // ================= PÔLES D'INTERCONNEXION RER A + GPE =================
@@ -87,26 +87,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             anru_brs: true,
         },
 
-        // ================= RER A — TRONC COMMUN EST =================
-        RawStation {
-            id: "nation",
-            name: "Nation",
-            commune: "Paris 11e / 12e / 20e",
-            dept: "75",
-            cp: "75012",
-            lat: 48.8483,
-            lon: 2.3959,
-            lines: &["RER A"],
-            existing_conn: &["RER A", "M1", "M2", "M6", "M9"],
-            horizon: StationHorizon::EnService,
-            horizon_label: "En service immédiat",
-            min_paris: 7,
-            median_m2: dec!(9650),
-            dvf_count: 340,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable.",
-            anru_brs: false,
-        },
+        // ================= RER A — TRONC COMMUN EST (HORS PARIS) =================
         RawStation {
             id: "vincennes",
             name: "Vincennes",
@@ -570,7 +551,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             anru_brs: true,
         },
 
-        // ================= GPE LIGNE 15 EST (~2031) =================
+        // ================= GPE LIGNE 15 EST (JUSQU'À ROSNY) =================
         RawStation {
             id: "nogent-le-perreux",
             name: "Nogent – Le Perreux",
@@ -598,10 +579,10 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             cp: "93110",
             lat: 48.8824,
             lon: 2.4816,
-            lines: &["M15 Est"],
+            lines: &["M11", "M15 Est"],
             existing_conn: &["M11", "RER E"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031 (M11 + RER E en service aujourd'hui)",
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 11 + RER E) · M15 Est ~2031",
             min_paris: 21,
             median_m2: dec!(4450),
             dvf_count: 170,
@@ -609,122 +590,8 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             flood_note: "Hors zone inondable ; forte offre neuve/BRS.",
             anru_brs: true,
         },
-        RawStation {
-            id: "bondy",
-            name: "Bondy",
-            commune: "Bondy",
-            dept: "93",
-            cp: "93140",
-            lat: 48.8943,
-            lon: 2.4801,
-            lines: &["M15 Est"],
-            existing_conn: &["RER E", "T4"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031 (RER E + T4 aujourd'hui)",
-            min_paris: 18,
-            median_m2: dec!(3950),
-            dvf_count: 135,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors PPRI majeur.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "pont-de-bondy",
-            name: "Pont de Bondy",
-            commune: "Bondy / Noisy-le-Sec",
-            dept: "93",
-            cp: "93140",
-            lat: 48.9056,
-            lon: 2.4706,
-            lines: &["M15 Est"],
-            existing_conn: &["T1 (prolongé)"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031",
-            min_paris: 25,
-            median_m2: dec!(3750),
-            dvf_count: 95,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Bord du canal de l'Ourcq, hors PPRI majeur.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "bobigny-pablo-picasso",
-            name: "Bobigny – Pablo Picasso",
-            commune: "Bobigny",
-            dept: "93",
-            cp: "93000",
-            lat: 48.9065,
-            lon: 2.4494,
-            lines: &["M15 Est"],
-            existing_conn: &["M5", "T1"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031 (M5 + T1 aujourd'hui)",
-            min_paris: 22,
-            median_m2: dec!(3850),
-            dvf_count: 150,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable ; nombreux programmes ANRU TVA 5,5 % et BRS.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "drancy-bobigny",
-            name: "Drancy – Bobigny",
-            commune: "Drancy / Bobigny",
-            dept: "93",
-            cp: "93700",
-            lat: 48.9163,
-            lon: 2.4262,
-            lines: &["M15 Est"],
-            existing_conn: &["T1"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031",
-            min_paris: 25,
-            median_m2: dec!(3700),
-            dvf_count: 105,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "fort-daubervilliers",
-            name: "Fort d'Aubervilliers",
-            commune: "Aubervilliers",
-            dept: "93",
-            cp: "93300",
-            lat: 48.9142,
-            lon: 2.4036,
-            lines: &["M15 Est"],
-            existing_conn: &["M7"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031 (M7 aujourd'hui)",
-            min_paris: 20,
-            median_m2: dec!(4350),
-            dvf_count: 130,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable ; écoquartier neuf/BRS actif.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "mairie-daubervilliers",
-            name: "Mairie d'Aubervilliers",
-            commune: "Aubervilliers",
-            dept: "93",
-            cp: "93300",
-            lat: 48.9140,
-            lon: 2.3821,
-            lines: &["M15 Est"],
-            existing_conn: &["M12"],
-            horizon: StationHorizon::Horizon2031,
-            horizon_label: "GPE M15 Est ~2031 (M12 aujourd'hui)",
-            min_paris: 19,
-            median_m2: dec!(4650),
-            dvf_count: 160,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable.",
-            anru_brs: true,
-        },
 
-        // ================= GPE LIGNE 16 (AUTOMNE 2028 – AUTOMNE 2029) =================
+        // ================= GPE LIGNE 16 (CHELLES) =================
         RawStation {
             id: "chelles",
             name: "Chelles",
@@ -744,141 +611,27 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             flood_note: "Centre-gare hors PPRI ; sud proche Marne à surveiller.",
             anru_brs: true,
         },
-        RawStation {
-            id: "clichy-montfermeil",
-            name: "Clichy – Montfermeil",
-            commune: "Clichy-sous-Bois / Montfermeil",
-            dept: "93",
-            cp: "93390",
-            lat: 48.9045,
-            lon: 2.5553,
-            lines: &["M16"],
-            existing_conn: &["T4"],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16 · Automne 2029 (T4 aujourd'hui)",
-            min_paris: 34,
-            median_m2: dec!(3150),
-            dvf_count: 110,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Plateau ; forte présence ANRU TVA 5,5 % et BRS.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "sevran-livry",
-            name: "Sevran – Livry",
-            commune: "Sevran",
-            dept: "93",
-            cp: "93270",
-            lat: 48.9362,
-            lon: 2.5349,
-            lines: &["M16"],
-            existing_conn: &["RER B"],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16 · Automne 2029 (RER B aujourd'hui)",
-            min_paris: 26,
-            median_m2: dec!(3450),
-            dvf_count: 95,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable majeure.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "sevran-beaudottes",
-            name: "Sevran – Beaudottes",
-            commune: "Sevran",
-            dept: "93",
-            cp: "93270",
-            lat: 48.9472,
-            lon: 2.5245,
-            lines: &["M16"],
-            existing_conn: &["RER B"],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16 · Automne 2029 (RER B aujourd'hui)",
-            min_paris: 28,
-            median_m2: dec!(3200),
-            dvf_count: 105,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable ; programmes neufs ANRU TVA 5,5 %.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "aulnay-val-francilia",
-            name: "Aulnay – Val Francilia",
-            commune: "Aulnay-sous-Bois",
-            dept: "93",
-            cp: "93600",
-            lat: 48.9532,
-            lon: 2.4876,
-            lines: &["M16"],
-            existing_conn: &[],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16 · Automne 2029",
-            min_paris: 30,
-            median_m2: dec!(3450),
-            dvf_count: 90,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "le-parc-du-blanc-mesnil",
-            name: "Le Parc du Blanc-Mesnil",
-            commune: "Le Blanc-Mesnil",
-            dept: "93",
-            cp: "93150",
-            lat: 48.9462,
-            lon: 2.4628,
-            lines: &["M16"],
-            existing_conn: &[],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16 · Automne 2028",
-            min_paris: 27,
-            median_m2: dec!(3750),
-            dvf_count: 115,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable ; nombreux programmes neufs.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "le-bourget-rer",
-            name: "Le Bourget – RER",
-            commune: "Le Bourget / Drancy",
-            dept: "93",
-            cp: "93350",
-            lat: 48.9308,
-            lon: 2.4264,
-            lines: &["M16", "M17"],
-            existing_conn: &["RER B", "T11"],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16/M17 · Automne 2028 (RER B + T11 aujourd'hui)",
-            min_paris: 20,
-            median_m2: dec!(4050),
-            dvf_count: 120,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable.",
-            anru_brs: true,
-        },
-        RawStation {
-            id: "la-courneuve-six-routes",
-            name: "La Courneuve – Six Routes",
-            commune: "La Courneuve",
-            dept: "93",
-            cp: "93120",
-            lat: 48.9297,
-            lon: 2.3849,
-            lines: &["M16", "M17"],
-            existing_conn: &["T1"],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16/M17 · Automne 2028 (T1 aujourd'hui)",
-            min_paris: 22,
-            median_m2: dec!(3850),
-            dvf_count: 115,
-            flood: FloodRiskLevel::Faible,
-            flood_note: "Hors zone inondable ; projets ANRU / BRS.",
-            anru_brs: true,
-        },
 
-        // ================= MÉTRO LIGNE 1 (EST HORS PARIS) =================
+        // ================= MÉTRO LIGNE 1 (EST — DÈS PORTE DE VINCENNES) =================
+        RawStation {
+            id: "porte-de-vincennes",
+            name: "Porte de Vincennes",
+            commune: "Paris 12e / 20e",
+            dept: "75",
+            cp: "75012",
+            lat: 48.8470,
+            lon: 2.4102,
+            lines: &["M1"],
+            existing_conn: &["M1", "T3a", "T3b"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 1 + Tram T3a/T3b)",
+            min_paris: 10,
+            median_m2: dec!(8950),
+            dvf_count: 260,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; limite Saint-Mandé.",
+            anru_brs: false,
+        },
         RawStation {
             id: "saint-mande",
             name: "Saint-Mandé",
@@ -937,7 +690,26 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             anru_brs: false,
         },
 
-        // ================= MÉTRO LIGNE 9 (EST HORS PARIS) =================
+        // ================= MÉTRO LIGNE 9 (EST — DÈS PORTE DE MONTREUIL) =================
+        RawStation {
+            id: "porte-de-montreuil",
+            name: "Porte de Montreuil",
+            commune: "Paris 20e",
+            dept: "75",
+            cp: "75020",
+            lat: 48.8535,
+            lon: 2.4112,
+            lines: &["M9"],
+            existing_conn: &["M9", "T3b"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 9 + Tram T3b)",
+            min_paris: 13,
+            median_m2: dec!(8150),
+            dvf_count: 220,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; limite Bas-Montreuil.",
+            anru_brs: false,
+        },
         RawStation {
             id: "robespierre",
             name: "Robespierre",
@@ -1150,6 +922,142 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             flood_note: "Hors zone inondable ; écoquartier récent avec programmes neufs / BRS.",
             anru_brs: true,
         },
+
+        // ================= MÉTRO LIGNE 11 (DE PORTE DES LILAS À ROSNY – BOIS-PERRIER) =================
+        // (Note : Rosny – Bois-Perrier est déjà référencée plus haut en interconnexion M11 + M15 Est)
+        RawStation {
+            id: "porte-des-lilas",
+            name: "Porte des Lilas",
+            commune: "Paris 19e / 20e",
+            dept: "75",
+            cp: "75020",
+            lat: 48.8772,
+            lon: 2.4066,
+            lines: &["M11"],
+            existing_conn: &["M11", "M3bis", "T3b"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 11 + M3bis + T3b)",
+            min_paris: 14,
+            median_m2: dec!(8350),
+            dvf_count: 230,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; limite immédiate Les Lilas.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "mairie-des-lilas",
+            name: "Mairie des Lilas",
+            commune: "Les Lilas",
+            dept: "93",
+            cp: "93260",
+            lat: 48.8797,
+            lon: 2.4163,
+            lines: &["M11"],
+            existing_conn: &["M11"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Métro 11)",
+            min_paris: 16,
+            median_m2: dec!(6950),
+            dvf_count: 145,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau des Lilas, hors zone inondable.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "serge-gainsbourg",
+            name: "Serge Gainsbourg",
+            commune: "Les Lilas",
+            dept: "93",
+            cp: "93260",
+            lat: 48.8819,
+            lon: 2.4264,
+            lines: &["M11"],
+            existing_conn: &["M11"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Prolongement Métro 11)",
+            min_paris: 17,
+            median_m2: dec!(6250),
+            dvf_count: 120,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau hors zone inondable ; programmes neufs récents.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "romainville-carnot",
+            name: "Romainville – Carnot",
+            commune: "Romainville",
+            dept: "93",
+            cp: "93230",
+            lat: 48.8837,
+            lon: 2.4410,
+            lines: &["M11"],
+            existing_conn: &["M11"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Prolongement Métro 11)",
+            min_paris: 19,
+            median_m2: dec!(5150),
+            dvf_count: 155,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; nombreux programmes neufs / TVA 5,5 % / BRS.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "montreuil-hopital",
+            name: "Montreuil – Hôpital",
+            commune: "Montreuil / Noisy-le-Sec",
+            dept: "93",
+            cp: "93100",
+            lat: 48.8780,
+            lon: 2.4564,
+            lines: &["M11"],
+            existing_conn: &["M11"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Prolongement Métro 11)",
+            min_paris: 20,
+            median_m2: dec!(4850),
+            dvf_count: 130,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Haut-Montreuil hors zone inondable ; écoquartiers / BRS.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "la-dhuys",
+            name: "La Dhuys",
+            commune: "Montreuil / Rosny-sous-Bois",
+            dept: "93",
+            cp: "93110",
+            lat: 48.8788,
+            lon: 2.4673,
+            lines: &["M11"],
+            existing_conn: &["M11"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Prolongement Métro 11)",
+            min_paris: 21,
+            median_m2: dec!(4650),
+            dvf_count: 125,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; résidences neuves TVA 5,5 % / BRS à proximité.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "coteaux-beauclair",
+            name: "Coteaux Beauclair",
+            commune: "Rosny-sous-Bois / Noisy-le-Sec",
+            dept: "93",
+            cp: "93110",
+            lat: 48.8821,
+            lon: 2.4737,
+            lines: &["M11"],
+            existing_conn: &["M11"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service immédiat (Prolongement Métro 11)",
+            min_paris: 22,
+            median_m2: dec!(4550),
+            dvf_count: 135,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors zone inondable ; quartier neuf en plein développement.",
+            anru_brs: true,
+        },
     ];
 
     raw.into_iter()
@@ -1196,7 +1104,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
 }
 
 /// Identifiants officiels SeLoger (plateforme AVIV AD08FR / AD09FR) et slugs Bien'ici / SeLoger Neuf
-/// vérifiés pour chacune des 58 gares de l'Est & Sud-Est parisien.
+/// vérifiés pour chacune des 53 gares de l'Est & Sud-Est parisien.
 fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'static str]) {
     match station_id {
         // Pôles d'interconnexion RER A + GPE
@@ -1204,8 +1112,7 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
         "saint-maur-creteil" => ("saint-maur-des-fosses", &["AD08FR36709"]),
         "noisy-champs" => ("noisy-le-grand", &["AD08FR36657", "AD08FR31926"]),
 
-        // RER A — Tronc commun Est
-        "nation" => ("paris-12e", &["AD09FR37"]),
+        // RER A — Tronc commun Est (hors Paris)
         "vincennes" => ("vincennes", &["AD08FR36720"]),
 
         // RER A — Branche A2 (Boissy-Saint-Léger)
@@ -1236,29 +1143,19 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
         "champigny-centre" => ("champigny-sur-marne", &["AD08FR36682"]),
         "villiers-champigny-bry" => ("villiers-sur-marne", &["AD08FR36719"]),
 
-        // GPE Ligne 15 Est
+        // GPE Ligne 15 Est & M16 (jusqu'à Rosny & Chelles)
         "nogent-le-perreux" => ("le-perreux-sur-marne", &["AD08FR36704", "AD08FR36699"]),
         "rosny-bois-perrier" => ("rosny-sous-bois", &["AD08FR36665"]),
-        "bondy" | "pont-de-bondy" => ("bondy", &["AD08FR36640"]),
-        "bobigny-pablo-picasso" => ("bobigny", &["AD08FR36639"]),
-        "drancy-bobigny" => ("drancy", &["AD08FR36645"]),
-        "fort-daubervilliers" | "mairie-daubervilliers" => ("aubervilliers", &["AD08FR36635"]),
-
-        // GPE Ligne 16
         "chelles" => ("chelles", &["AD08FR31949"]),
-        "clichy-montfermeil" => ("clichy-sous-bois", &["AD08FR36642"]),
-        "sevran-livry" | "sevran-beaudottes" => ("sevran", &["AD08FR36668"]),
-        "aulnay-val-francilia" => ("aulnay-sous-bois", &["AD08FR36636"]),
-        "le-parc-du-blanc-mesnil" => ("le-blanc-mesnil", &["AD08FR36638"]),
-        "le-bourget-rer" => ("le-bourget", &["AD08FR36641"]),
-        "la-courneuve-six-routes" => ("la-courneuve", &["AD08FR36644"]),
 
-        // Métro Ligne 1 (Est hors Paris)
+        // Métro Ligne 1 (dès Porte de Vincennes)
+        "porte-de-vincennes" => ("paris-12e", &["AD09FR37", "AD09FR45", "AD08FR36708"]),
         "saint-mande" => ("saint-mande", &["AD08FR36708"]),
         "berault" => ("vincennes", &["AD08FR36708", "AD08FR36720"]),
         "chateau-de-vincennes" => ("vincennes", &["AD08FR36720"]),
 
-        // Métro Ligne 9 (Est hors Paris)
+        // Métro Ligne 9 (dès Porte de Montreuil)
+        "porte-de-montreuil" => ("paris-20e", &["AD09FR45", "AD08FR36654"]),
         "robespierre" | "croix-de-chavaux" | "mairie-de-montreuil" => {
             ("montreuil", &["AD08FR36654"])
         }
@@ -1272,6 +1169,15 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
             ("creteil", &["AD08FR36687"])
         }
 
+        // Métro Ligne 11 (de Porte des Lilas à Rosny – Bois-Perrier)
+        "porte-des-lilas" => ("paris-20e", &["AD09FR45", "AD09FR44", "AD08FR36651"]),
+        "mairie-des-lilas" => ("les-lilas", &["AD08FR36651"]),
+        "serge-gainsbourg" => ("les-lilas", &["AD08FR36651", "AD08FR36664"]),
+        "romainville-carnot" => ("romainville", &["AD08FR36664"]),
+        "montreuil-hopital" => ("montreuil", &["AD08FR36654", "AD08FR36658"]),
+        "la-dhuys" => ("rosny-sous-bois", &["AD08FR36665", "AD08FR36654"]),
+        "coteaux-beauclair" => ("rosny-sous-bois", &["AD08FR36665", "AD08FR36658"]),
+
         other => panic!("Station sans métadonnées portail vérifiées : {}", other),
     }
 }
@@ -1283,7 +1189,8 @@ mod tests {
     #[test]
     fn every_east_paris_station_has_verified_portal_metadata() {
         let stations = default_east_paris_stations();
-        assert_eq!(stations.len(), 58);
+        assert_eq!(stations.len(), 53);
+        let allowed_paris_portes = ["porte-de-vincennes", "porte-de-montreuil", "porte-des-lilas"];
         for st in &stations {
             assert!(
                 !st.commune_slug.is_empty(),
@@ -1303,14 +1210,10 @@ mod tests {
                     st.id
                 );
             }
-            if st
-                .lines
-                .iter()
-                .any(|l| l == "M1" || l == "M8" || l == "M9")
-            {
-                assert_ne!(
-                    st.department, "75",
-                    "Station métro hors Paris ne doit pas être dans Paris (75) : {}",
+            if st.department == "75" {
+                assert!(
+                    allowed_paris_portes.contains(&st.id.as_str()),
+                    "Station Paris non demandée présente : {}",
                     st.id
                 );
             }

@@ -1,6 +1,6 @@
 [package]
 name = "maxence-immo-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Maxence-Immo — Application Windows native d'achat immobilier Est Parisien & La Banque Postale"
 authors = ["Maxence"]
 edition = "2021"

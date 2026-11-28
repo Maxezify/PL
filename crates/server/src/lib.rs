@@ -9,7 +9,7 @@ use axum::{
     routing::{get, patch, post, put},
     Json, Router,
 };
-use chrono::Utc;
+use chrono::{Datelike, Utc};
 use maxence_immo_domain::{
     BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
     FinancingEnvelope, IngestListingPayload, Listing, ListingStatus, PriceHistoryEntry,
@@ -138,6 +138,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/profile", put(api_update_profile))
         .route("/api/baremes", get(api_get_baremes).put(api_update_baremes))
+        .route("/api/baremes/sync", post(api_sync_baremes))
         .route("/api/weights", put(api_update_weights))
         .route("/api/stations/sync-isochrones", post(api_sync_isochrones))
         .route("/api/listings/ingest", post(api_ingest_listing))
@@ -1391,6 +1392,285 @@ async fn api_install_update(
     }))
 }
 
+#[derive(Deserialize)]
+struct RemoteBaremesDocument {
+    period_label: Option<String>,
+    sources: Option<Vec<String>>,
+    baremes: Baremes2026,
+}
+
+#[derive(Serialize)]
+struct BaremesSyncReport {
+    live_bdf_ok: bool,
+    live_official_json_ok: bool,
+    period_label: String,
+    sources: Vec<String>,
+    synced_at: String,
+}
+
+#[derive(Serialize)]
+struct BaremesSyncResponse {
+    bootstrap: BootstrapResponse,
+    sync: BaremesSyncReport,
+}
+
+fn strip_html_to_normalized_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
+        .replace('\u{00A0}', " ")
+        .replace('\u{202F}', " ")
+        .replace("&rsquo;", "'")
+        .replace("&#039;", "'")
+        .replace("&eacute;", "é")
+        .replace("&egrave;", "è")
+        .replace("&ecirc;", "ê")
+        .replace("&agrave;", "à")
+        .replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn extract_percentages_from_slice(slice: &str) -> Vec<Decimal> {
+    let bytes = slice.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b',' || bytes[i] == b'.') {
+                let sep = i;
+                i += 1;
+                let frac_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i > frac_start && (i - frac_start) <= 2 && (sep - start) <= 2 {
+                    let mut j = i;
+                    while j < bytes.len() && bytes[j] == b' ' {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'%' {
+                        let num_str = slice[start..i].replace(',', ".");
+                        if let Ok(val) = num_str.parse::<Decimal>() {
+                            if val >= Decimal::new(150, 2) && val <= Decimal::new(1500, 2) {
+                                found.push(val);
+                            }
+                        }
+                        i = j + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+fn find_rate_after_markers(text_lower: &str, markers: &[&str], stop_markers: &[&str]) -> Option<Decimal> {
+    for marker in markers {
+        let mut search_from = 0usize;
+        while let Some(rel_idx) = text_lower[search_from..].find(marker) {
+            let after_start = search_from + rel_idx + marker.len();
+            if after_start >= text_lower.len() {
+                break;
+            }
+            let max_end = text_lower.len().min(after_start + 180);
+            let mut safe_end = max_end;
+            while safe_end > after_start && !text_lower.is_char_boundary(safe_end) {
+                safe_end -= 1;
+            }
+            let mut window = &text_lower[after_start..safe_end];
+            for stop in stop_markers {
+                if let Some(stop_pos) = window.find(stop) {
+                    window = &window[..stop_pos];
+                }
+            }
+            let pcts = extract_percentages_from_slice(window);
+            if let Some(max_pct) = pcts.into_iter().max() {
+                return Some(max_pct);
+            }
+            search_from = after_start;
+        }
+    }
+    None
+}
+
+/// Extrait les seuils d'usure immobiliers officiels (20 ans et plus, 10 à < 20 ans, < 10 ans)
+/// depuis le HTML de la Banque de France ou d'economie.gouv.fr.
+pub fn extract_bdf_usury_rates(html: &str) -> Option<(Decimal, Decimal, Option<Decimal>)> {
+    let text = strip_html_to_normalized_text(html).to_lowercase();
+    let r_20p = find_rate_after_markers(
+        &text,
+        &[
+            "durée de 20 ans et plus",
+            "duree de 20 ans et plus",
+            "20 ans et plus",
+        ],
+        &["taux variable", "prêts relais", "prets relais", "crédits à la consommation"],
+    )?;
+    let r_10_20 = find_rate_after_markers(
+        &text,
+        &[
+            "entre 10 ans et moins de 20 ans",
+            "10 ans et moins de 20 ans",
+            "de 10 ans à moins de 20 ans",
+        ],
+        &["20 ans et plus", "taux variable"],
+    )?;
+    let r_u10 = find_rate_after_markers(
+        &text,
+        &[
+            "inférieure à 10 ans",
+            "inferieure a 10 ans",
+            "entre 2 ans et moins de 10 ans",
+            "moins de 10 ans",
+        ],
+        &["10 ans et moins de 20 ans", "20 ans et plus"],
+    );
+    Some((r_20p, r_10_20, r_u10))
+}
+
+async fn fetch_live_bdf_usury(http: &Client) -> Option<(String, Decimal, Decimal, Option<Decimal>)> {
+    let now = Utc::now();
+    let y = now.year();
+    let q = ((now.month() - 1) / 3) + 1;
+    let (next_y, next_q) = if q == 4 { (y + 1, 1) } else { (y, q + 1) };
+    let (prev_y, prev_q) = if q == 1 { (y - 1, 4) } else { (y, q - 1) };
+
+    let candidates = vec![
+        (
+            format!("Banque de France ({}-T{})", next_y, next_q),
+            format!(
+                "https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-dusure-{}-q{}",
+                next_y, next_q
+            ),
+        ),
+        (
+            format!("Banque de France ({}-T{})", y, q),
+            format!(
+                "https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-dusure-{}-q{}",
+                y, q
+            ),
+        ),
+        (
+            format!("Banque de France ({}-T{})", prev_y, prev_q),
+            format!(
+                "https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-dusure-{}-q{}",
+                prev_y, prev_q
+            ),
+        ),
+        (
+            "economie.gouv.fr (Taux d'usure officiel)".to_string(),
+            "https://www.economie.gouv.fr/particuliers/gerer-mon-argent/emprunter-et-sassurer/pret-ce-quil-faut-savoir-sur-le-taux-dusure".to_string(),
+        ),
+    ];
+
+    for (label, url) in candidates {
+        if let Ok(resp) = http.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    if let Some((r20, r10, ru10)) = extract_bdf_usury_rates(&html) {
+                        return Some((label, r20, r10, ru10));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn api_sync_baremes(
+    State(state): State<AppState>,
+) -> Result<Json<BaremesSyncResponse>, (StatusCode, String)> {
+    let mut baremes = Baremes2026::default();
+    let mut sources: Vec<String> = Vec::new();
+    let mut period_label = "Barèmes officiels 2026 intégrés (mode hors-ligne)".to_string();
+    let mut live_official_json_ok = false;
+    let mut live_bdf_ok = false;
+
+    // 1. Récupération du référentiel réglementaire maintenu (DMTO, BRS, Action Logement, Reste à vivre)
+    let official_json_url = format!(
+        "https://raw.githubusercontent.com/{}/main/data/baremes-officiels.json",
+        GITHUB_REPO
+    );
+    if let Ok(resp) = state.http.get(&official_json_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(doc) = resp.json::<RemoteBaremesDocument>().await {
+                baremes = doc.baremes;
+                live_official_json_ok = true;
+                if let Some(lbl) = doc.period_label {
+                    period_label = lbl;
+                }
+                if let Some(srcs) = doc.sources {
+                    sources.extend(srcs);
+                } else {
+                    sources.push("Référentiel officiel DMTO / BRS / Action Logement".to_string());
+                }
+            }
+        }
+    }
+
+    // 2. Récupération en direct des taux d'usure officiels sur banque-france.fr / economie.gouv.fr
+    if let Some((bdf_label, r_20p, r_10_20, r_u10)) = fetch_live_bdf_usury(&state.http).await {
+        baremes.usury_20y_plus_pct = r_20p;
+        baremes.usury_10_to_20y_pct = r_10_20;
+        if let Some(u10) = r_u10 {
+            baremes.usury_under_10y_pct = u10;
+        }
+        live_bdf_ok = true;
+        sources.insert(
+            0,
+            format!(
+                "{} (en direct : ≥20 ans = {:.2} %, 10–20 ans = {:.2} %)",
+                bdf_label, r_20p, r_10_20
+            ),
+        );
+        if !live_official_json_ok {
+            period_label = format!("{} + Barèmes 2026 intégrés", bdf_label);
+        }
+    }
+
+    if sources.is_empty() {
+        sources.push("Barèmes officiels T4 2026 embarqués (DGFiP, Banque de France, ANIL, Action Logement)".to_string());
+    }
+
+    state.storage.save_baremes(&baremes).map_err(internal_err)?;
+    state.recalculate_all_listings().map_err(internal_err)?;
+    state.emit_event("baremes_synced", serde_json::json!({ "live_bdf_ok": live_bdf_ok }));
+
+    let Json(bootstrap) = api_bootstrap(State(state)).await?;
+    Ok(Json(BaremesSyncResponse {
+        bootstrap,
+        sync: BaremesSyncReport {
+            live_bdf_ok,
+            live_official_json_ok,
+            period_label,
+            sources,
+            synced_at: Utc::now().to_rfc3339(),
+        },
+    }))
+}
+
 async fn api_sse_events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -1460,5 +1740,20 @@ mod tests {
         assert!(is_update_available("0.2.0", "abc1234", "0.2.0", Some("def5678")));
         assert!(!is_update_available("0.2.0", "local", "0.2.0", Some("def5678")));
         assert!(!is_update_available("0.3.0", "abc1234", "0.2.0", Some("def5678")));
+    }
+
+    #[test]
+    fn extracts_banque_de_france_usury_rates_from_html() {
+        let sample_bdf_html = r#"
+            <table>
+              <tr><td>Prêts à taux fixe d'une durée inférieure à 10 ans</td><td>3,07 %</td><td>4,09 %</td></tr>
+              <tr><td>Prêts à taux fixe d'une durée comprise entre 10 ans et moins de 20 ans</td><td>3,51 %</td><td>4,68 %</td></tr>
+              <tr><td>Prêts à taux fixe d'une durée de 20 ans et plus</td><td>4,05 %</td><td>5,40 %</td></tr>
+            </table>
+        "#;
+        let parsed = extract_bdf_usury_rates(sample_bdf_html).expect("Doit extraire les taux BdF");
+        assert_eq!(parsed.0, Decimal::new(540, 2));
+        assert_eq!(parsed.1, Decimal::new(468, 2));
+        assert_eq!(parsed.2, Some(Decimal::new(409, 2)));
     }
 }

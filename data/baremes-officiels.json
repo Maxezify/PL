@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-11-28",
+  "period_label": "T4 2026 (Banque de France · DGFiP · ANIL · Action Logement)",
+  "sources": [
+    "Banque de France — Taux d'usure T4 2026 (JO du 26/09/2026)",
+    "DGFiP — DMTO 75/93/94/77 (Loi de finances, exonération primo-accédant)",
+    "ANIL / Arrêté ministériel — Plafonds BRS & TVA 5,5 % Zone A / A bis 2026",
+    "Action Logement — Prêt Accession 2026 (30 000 € à 1 %)"
+  ],
+  "baremes": {
+    "hcsf_max_debt_ratio": "0.35",
+    "dmto_ancien_primo_pct": "5.81",
+    "dmto_ancien_standard_pct": "6.32",
+    "tpf_neuf_pct": "0.715",
+    "notary_debours_eur": "1200",
+    "usury_under_10y_pct": "4.09",
+    "usury_10_to_20y_pct": "4.68",
+    "usury_20y_plus_pct": "5.40",
+    "brs_rfr_cap_1p": "38844",
+    "brs_rfr_cap_2p": "58057",
+    "tva55_rfr_cap_1p": "38844",
+    "tva55_rfr_cap_2p": "58057",
+    "action_logement_max_eur": "30000",
+    "action_logement_rate_pct": "1.00",
+    "min_reste_a_vivre_1p": "950",
+    "min_reste_a_vivre_extra_person": "400"
+  }
+}

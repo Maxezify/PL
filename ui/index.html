@@ -36,8 +36,8 @@
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15M15 6v15"/></svg>
           </span>
-          <span>Carte 58 Gares</span>
-          <span class="nav-badge" id="nav-badge-stations">58</span>
+          <span>Carte 53 Gares</span>
+          <span class="nav-badge" id="nav-badge-stations">53</span>
         </button>
 
         <button class="nav-item" data-view="search" id="nav-search">
@@ -81,7 +81,7 @@
         <div class="engine-pill">
           <span class="status-dot ok" id="sse-dot"></span>
           <div>
-            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.0</span></div>
+            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.1</span></div>
             <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
           </div>
         </div>
@@ -104,7 +104,7 @@
         <header class="view-header">
           <div>
             <h1>Synthèse de votre projet immobilier</h1>
-            <p class="view-lead">Primo-accédant · 1 chambre · Est &amp; Sud-Est Parisien (RER A, Métros M1/M8/M9 &amp; GPE ≤ <span id="ov-walk-limit">10</span> min à pied)</p>
+            <p class="view-lead">Primo-accédant · 1 chambre · Est &amp; Sud-Est Parisien (RER A, Métros M1/M8/M9/M11 &amp; GPE ≤ <span id="ov-walk-limit">10</span> min à pied)</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-secondary" data-jump="search">Lancer sur SeLoger ↗</button>
@@ -123,7 +123,7 @@
                 <h2>Meilleures gares Est &amp; Sud-Est pour votre budget</h2>
                 <p class="panel-sub">Croisement de vos enveloppes LBP avec les prix médians DVF des T2</p>
               </div>
-              <button class="btn-link" data-jump="map">Explorer les 58 gares →</button>
+              <button class="btn-link" data-jump="map">Explorer les 53 gares →</button>
             </div>
             <div id="overview-top-stations" class="ranked-list"></div>
           </div>
@@ -141,30 +141,31 @@
         </div>
       </section>
 
-      <!-- ==================== VUE 2 : CARTE 58 GARES ==================== -->
+      <!-- ==================== VUE 2 : CARTE 53 GARES ==================== -->
       <section class="view" id="view-map">
         <header class="view-header compact">
           <div>
-            <h1>Carte stratégique — 58 gares Est &amp; Sud-Est Parisien</h1>
-            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est · Métros M1 / M8 / M9 (hors Paris) · Grand Paris Express</p>
+            <h1>Carte stratégique — 53 gares Est &amp; Sud-Est Parisien</h1>
+            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est · Métros M1 / M8 / M9 / M11 · Grand Paris Express</p>
           </div>
           <div class="header-actions">
-            <span class="iso-status mono" id="iso-status-text">0/58 isochrones IGN</span>
+            <span class="iso-status mono" id="iso-status-text">0/53 isochrones IGN</span>
             <button class="btn btn-primary" id="btn-sync-isochrones">Synchroniser isochrones IGN</button>
           </div>
         </header>
 
         <div class="map-toolbar">
           <div class="filter-group" id="map-filter-pills">
-            <button class="pill active" data-filter="all">Toutes (58)</button>
+            <button class="pill active" data-filter="all">Toutes (53)</button>
             <button class="pill" data-filter="interchange">Pôles RER A + GPE (3)</button>
             <button class="pill" data-filter="rer_a">RER A immédiat</button>
-            <button class="pill" data-filter="metro_est">Métros M1 · M8 · M9</button>
+            <button class="pill" data-filter="metro_est">Métros M1 · M8 · M9 · M11</button>
             <button class="pill" data-filter="m1">Métro 1</button>
             <button class="pill" data-filter="m8">Métro 8</button>
             <button class="pill" data-filter="m9">Métro 9</button>
+            <button class="pill" data-filter="m11">Métro 11</button>
             <button class="pill" data-filter="m15_sud">GPE M15 Sud (2027)</button>
-            <button class="pill" data-filter="m15_est_16">GPE M15 Est &amp; M16</button>
+            <button class="pill" data-filter="m15_est_16">GPE M15 Est &amp; Chelles</button>
             <button class="pill" data-filter="affordable">Accessibles à mon budget</button>
           </div>
           <div class="map-legend">
@@ -173,6 +174,7 @@
             <span class="legend-item"><i class="dot dot-m1"></i>M1</span>
             <span class="legend-item"><i class="dot dot-m8"></i>M8</span>
             <span class="legend-item"><i class="dot dot-m9"></i>M9</span>
+            <span class="legend-item"><i class="dot dot-m11"></i>M11</span>
             <span class="legend-item"><i class="dot dot-gpe"></i>GPE</span>
             <span class="legend-item"><i class="dot dot-listing"></i>Annonce</span>
           </div>
@@ -236,15 +238,16 @@
               </div>
             </div>
 
-            <div class="search-control-group">
-              <span class="search-control-label">3. Sélection des gares Est parisien</span>
+            <div class="search-control-group full-span">
+              <span class="search-control-label">3. Sélection des gares Est &amp; Sud-Est parisien</span>
               <div class="filter-group" id="search-preset-pills">
                 <button class="pill active" data-preset="top_budget">Top 6 adaptées au budget</button>
                 <button class="pill" data-preset="interchange">3 Pôles RER A + GPE</button>
                 <button class="pill" data-preset="rer_a">RER A immédiat</button>
+                <button class="pill" data-preset="m11">Métro 11 (Lilas → Rosny)</button>
                 <button class="pill" data-preset="m8">Métro 8 (Sud-Est)</button>
                 <button class="pill" data-preset="m9">Métro 9 (Montreuil)</button>
-                <button class="pill" data-preset="m1">Métro 1 (St-Mandé / Vincennes)</button>
+                <button class="pill" data-preset="m1">Métro 1 (Vincennes / St-Mandé)</button>
                 <button class="pill" data-preset="m15_sud">GPE M15 Sud (2027)</button>
                 <button class="pill" data-preset="custom">Personnalisée</button>
               </div>
@@ -318,7 +321,7 @@
             <div class="panel-head">
               <div>
                 <h2>Votre profil financier local</h2>
-                <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément les 58 gares et toutes les annonces</p>
+                <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément les 53 gares et toutes les annonces</p>
               </div>
               <button type="submit" class="btn btn-primary" id="btn-save-profile">Enregistrer &amp; Recalculer</button>
             </div>
@@ -562,10 +565,14 @@
             <div class="panel-head">
               <div>
                 <h2>Barèmes réglementaires 2026</h2>
-                <p class="panel-sub">Pré-calibrés fin 2026 (DGFiP, Banque de France T4 2026) · Éditables à chaque mise à jour officielle</p>
+                <p class="panel-sub">Synchronisation automatique (Banque de France · DGFiP · BRS · Action Logement) ou ajustement manuel</p>
               </div>
-              <button type="submit" class="btn btn-primary">Mettre à jour</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" id="btn-sync-baremes">Mettre à jour (auto)</button>
+                <button type="submit" class="btn btn-secondary btn-sm">Enregistrer</button>
+              </div>
             </div>
+            <div id="baremes-sync-status" class="baremes-sync-banner hidden"></div>
             <div class="form-grid-2">
               <label class="field">
                 <span>DMTO Ancien primo-accédant (%)</span>

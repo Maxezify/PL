@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Maxence-Immo — Capture Annonces (ON/OFF)",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Capture automatiquement les annonces immobilières consultées lorsque l'interrupteur est sur ON et les analyse dans Maxence-Immo (ADEME DPE, IGN 10 min, La Banque Postale).",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [

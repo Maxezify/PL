@@ -471,13 +471,17 @@
       case 'rer_a':
         return list.filter((o) => o.station.has_rer_a);
       case 'metro_est':
-        return list.filter((o) => o.station.lines.some((l) => l === 'M1' || l === 'M8' || l === 'M9'));
+        return list.filter((o) =>
+          o.station.lines.some((l) => l === 'M1' || l === 'M8' || l === 'M9' || l === 'M11')
+        );
       case 'm1':
         return list.filter((o) => o.station.lines.includes('M1'));
       case 'm8':
         return list.filter((o) => o.station.lines.includes('M8'));
       case 'm9':
         return list.filter((o) => o.station.lines.includes('M9'));
+      case 'm11':
+        return list.filter((o) => o.station.lines.includes('M11'));
       case 'm15_sud':
         return list.filter((o) => o.station.lines.includes('M15 Sud'));
       case 'm15_est_16':
@@ -492,6 +496,7 @@
   function stationAccentColor(st) {
     if (st.is_interchange_rer_a_gpe) return '#c45d3a';
     if (st.has_rer_a) return '#c8323b';
+    if (st.lines.includes('M11')) return '#8d5e2a';
     if (st.lines.includes('M1')) return '#e6b800';
     if (st.lines.includes('M8')) return '#b47ad1';
     if (st.lines.includes('M9')) return '#9da800';
@@ -503,6 +508,7 @@
     if (line === 'M1') return 'm1';
     if (line === 'M8') return 'm8';
     if (line === 'M9') return 'm9';
+    if (line === 'M11') return 'm11';
     return 'gpe';
   }
 
@@ -764,6 +770,9 @@
     if (state.searchPreset === 'rer_a') {
       return allOps.filter((o) => o.station.has_rer_a).slice(0, 8);
     }
+    if (state.searchPreset === 'm11') {
+      return allOps.filter((o) => o.station.lines.includes('M11'));
+    }
     if (state.searchPreset === 'm8') {
       return allOps.filter((o) => o.station.lines.includes('M8'));
     }
@@ -837,14 +846,19 @@
     return url;
   }
 
+  function selogerNeufSlug(slug) {
+    if (slug === 'paris-12e') return 'paris-12eme';
+    if (slug === 'paris-20e') return 'paris-20eme';
+    if (slug === 'paris-19e') return 'paris-19eme';
+    return slug;
+  }
+
   function buildSelogerNeufUrl(st) {
-    const neufSlug = st.commune_slug === 'paris-12e' ? 'paris-12eme' : st.commune_slug;
-    return `https://www.selogerneuf.com/immobilier/achat/immo-${neufSlug}-${st.department}/bien-appartement/2-pieces/`;
+    return `https://www.selogerneuf.com/immobilier/achat/immo-${selogerNeufSlug(st.commune_slug)}-${st.department}/bien-appartement/2-pieces/`;
   }
 
   function buildSelogerNeufTva55Url(st) {
-    const neufSlug = st.commune_slug === 'paris-12e' ? 'paris-12eme' : st.commune_slug;
-    return `https://www.selogerneuf.com/immobilier/neuf/immo-${neufSlug}-${st.department}/bien-programme/investissement-loi-tva-55/`;
+    return `https://www.selogerneuf.com/immobilier/neuf/immo-${selogerNeufSlug(st.commune_slug)}-${st.department}/bien-programme/investissement-loi-tva-55/`;
   }
 
   function buildSelogerAlertSummary(ops, budget, minM2, url) {
@@ -1793,23 +1807,53 @@
       }
     });
 
+    $('#btn-sync-baremes').addEventListener('click', async () => {
+      const btn = $('#btn-sync-baremes');
+      const statusBox = $('#baremes-sync-status');
+      btn.disabled = true;
+      btn.textContent = 'Synchronisation officielle…';
+      try {
+        const res = await api('/api/baremes/sync', { method: 'POST' });
+        state.data = res.bootstrap;
+        renderAll();
+        const sync = res.sync || {};
+        const sourcesList = (sync.sources || []).map((s) => `<li>${esc(s)}</li>`).join('');
+        statusBox.classList.remove('hidden');
+        statusBox.innerHTML = `
+          <strong>✓ Barèmes synchronisés : ${esc(sync.period_label || 'Officiel 2026')}</strong>
+          <ul class="info-bullets" style="margin:6px 0 0;">${sourcesList}</ul>
+        `;
+        toast(
+          sync.live_bdf_ok
+            ? 'Barèmes mis à jour en direct (Banque de France + référentiel officiel) !'
+            : 'Barèmes officiels 2026 synchronisés et calculs recalculés !',
+          'ok'
+        );
+      } catch (err) {
+        toast(`Synchronisation impossible : ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Mettre à jour (auto)';
+      }
+    });
+
     $('#baremes-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const payload = {
         ...state.data.baremes,
-        dmto_ancien_primo_pct: String(fd.get('dmto_ancien_primo_pct')),
-        dmto_ancien_standard_pct: String(fd.get('dmto_ancien_standard_pct')),
-        usury_20y_plus_pct: String(fd.get('usury_20y_plus_pct')),
-        usury_10_to_20y_pct: String(fd.get('usury_10_to_20y_pct')),
-        brs_rfr_cap_1p: String(fd.get('brs_rfr_cap_1p')),
-        brs_rfr_cap_2p: String(fd.get('brs_rfr_cap_2p')),
-        action_logement_max_eur: String(fd.get('action_logement_max_eur')),
-        min_reste_a_vivre_1p: String(fd.get('min_reste_a_vivre_1p')),
+        dmto_ancien_primo_pct: decStr(fd.get('dmto_ancien_primo_pct')),
+        dmto_ancien_standard_pct: decStr(fd.get('dmto_ancien_standard_pct')),
+        usury_20y_plus_pct: decStr(fd.get('usury_20y_plus_pct')),
+        usury_10_to_20y_pct: decStr(fd.get('usury_10_to_20y_pct')),
+        brs_rfr_cap_1p: decStr(fd.get('brs_rfr_cap_1p')),
+        brs_rfr_cap_2p: decStr(fd.get('brs_rfr_cap_2p')),
+        action_logement_max_eur: decStr(fd.get('action_logement_max_eur')),
+        min_reste_a_vivre_1p: decStr(fd.get('min_reste_a_vivre_1p')),
       };
       state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });
       renderAll();
-      toast('Barèmes 2026 mis à jour et calculs actualisés', 'ok');
+      toast('Barèmes enregistrés et calculs actualisés', 'ok');
     });
 
     $('#btn-copy-token').addEventListener('click', async () => {
