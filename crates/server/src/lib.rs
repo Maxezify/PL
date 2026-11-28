@@ -1,6 +1,6 @@
 use anyhow::Result;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -47,6 +47,10 @@ use uuid::Uuid;
 #[derive(RustEmbed)]
 #[folder = "../../ui"]
 struct UiAssets;
+
+#[derive(RustEmbed)]
+#[folder = "../../extension"]
+struct ExtensionAssets;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -152,6 +156,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/open-external", post(api_open_external))
         .route("/api/update/check", get(api_check_update))
         .route("/api/update/install", post(api_install_update))
+        .route("/api/extension/status", get(api_extension_status))
+        .route("/api/extension/sync", post(api_extension_sync))
+        .route("/api/extension/open-folder", post(api_extension_open_folder))
+        .route("/api/extension/download.zip", get(api_extension_download_zip))
         .route("/api/events", get(api_sse_events))
         .fallback(serve_ui_asset)
         .layer(cors)
@@ -167,6 +175,7 @@ pub async fn start_server(
         .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    ensure_extension_synced_on_startup(&data_dir);
     let storage = Arc::new(Storage::open(db_path)?);
     let (events_tx, _) = broadcast::channel::<String>(64);
     let state = AppState {
@@ -245,16 +254,20 @@ struct HealthResponse {
     ok: bool,
     app: &'static str,
     version: &'static str,
+    extension_version: String,
     port: u16,
     listings_count: usize,
 }
 
 async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
     let count = state.storage.list_listings().map(|v| v.len()).unwrap_or(0);
+    let ext_ver = installed_extension_version(&state.data_dir)
+        .unwrap_or_else(embedded_extension_version);
     Json(HealthResponse {
         ok: true,
         app: "Maxence-Immo",
         version: env!("CARGO_PKG_VERSION"),
+        extension_version: ext_ver,
         port: state.port,
         listings_count: count,
     })
@@ -1671,6 +1684,476 @@ async fn api_sync_baremes(
     }))
 }
 
+const EXTENSION_FILES: &[&str] = &[
+    "manifest.json",
+    "background.js",
+    "content.js",
+    "popup.html",
+    "popup.css",
+    "popup.js",
+    "icons/icon16.png",
+    "icons/icon48.png",
+    "icons/icon128.png",
+];
+
+fn extension_install_dir(data_dir: &FsPath) -> PathBuf {
+    data_dir.join("chrome-extension")
+}
+
+pub fn extract_manifest_version(bytes: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    val.get("version")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn embedded_extension_version() -> String {
+    ExtensionAssets::get("manifest.json")
+        .and_then(|f| extract_manifest_version(&f.data))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+fn installed_extension_version(data_dir: &FsPath) -> Option<String> {
+    let manifest_path = extension_install_dir(data_dir).join("manifest.json");
+    let bytes = std::fs::read(manifest_path).ok()?;
+    extract_manifest_version(&bytes)
+}
+
+fn write_extension_files_to_dir(target_dir: &FsPath, files: &[(String, Vec<u8>)]) -> Result<usize> {
+    std::fs::create_dir_all(target_dir)?;
+    let mut written = 0usize;
+    for (rel_path, content) in files {
+        let clean = rel_path.trim_start_matches('/');
+        if clean.is_empty() || clean.contains("..") || clean.starts_with('\\') {
+            continue;
+        }
+        let dest = target_dir.join(clean);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, content)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+fn sync_embedded_extension_to_dir(target_dir: &FsPath) -> Result<usize> {
+    let mut files = Vec::new();
+    for path in ExtensionAssets::iter() {
+        if let Some(asset) = ExtensionAssets::get(path.as_ref()) {
+            files.push((path.as_ref().to_string(), asset.data.into_owned()));
+        }
+    }
+    write_extension_files_to_dir(target_dir, &files)
+}
+
+/// Maintient automatiquement le dossier local `<data_dir>/chrome-extension` à jour au démarrage
+/// de l'application Windows (crée le dossier au premier lancement et le met à jour automatiquement
+/// après chaque mise à jour de l'application, sans jamais rétrograder une version GitHub plus récente).
+pub fn ensure_extension_synced_on_startup(data_dir: &FsPath) {
+    let target_dir = extension_install_dir(data_dir);
+    let embedded_ver = embedded_extension_version();
+    let should_sync = match installed_extension_version(data_dir) {
+        None => true,
+        Some(disk_ver) => {
+            match (parse_semver_tuple(&embedded_ver), parse_semver_tuple(&disk_ver)) {
+                (Some(emb), Some(disk)) => emb > disk,
+                _ => embedded_ver != disk_ver,
+            }
+        }
+    };
+    if should_sync {
+        if let Err(err) = sync_embedded_extension_to_dir(&target_dir) {
+            warn!("Impossible de synchroniser le dossier extension au démarrage : {}", err);
+        } else {
+            info!(
+                "Dossier Extension Web Chrome synchronisé (v{}) → {}",
+                embedded_ver,
+                target_dir.display()
+            );
+        }
+    }
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Construit une archive ZIP standard (méthode STORED, compatible Windows Explorer, macOS, Linux et Chrome).
+pub fn build_stored_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central_dir = Vec::new();
+    let mut count: u16 = 0;
+
+    for (raw_name, content) in files {
+        let name = raw_name.replace('\\', "/").trim_start_matches('/').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(content);
+        let size = content.len() as u32;
+        let local_offset = out.len() as u32;
+
+        // Local File Header
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 filename flag
+        out.extend_from_slice(&0u16.to_le_bytes()); // method 0 = STORED
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0x5C21u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(content);
+
+        // Central Directory Header
+        central_dir.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central_dir.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central_dir.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central_dir.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // method 0 = STORED
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central_dir.extend_from_slice(&0x5C21u16.to_le_bytes()); // mod date
+        central_dir.extend_from_slice(&crc.to_le_bytes());
+        central_dir.extend_from_slice(&size.to_le_bytes());
+        central_dir.extend_from_slice(&size.to_le_bytes());
+        central_dir.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central_dir.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central_dir.extend_from_slice(&local_offset.to_le_bytes());
+        central_dir.extend_from_slice(name_bytes);
+
+        count = count.saturating_add(1);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = central_dir.len() as u32;
+    out.extend_from_slice(&central_dir);
+
+    // End of Central Directory Record
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk num
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    out
+}
+
+fn collect_extension_files(data_dir: &FsPath) -> (String, Vec<(String, Vec<u8>)>) {
+    let target_dir = extension_install_dir(data_dir);
+    let mut files = Vec::new();
+    let mut from_disk_ok = true;
+
+    for rel in EXTENSION_FILES {
+        if let Ok(bytes) = std::fs::read(target_dir.join(rel)) {
+            files.push(((*rel).to_string(), bytes));
+        } else {
+            from_disk_ok = false;
+            break;
+        }
+    }
+
+    if from_disk_ok && !files.is_empty() {
+        let ver = installed_extension_version(data_dir).unwrap_or_else(embedded_extension_version);
+        return (ver, files);
+    }
+
+    let mut embedded = Vec::new();
+    for path in ExtensionAssets::iter() {
+        if let Some(asset) = ExtensionAssets::get(path.as_ref()) {
+            embedded.push((path.as_ref().to_string(), asset.data.into_owned()));
+        }
+    }
+    (embedded_extension_version(), embedded)
+}
+
+async fn fetch_remote_extension_manifest_version(http: &Client) -> Option<String> {
+    let url = format!(
+        "https://raw.githubusercontent.com/{}/main/extension/manifest.json",
+        GITHUB_REPO
+    );
+    let resp = http.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    extract_manifest_version(&bytes)
+}
+
+async fn download_remote_extension_files(http: &Client) -> Result<(String, Vec<(String, Vec<u8>)>)> {
+    let mut staged = Vec::with_capacity(EXTENSION_FILES.len());
+    let mut remote_version: Option<String> = None;
+
+    for rel in EXTENSION_FILES {
+        let url = format!(
+            "https://raw.githubusercontent.com/{}/main/extension/{}",
+            GITHUB_REPO, rel
+        );
+        let resp = http.get(&url).send().await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("GitHub a répondu HTTP {} pour extension/{}", resp.status(), rel);
+        }
+        let bytes = resp.bytes().await?.to_vec();
+        if *rel == "manifest.json" {
+            remote_version = extract_manifest_version(&bytes);
+            if remote_version.is_none() {
+                anyhow::bail!("manifest.json distant invalide.");
+            }
+        }
+        staged.push(((*rel).to_string(), bytes));
+    }
+
+    Ok((remote_version.unwrap_or_else(embedded_extension_version), staged))
+}
+
+#[derive(Deserialize, Default)]
+struct ExtensionStatusQuery {
+    check_remote: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct ExtensionStatusResponse {
+    installed_dir: String,
+    installed_exists: bool,
+    installed_version: String,
+    embedded_version: String,
+    latest_remote_version: Option<String>,
+    remote_update_available: bool,
+    files_count: usize,
+    auto_sync_enabled: bool,
+}
+
+async fn build_extension_status(state: &AppState, check_remote: bool) -> ExtensionStatusResponse {
+    let target_dir = extension_install_dir(&state.data_dir);
+    let embedded_ver = embedded_extension_version();
+    let installed_ver_opt = installed_extension_version(&state.data_dir);
+    let installed_exists = installed_ver_opt.is_some();
+    let installed_version = installed_ver_opt.unwrap_or_else(|| embedded_ver.clone());
+
+    let latest_remote_version = if check_remote {
+        fetch_remote_extension_manifest_version(&state.http).await
+    } else {
+        None
+    };
+
+    let remote_update_available = latest_remote_version
+        .as_deref()
+        .map(|rv| is_update_available(&installed_version, "local", rv, None))
+        .unwrap_or(false);
+
+    let files_count = EXTENSION_FILES
+        .iter()
+        .filter(|rel| target_dir.join(rel).exists())
+        .count();
+
+    ExtensionStatusResponse {
+        installed_dir: target_dir.to_string_lossy().to_string(),
+        installed_exists,
+        installed_version,
+        embedded_version: embedded_ver,
+        latest_remote_version,
+        remote_update_available,
+        files_count,
+        auto_sync_enabled: true,
+    }
+}
+
+async fn api_extension_status(
+    State(state): State<AppState>,
+    Query(query): Query<ExtensionStatusQuery>,
+) -> Json<ExtensionStatusResponse> {
+    Json(build_extension_status(&state, query.check_remote.unwrap_or(false)).await)
+}
+
+#[derive(Deserialize, Default)]
+struct ExtensionSyncRequest {
+    source: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ExtensionSyncResponse {
+    status: ExtensionStatusResponse,
+    source_used: String,
+    files_written: usize,
+    message: String,
+}
+
+async fn api_extension_sync(
+    State(state): State<AppState>,
+    payload: Option<Json<ExtensionSyncRequest>>,
+) -> Result<Json<ExtensionSyncResponse>, (StatusCode, String)> {
+    let mode = payload
+        .and_then(|p| p.0.source)
+        .unwrap_or_else(|| "auto".to_string());
+    let target_dir = extension_install_dir(&state.data_dir);
+    let embedded_ver = embedded_extension_version();
+
+    let (source_used, files_written, message) = if mode == "embedded" {
+        let n = sync_embedded_extension_to_dir(&target_dir).map_err(internal_err)?;
+        (
+            "embedded".to_string(),
+            n,
+            format!(
+                "Extension Web Chrome v{} installée/synchronisée dans {}.",
+                embedded_ver,
+                target_dir.display()
+            ),
+        )
+    } else {
+        // Mode "auto" ou "github" : tente la mise à jour en direct depuis GitHub si plus récente (ou si demandé)
+        let remote_ver = fetch_remote_extension_manifest_version(&state.http).await;
+        let current_disk = installed_extension_version(&state.data_dir);
+        let should_fetch_remote = match (&remote_ver, &current_disk) {
+            (Some(rv), Some(dv)) => {
+                mode == "github" || is_update_available(dv, "local", rv, None)
+            }
+            (Some(rv), None) => {
+                mode == "github" || is_update_available(&embedded_ver, "local", rv, None)
+            }
+            (None, _) => false,
+        };
+
+        if should_fetch_remote {
+            match download_remote_extension_files(&state.http).await {
+                Ok((ver, files)) => {
+                    let n = write_extension_files_to_dir(&target_dir, &files).map_err(internal_err)?;
+                    (
+                        "github".to_string(),
+                        n,
+                        format!(
+                            "Extension Web Chrome mise à jour en v{} depuis GitHub ! Cliquez sur ↻ dans le popup de l'extension (ou chrome://extensions) pour l'activer.",
+                            ver
+                        ),
+                    )
+                }
+                Err(err) if mode == "github" => {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        format!("Téléchargement GitHub impossible : {}", err),
+                    ));
+                }
+                Err(_) => {
+                    let n = sync_embedded_extension_to_dir(&target_dir).map_err(internal_err)?;
+                    (
+                        "embedded".to_string(),
+                        n,
+                        format!(
+                            "Extension Web Chrome v{} synchronisée localement (GitHub inaccessible).",
+                            embedded_ver
+                        ),
+                    )
+                }
+            }
+        } else {
+            let n = sync_embedded_extension_to_dir(&target_dir).map_err(internal_err)?;
+            (
+                "embedded".to_string(),
+                n,
+                format!(
+                    "Extension Web Chrome v{} à jour et synchronisée dans votre dossier local !",
+                    embedded_ver
+                ),
+            )
+        }
+    };
+
+    state.emit_event(
+        "extension_synced",
+        serde_json::json!({ "source": source_used, "files_written": files_written }),
+    );
+    let status = build_extension_status(&state, false).await;
+
+    Ok(Json(ExtensionSyncResponse {
+        status,
+        source_used,
+        files_written,
+        message,
+    }))
+}
+
+#[derive(Serialize)]
+struct OpenFolderResponse {
+    opened: bool,
+    path: String,
+}
+
+async fn api_extension_open_folder(
+    State(state): State<AppState>,
+) -> Result<Json<OpenFolderResponse>, (StatusCode, String)> {
+    let target_dir = extension_install_dir(&state.data_dir);
+    if !target_dir.join("manifest.json").exists() {
+        sync_embedded_extension_to_dir(&target_dir).map_err(internal_err)?;
+    }
+
+    #[cfg(target_os = "windows")]
+    let opened = std::process::Command::new("explorer")
+        .arg(&target_dir)
+        .spawn()
+        .is_ok();
+
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("open")
+        .arg(&target_dir)
+        .spawn()
+        .is_ok();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opened = std::process::Command::new("xdg-open")
+        .arg(&target_dir)
+        .spawn()
+        .is_ok();
+
+    Ok(Json(OpenFolderResponse {
+        opened,
+        path: target_dir.to_string_lossy().to_string(),
+    }))
+}
+
+async fn api_extension_download_zip(
+    State(state): State<AppState>,
+) -> Result<Response, (StatusCode, String)> {
+    let (version, files) = collect_extension_files(&state.data_dir);
+    if files.is_empty() {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Aucun fichier d'extension disponible.".to_string(),
+        ));
+    }
+    let zip_bytes = build_stored_zip(&files);
+    let filename = format!("maxence-immo-chrome-extension-v{}.zip", version);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+        ],
+        zip_bytes,
+    )
+        .into_response())
+}
+
 async fn api_sse_events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -1755,5 +2238,29 @@ mod tests {
         assert_eq!(parsed.0, Decimal::new(540, 2));
         assert_eq!(parsed.1, Decimal::new(468, 2));
         assert_eq!(parsed.2, Some(Decimal::new(409, 2)));
+    }
+
+    #[test]
+    fn embeds_chrome_extension_and_builds_valid_zip() {
+        let manifest = ExtensionAssets::get("manifest.json").expect("manifest.json embarqué");
+        let ver = extract_manifest_version(&manifest.data).expect("version manifest valide");
+        assert_eq!(ver, env!("CARGO_PKG_VERSION"));
+
+        let mut files = Vec::new();
+        for path in ExtensionAssets::iter() {
+            let asset = ExtensionAssets::get(path.as_ref()).unwrap();
+            files.push((path.as_ref().to_string(), asset.data.into_owned()));
+        }
+        assert!(files.len() >= 9, "Tous les fichiers de l'extension doivent être embarqués");
+
+        let zip = build_stored_zip(&files);
+        assert_eq!(&zip[0..4], b"PK\x03\x04");
+        let eocd_sig = [0x50, 0x4B, 0x05, 0x06];
+        assert!(
+            zip.windows(4).any(|w| w == eocd_sig),
+            "L'archive ZIP doit contenir un EOCD valide"
+        );
+        // Vérifie aussi la valeur CRC32 IEEE standard sur "123456789" (0xCBF43926)
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
     }
 }

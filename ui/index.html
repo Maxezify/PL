@@ -81,7 +81,7 @@
         <div class="engine-pill">
           <span class="status-dot ok" id="sse-dot"></span>
           <div>
-            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.1</span></div>
+            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.2</span></div>
             <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
           </div>
         </div>
@@ -168,15 +168,21 @@
             <button class="pill" data-filter="m15_est_16">GPE M15 Est &amp; Chelles</button>
             <button class="pill" data-filter="affordable">Accessibles à mon budget</button>
           </div>
-          <div class="map-legend">
-            <span class="legend-item"><i class="dot dot-interchange"></i>Pôle RER A + GPE</span>
-            <span class="legend-item"><i class="dot dot-rera"></i>RER A</span>
-            <span class="legend-item"><i class="dot dot-m1"></i>M1</span>
-            <span class="legend-item"><i class="dot dot-m8"></i>M8</span>
-            <span class="legend-item"><i class="dot dot-m9"></i>M9</span>
-            <span class="legend-item"><i class="dot dot-m11"></i>M11</span>
-            <span class="legend-item"><i class="dot dot-gpe"></i>GPE</span>
-            <span class="legend-item"><i class="dot dot-listing"></i>Annonce</span>
+          <div class="map-toolbar-right">
+            <div class="map-display-toggles">
+              <button type="button" class="pill pill-toggle" id="btn-toggle-iso-mode" title="Afficher uniquement l'isochrone de la gare sélectionnée pour éviter les chevauchements">Isochrone sélectionnée</button>
+              <button type="button" class="pill pill-toggle" id="btn-toggle-map-labels" title="Afficher ou masquer les noms des gares sur la carte">Noms des gares</button>
+            </div>
+            <div class="map-legend">
+              <span class="legend-item"><i class="dot dot-interchange"></i>Pôle RER A + GPE</span>
+              <span class="legend-item"><i class="dot dot-rera"></i>RER A</span>
+              <span class="legend-item"><i class="dot dot-m1"></i>M1</span>
+              <span class="legend-item"><i class="dot dot-m8"></i>M8</span>
+              <span class="legend-item"><i class="dot dot-m9"></i>M9</span>
+              <span class="legend-item"><i class="dot dot-m11"></i>M11</span>
+              <span class="legend-item"><i class="dot dot-gpe"></i>GPE</span>
+              <span class="legend-item"><i class="dot dot-listing"></i>Annonce</span>
+            </div>
           </div>
         </div>
 
@@ -379,7 +385,7 @@
               <label class="field">
                 <span>Revenu Fiscal de Référence N-2 (€)</span>
                 <input type="number" step="0.01" min="0" name="rfr_n_minus_2" placeholder="Ex : 34000" />
-                <small>1re page de votre dernier avis d'imposition (Zone A : PTZ ≤ 49 k€, BRS ≤ 38 884 €)</small>
+                <small>1re page de votre dernier avis d'imposition (Zone A : PTZ ≤ 49 k€, BRS ≤ 38 844 €)</small>
               </label>
               <label class="field checkbox-field">
                 <input type="checkbox" name="private_sector_action_logement" />
@@ -474,11 +480,45 @@
         <header class="view-header">
           <div>
             <h1>Extension Web Chrome (Interrupteur ON/OFF)</h1>
-            <p class="view-lead">Capturez automatiquement vos annonces pendant votre navigation (Chrome, Helium, Edge, Brave) — zéro scraping serveur, zéro CAPTCHA</p>
+            <p class="view-lead">Téléchargez, installez et mettez à jour votre extension directement depuis Maxence-Immo — zéro scraping serveur, zéro CAPTCHA</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-download-ext-zip-top">Télécharger (.zip)</button>
+            <button type="button" class="btn btn-primary" id="btn-sync-extension-top">Mettre à jour l'extension</button>
           </div>
         </header>
 
-        <div class="split-2col">
+        <div class="panel ext-manager-card" id="extension-manager-card">
+          <div class="panel-head" style="margin-bottom:12px;">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h2>Téléchargement &amp; Mise à jour automatique</h2>
+                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.2</span>
+              </div>
+              <p class="panel-sub" id="ext-status-sub">
+                Maxence-Immo maintient automatiquement le dossier de l'extension à jour sur votre PC à chaque mise à jour de l'application (et sur demande depuis GitHub).
+              </p>
+            </div>
+          </div>
+
+          <div class="ext-path-row">
+            <div class="ext-path-meta">
+              <span class="search-control-label">Dossier géré automatiquement par Maxence-Immo</span>
+              <code class="mono" id="ext-install-dir">Chargement du chemin local…</code>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-ext-path">Copier le chemin</button>
+          </div>
+
+          <div class="ext-actions-row">
+            <button type="button" class="btn btn-primary" id="btn-sync-extension">Mettre à jour / Synchroniser le dossier</button>
+            <button type="button" class="btn btn-secondary" id="btn-open-ext-folder">Ouvrir le dossier dans Windows</button>
+            <button type="button" class="btn btn-secondary" id="btn-download-ext-zip">Télécharger l'archive (.zip)</button>
+          </div>
+
+          <div id="ext-sync-feedback" class="baremes-sync-banner hidden" style="margin-top:12px;margin-bottom:0;"></div>
+        </div>
+
+        <div class="split-2col" style="margin-top:16px;">
           <div class="panel">
             <h2>1. Jeton de connexion local</h2>
             <p class="panel-sub">Ce code secret empêche tout site externe d'accéder à Maxence-Immo. Collez-le une seule fois dans le popup de votre extension Web Chrome.</p>
@@ -490,17 +530,23 @@
               <span>Endpoint local :</span> <code class="mono" id="local-endpoint-display">http://127.0.0.1:8787</code>
             </div>
 
-            <h2 style="margin-top:24px;">2. Installation dans votre navigateur Chrome (30 secondes)</h2>
+            <h2 style="margin-top:24px;">2. Installation en 1 seule fois (30 secondes)</h2>
             <ol class="steps-list">
-              <li>Ouvrez <code class="mono">chrome://extensions</code> dans votre navigateur (Chrome, Helium, Edge ou Brave).</li>
+              <li>Ouvrez <code class="mono">chrome://extensions</code> dans votre navigateur Web Chrome (Chrome, Edge, Brave ou compatible Chromium).</li>
               <li>Activez le <strong>Mode développeur</strong> (bouton en haut à droite).</li>
-              <li>Cliquez sur <strong>Charger l'extension non empaquetée</strong> et sélectionnez le dossier <code class="mono">extension/</code>.</li>
+              <li>Cliquez sur <strong>Charger l'extension non empaquetée</strong> et collez le chemin du dossier géré ci-dessus (ou cliquez sur <strong>Ouvrir le dossier</strong> / décompressez le <code class="mono">.zip</code>).</li>
               <li>Cliquez sur l'icône <strong>Maxence-Immo</strong> dans la barre d'extensions, collez le jeton ci-dessus et basculez l'interrupteur sur <strong>ON</strong>.</li>
             </ol>
           </div>
 
           <div class="panel">
-            <h2>Comment l'extension travaille pour vous</h2>
+            <h2>Mise à jour ultra-simple (sans jamais réinstaller)</h2>
+            <div class="ext-update-tip">
+              <strong>Comment ça marche :</strong> si vous chargez l'extension depuis le <strong>dossier géré par Maxence-Immo</strong> ci-dessus, votre navigateur garde le même identifiant et votre jeton à vie.
+              À chaque nouvelle version (de l'app Windows ou via le bouton <em>Mettre à jour l'extension</em>), les fichiers sont remplacés automatiquement dans ce dossier : il suffit alors de cliquer sur <strong>« Recharger l'extension (1 clic) »</strong> dans le popup de l'extension (ou l'icône <strong>↻</strong> dans <code class="mono">chrome://extensions</code>) !
+            </div>
+
+            <h2 style="margin-top:20px;">Comment l'extension travaille pour vous</h2>
             <ul class="feature-list">
               <li><strong>Interrupteur ON / OFF instantané :</strong> lorsqu'il est sur OFF, l'extension ne lit strictement aucune page.</li>
               <li><strong>Détection automatique SPA :</strong> compatible SeLoger, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs &amp; OFS BRS.</li>

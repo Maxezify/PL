@@ -3,6 +3,23 @@ const hint = document.getElementById('switch-hint');
 const connStatus = document.getElementById('conn-status');
 const tokenInput = document.getElementById('input-token');
 const lastContent = document.getElementById('last-content');
+const extVersionEl = document.getElementById('ext-version');
+const updateBanner = document.getElementById('update-banner');
+const updateBannerText = document.getElementById('update-banner-text');
+
+const runningVersion = chrome.runtime.getManifest().version || '0.0.0';
+if (extVersionEl) extVersionEl.textContent = `v${runningVersion}`;
+
+function isNewerVersion(candidate, current) {
+  if (!candidate || !current) return false;
+  const a = String(candidate).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const b = String(current).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((a[i] || 0) > (b[i] || 0)) return true;
+    if ((a[i] || 0) < (b[i] || 0)) return false;
+  }
+  return false;
+}
 
 function renderToggle(isOn) {
   toggle.checked = isOn;
@@ -27,6 +44,11 @@ chrome.runtime.sendMessage({ type: 'CHECK_HEALTH' }, (resp) => {
   if (resp?.ok) {
     connStatus.textContent = `Connecté à Maxence-Immo (${resp.data.listings_count} biens)`;
     connStatus.className = 'sub ok';
+    const diskVer = resp.data.extension_version || resp.data.version;
+    if (isNewerVersion(diskVer, runningVersion) && updateBanner) {
+      updateBannerText.textContent = `Mise à jour v${diskVer} prête (actuelle : v${runningVersion})`;
+      updateBanner.classList.remove('hidden');
+    }
   } else {
     connStatus.textContent = 'App Windows Maxence-Immo fermée';
     connStatus.className = 'sub err';
@@ -52,3 +74,9 @@ document.getElementById('btn-capture-now').addEventListener('click', async () =>
     window.close();
   }
 });
+
+const reloadHandler = () => {
+  chrome.runtime.reload();
+};
+document.getElementById('btn-reload-update')?.addEventListener('click', reloadHandler);
+document.getElementById('btn-reload-ext')?.addEventListener('click', reloadHandler);
