@@ -52,6 +52,25 @@ struct UiAssets;
 #[folder = "../../extension"]
 struct ExtensionAssets;
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CrawlJob {
+    pub id: String,
+    pub portal: String,
+    pub url: String,
+    pub max_listings: usize,
+    pub max_pages: usize,
+    pub close_when_done: bool,
+    pub skip_known: bool,
+    pub status: String, // "pending" | "running" | "paused" | "paused_captcha" | "completed" | "stopped" | "error"
+    pub captured_count: usize,
+    pub skipped_count: usize,
+    pub pages_done: usize,
+    pub current_page: usize,
+    pub current_action: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub storage: Arc<Storage>,
@@ -59,6 +78,7 @@ pub struct AppState {
     pub events_tx: broadcast::Sender<String>,
     pub port: u16,
     pub data_dir: PathBuf,
+    pub crawl_jobs: Arc<tokio::sync::RwLock<HashMap<String, CrawlJob>>>,
 }
 
 impl AppState {
@@ -138,6 +158,7 @@ pub fn build_router(state: AppState) -> Router {
         ]);
 
     Router::new()
+        .route("/crawl-launch", get(serve_crawl_launch_page))
         .route("/api/health", get(api_health))
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/profile", put(api_update_profile))
@@ -161,6 +182,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/extension/sync", post(api_extension_sync))
         .route("/api/extension/open-folder", post(api_extension_open_folder))
         .route("/api/extension/download.zip", get(api_extension_download_zip))
+        .route("/api/crawl/start", post(api_crawl_start))
+        .route("/api/crawl/active", get(api_crawl_active))
+        .route("/api/crawl/:id", get(api_crawl_get))
+        .route("/api/crawl/:id/status", post(api_crawl_update_status))
+        .route("/api/crawl/:id/control", post(api_crawl_control))
         .route("/api/events", get(api_sse_events))
         .fallback(serve_ui_asset)
         .layer(cors)
@@ -185,6 +211,7 @@ pub async fn start_server(
         events_tx,
         port,
         data_dir,
+        crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
     };
 
     let router = build_router(state);
@@ -2726,6 +2753,325 @@ async fn api_extension_download_zip(
         zip_bytes,
     )
         .into_response())
+}
+
+#[derive(Deserialize)]
+struct CrawlStartRequest {
+    url: String,
+    portal: Option<String>,
+    max_listings: Option<usize>,
+    max_pages: Option<usize>,
+    close_when_done: Option<bool>,
+    skip_known: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct CrawlStartResponse {
+    job: CrawlJob,
+    browser_launched: bool,
+    launch_url: String,
+}
+
+#[derive(Serialize)]
+struct CrawlJobDetailResponse {
+    job: CrawlJob,
+    local_token: String,
+    known_urls: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CrawlStatusUpdateRequest {
+    status: Option<String>,
+    captured_count: Option<usize>,
+    skipped_count: Option<usize>,
+    pages_done: Option<usize>,
+    current_page: Option<usize>,
+    current_action: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CrawlControlRequest {
+    action: String, // "stop" | "pause" | "resume"
+}
+
+#[derive(Deserialize, Default)]
+struct CrawlLaunchQuery {
+    job: Option<String>,
+}
+
+fn spawn_local_browser_url(url: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    let res = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("open").arg(url).spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let res = std::process::Command::new("xdg-open").arg(url).spawn();
+
+    res.is_ok()
+}
+
+fn html_escape_minimal(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+async fn serve_crawl_launch_page(
+    State(state): State<AppState>,
+    Query(query): Query<CrawlLaunchQuery>,
+) -> Html<String> {
+    let job_id = query.job.unwrap_or_default();
+    let job_opt = {
+        let jobs = state.crawl_jobs.read().await;
+        jobs.get(&job_id).cloned()
+    };
+
+    let (portal_lbl, target_url, safe_job_id) = match job_opt {
+        Some(j) => (j.portal, j.url, j.id),
+        None => (
+            "Portail".to_string(),
+            String::new(),
+            String::new(),
+        ),
+    };
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Maxence-Immo — Lancement de la collecte assistée</title>
+  <style>
+    body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#f6f5f0; color:#132338; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; padding:24px; }}
+    .card {{ max-width:520px; width:100%; background:#fff; border:1.5px solid #132338; border-radius:14px; padding:26px 28px; box-shadow:0 16px 40px rgba(16,30,48,0.12); }}
+    .kicker {{ display:inline-block; background:#101e30; color:#dfb675; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; padding:3px 10px; border-radius:99px; }}
+    h1 {{ margin:12px 0 8px; font-size:20px; }}
+    p {{ margin:0 0 12px; font-size:13.5px; color:#4a5b70; line-height:1.5; }}
+    .fallback {{ display:none; margin-top:16px; padding:14px; background:#fdf9f0; border:1px solid rgba(223,182,117,0.7); border-radius:10px; font-size:12.5px; color:#132338; }}
+    .btn {{ display:inline-block; margin-top:10px; padding:9px 15px; border-radius:8px; background:#132338; color:#fff; text-decoration:none; font-weight:600; font-size:13px; border:none; cursor:pointer; }}
+    code {{ font-family:ui-monospace,Consolas,monospace; background:#eeece5; padding:1px 5px; border-radius:4px; }}
+  </style>
+</head>
+<body>
+  <div class="card" data-maxence-crawl-job="{job_id}">
+    <span class="kicker">Maxence-Immo · Collecte assistée</span>
+    <h1>Ouverture de la fenêtre dédiée ({portal})…</h1>
+    <p id="status-msg">Transmission de la recherche à votre Extension Web Chrome. Cet onglet se fermera automatiquement dès que la fenêtre de collecte s'ouvre.</p>
+    <div class="fallback" id="fallback-box">
+      <strong>L'Extension Web Chrome v0.2.4 n'a pas encore répondu.</strong>
+      <p style="margin:6px 0 8px;">Vérifiez que l'extension est installée et rechargée en <strong>v0.2.4</strong> dans <code>chrome://extensions</code> (icône ↻), puis cliquez sur Réessayer :</p>
+      <button class="btn" onclick="window.location.reload()">Réessayer</button>
+      {manual_link}
+    </div>
+  </div>
+  <script>
+    setTimeout(() => {{
+      const fb = document.getElementById('fallback-box');
+      if (fb) fb.style.display = 'block';
+    }}, 3500);
+  </script>
+</body>
+</html>"#,
+        job_id = html_escape_minimal(&safe_job_id),
+        portal = html_escape_minimal(&portal_lbl),
+        manual_link = if !target_url.is_empty() {
+            format!(
+                r#" <a class="btn" style="background:#fff;color:#132338;border:1px solid #132338;margin-left:6px;" href="{}">Ouvrir la recherche manuellement ↗</a>"#,
+                html_escape_minimal(&target_url)
+            )
+        } else {
+            String::new()
+        }
+    );
+
+    Html(html)
+}
+
+async fn api_crawl_start(
+    State(state): State<AppState>,
+    Json(req): Json<CrawlStartRequest>,
+) -> Result<Json<CrawlStartResponse>, (StatusCode, String)> {
+    let clean_url = validate_portal_url(&req.url)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+
+    let now = Utc::now().to_rfc3339();
+    let job_id = Uuid::new_v4().to_string();
+    let max_listings = req.max_listings.unwrap_or(20).clamp(1, 60);
+    let max_pages = req.max_pages.unwrap_or(2).clamp(1, 5);
+    let portal = req
+        .portal
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Portail".to_string());
+
+    let job = CrawlJob {
+        id: job_id.clone(),
+        portal: portal.clone(),
+        url: clean_url,
+        max_listings,
+        max_pages,
+        close_when_done: req.close_when_done.unwrap_or(true),
+        skip_known: req.skip_known.unwrap_or(true),
+        status: "pending".to_string(),
+        captured_count: 0,
+        skipped_count: 0,
+        pages_done: 0,
+        current_page: 1,
+        current_action: format!("Ouverture de la fenêtre dédiée {}…", portal),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+
+    {
+        let mut jobs = state.crawl_jobs.write().await;
+        // Arrête toute collecte précédente encore en attente/cours
+        for prev in jobs.values_mut() {
+            if prev.status == "pending" || prev.status == "running" || prev.status == "paused" || prev.status == "paused_captcha" {
+                prev.status = "stopped".to_string();
+                prev.updated_at = Utc::now().to_rfc3339();
+            }
+        }
+        jobs.insert(job_id.clone(), job.clone());
+    }
+
+    state.emit_event("crawl_status", serde_json::to_value(&job).unwrap_or_default());
+
+    let launch_url = format!("http://127.0.0.1:{}/crawl-launch?job={}", state.port, job_id);
+    let browser_launched = spawn_local_browser_url(&launch_url);
+
+    Ok(Json(CrawlStartResponse {
+        job,
+        browser_launched,
+        launch_url,
+    }))
+}
+
+async fn api_crawl_active(State(state): State<AppState>) -> Json<Option<CrawlJob>> {
+    let jobs = state.crawl_jobs.read().await;
+    let latest = jobs
+        .values()
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .cloned();
+    Json(latest)
+}
+
+async fn api_crawl_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<CrawlJobDetailResponse>, (StatusCode, String)> {
+    let job = {
+        let jobs = state.crawl_jobs.read().await;
+        jobs.get(&id).cloned()
+    }
+    .ok_or_else(|| (StatusCode::NOT_FOUND, "Collecte introuvable.".to_string()))?;
+
+    let local_token = state.storage.get_local_token().map_err(internal_err)?;
+    let known_urls: Vec<String> = state
+        .storage
+        .list_listings()
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|l| {
+            let mut urls = Vec::new();
+            if let Some(u) = l.url {
+                urls.push(canonicalize_listing_url(&u));
+            }
+            for alt in l.alternate_urls {
+                urls.push(canonicalize_listing_url(&alt));
+            }
+            urls
+        })
+        .collect();
+
+    Ok(Json(CrawlJobDetailResponse {
+        job,
+        local_token,
+        known_urls,
+    }))
+}
+
+async fn api_crawl_update_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<CrawlStatusUpdateRequest>,
+) -> Result<Json<CrawlJob>, (StatusCode, String)> {
+    let updated = {
+        let mut jobs = state.crawl_jobs.write().await;
+        let job = jobs
+            .get_mut(&id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Collecte introuvable.".to_string()))?;
+
+        // Ne jamais écraser un arrêt demandé par l'utilisateur sauf pour confirmer "stopped"
+        if job.status != "stopped" {
+            if let Some(s) = req.status {
+                job.status = s;
+            }
+        }
+        if let Some(c) = req.captured_count {
+            job.captured_count = c;
+        }
+        if let Some(sk) = req.skipped_count {
+            job.skipped_count = sk;
+        }
+        if let Some(pd) = req.pages_done {
+            job.pages_done = pd;
+        }
+        if let Some(cp) = req.current_page {
+            job.current_page = cp;
+        }
+        if let Some(act) = req.current_action {
+            job.current_action = act;
+        }
+        job.updated_at = Utc::now().to_rfc3339();
+        job.clone()
+    };
+
+    state.emit_event("crawl_status", serde_json::to_value(&updated).unwrap_or_default());
+    Ok(Json(updated))
+}
+
+async fn api_crawl_control(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<CrawlControlRequest>,
+) -> Result<Json<CrawlJob>, (StatusCode, String)> {
+    let updated = {
+        let mut jobs = state.crawl_jobs.write().await;
+        let job = jobs
+            .get_mut(&id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Collecte introuvable.".to_string()))?;
+
+        match req.action.as_str() {
+            "stop" => {
+                job.status = "stopped".to_string();
+                job.current_action = "Arrêt demandé par l'utilisateur.".to_string();
+            }
+            "pause" => {
+                if job.status == "running" {
+                    job.status = "paused".to_string();
+                    job.current_action = "Collecte mise en pause.".to_string();
+                }
+            }
+            "resume" => {
+                if job.status == "paused" || job.status == "paused_captcha" {
+                    job.status = "running".to_string();
+                    job.current_action = "Reprise de la collecte…".to_string();
+                }
+            }
+            _ => {
+                return Err((StatusCode::BAD_REQUEST, "Action de contrôle inconnue.".to_string()));
+            }
+        }
+        job.updated_at = Utc::now().to_rfc3339();
+        job.clone()
+    };
+
+    state.emit_event("crawl_status", serde_json::to_value(&updated).unwrap_or_default());
+    Ok(Json(updated))
 }
 
 async fn api_sse_events(

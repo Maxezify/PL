@@ -1,5 +1,15 @@
 (() => {
   if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') {
+    if (window.location.pathname === '/crawl-launch') {
+      const jobId = new URLSearchParams(window.location.search).get('job');
+      if (jobId) {
+        chrome.runtime.sendMessage({
+          type: 'START_CRAWL_JOB',
+          jobId,
+          endpoint: window.location.origin,
+        });
+      }
+    }
     return;
   }
 
@@ -997,10 +1007,312 @@
     }
   });
 
+  /* ==================== COLLECTE ASSISTÉE MULTI-PAGES (CONTRÔLÉE PAR L'UTILISATEUR) ==================== */
+  function detectCaptchaOnPage() {
+    const title = String(document.title || '').toLowerCase();
+    const text = String(document.body?.innerText || '').slice(0, 4000).toLowerCase();
+    const iframes = Array.from(document.querySelectorAll('iframe')).map((f) =>
+      String(f.src || f.title || '').toLowerCase()
+    );
+    const hasCaptchaIframe = iframes.some((s) =>
+      /captcha-delivery|datadome|hcaptcha|recaptcha|challenges\.cloudflare|turnstile/.test(s)
+    );
+    if (hasCaptchaIframe) return true;
+
+    const markers = [
+      'vérifiez que vous êtes humain',
+      'verifiez que vous etes humain',
+      'verify you are human',
+      'vous êtes bien un humain',
+      'accès temporairement restreint',
+      'acces temporairement restreint',
+      'un comportement inhabituel',
+      'datadome',
+      'just a moment',
+      'attention required',
+      'je ne suis pas un robot',
+      'prouvez que vous êtes humain',
+    ];
+    return markers.some((m) => title.includes(m) || text.includes(m));
+  }
+
+  function isIndividualListingHref(href) {
+    try {
+      const u = new URL(href, window.location.href);
+      const host = u.hostname.toLowerCase();
+      const path = u.pathname.toLowerCase();
+      if (host.includes('seloger.com')) {
+        return /\/annonces?\/(achat|neuf)\//.test(path) && !path.includes('classified-search');
+      }
+      if (host.includes('selogerneuf.com')) {
+        return /\/(annonces\/neuf|programme)\//.test(path);
+      }
+      if (host.includes('leboncoin.fr')) {
+        return /\/ad\/ventes_immobilieres\/\d+/.test(path);
+      }
+      if (host.includes('bienici.com')) {
+        return /\/annonce\/vente\//.test(path);
+      }
+      if (host.includes('pap.fr')) {
+        return /\/annonces\/appartement-/.test(path);
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function findNextPageControl() {
+    const selectors = [
+      'a[rel="next"]',
+      'a[aria-label*="suivant" i]',
+      'button[aria-label*="suivant" i]',
+      '[data-testid*="pagination-next" i]',
+      '[data-testid*="next-page" i]',
+      '[data-qa-id*="pagination-next" i]',
+      'a[title*="Page suivante" i]',
+      'button[title*="Page suivante" i]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+        return { el, href: el.href || null };
+      }
+    }
+    const candidates = Array.from(document.querySelectorAll('a, button'));
+    for (const el of candidates) {
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const txt = (el.innerText || el.textContent || '').trim();
+      if (/^(suivant|page\s+suivante|›|»|→)$/i.test(txt)) {
+        return { el, href: el.href || null };
+      }
+    }
+    return null;
+  }
+
+  function extractSearchResultCards() {
+    // Nettoyer d'éventuels marqueurs précédents
+    document.querySelectorAll('[data-maxence-card-idx]').forEach((el) => {
+      el.removeAttribute('data-maxence-card-idx');
+    });
+
+    const anchors = Array.from(document.querySelectorAll('a[href]'));
+    const seen = new Set();
+    const cards = [];
+
+    for (const a of anchors) {
+      if (!isIndividualListingHref(a.href)) continue;
+      const canon = canonicalizeListingUrl(a.href);
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+
+      const container =
+        a.closest('article, [data-testid*="card" i], [data-qa-id="aditem_container"], [class*="ClassifiedCard" i], [class*="Card" i], li') || a;
+      // Repérer l'élément qui affiche le prix sur la carte (pour le surligner au moment du clic)
+      let priceEl = a;
+      let priceText = '';
+      const priceNodes = container.querySelectorAll('span, div, p, strong, a');
+      for (const node of priceNodes) {
+        if (node.children.length > 2) continue;
+        const t = (node.innerText || '').trim();
+        if (/^[1-9]\d{1,2}(?:[\s\u00A0\u202F.]\d{3})+\s*€$/.test(t)) {
+          priceEl = node;
+          priceText = t;
+          break;
+        }
+      }
+
+      const idx = cards.length;
+      priceEl.setAttribute('data-maxence-card-idx', String(idx));
+      cards.push({ idx, url: canon, priceText });
+    }
+
+    const nextCtrl = findNextPageControl();
+    return {
+      captcha: false,
+      cards,
+      hasNextPage: Boolean(nextCtrl),
+      nextPageHref: nextCtrl?.href || null,
+    };
+  }
+
+  function renderCrawlHud(hud) {
+    const existing = document.getElementById('maxence-immo-crawl-hud');
+    if (!hud || hud.hide) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    let host = existing;
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'maxence-immo-crawl-hud';
+      host.style.cssText = 'position:fixed;bottom:18px;left:18px;z-index:2147483647;';
+      host.attachShadow({ mode: 'open' });
+      document.documentElement.appendChild(host);
+    }
+
+    const isCaptcha = hud.status === 'paused_captcha';
+    const isPaused = hud.status === 'paused' || isCaptcha;
+    const accent = isCaptcha ? '#E5A50A' : hud.status === 'completed' ? '#2EC27E' : '#DFB675';
+    const label = isCaptcha
+      ? 'VÉRIFICATION HUMAINE REQUISE'
+      : hud.status === 'paused'
+        ? 'COLLECTE EN PAUSE'
+        : hud.status === 'completed'
+          ? 'COLLECTE TERMINÉE'
+          : 'COLLECTE ASSISTÉE EN COURS';
+
+    host.shadowRoot.innerHTML = `
+      <style>
+        .hud{font-family:-apple-system,Segoe UI,sans-serif;background:#101E30;color:#F6F5F0;padding:12px 15px;border-radius:12px;border-left:4px solid ${accent};box-shadow:0 14px 34px rgba(0,0,0,0.34);width:360px;font-size:12.5px;line-height:1.4;}
+        .top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;}
+        .kicker{font-size:10.5px;font-weight:800;letter-spacing:0.06em;color:${accent};}
+        .count{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:rgba(255,255,255,0.1);padding:2px 7px;border-radius:99px;}
+        .msg{color:#CBD5E1;font-size:12px;margin-bottom:9px;}
+        .btns{display:flex;gap:8px;}
+        button{border:none;border-radius:7px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer;}
+        .btn-resume{background:#2EC27E;color:#101E30;}
+        .btn-pause{background:rgba(255,255,255,0.14);color:#fff;}
+        .btn-stop{background:#C8323B;color:#fff;margin-left:auto;}
+      </style>
+      <div class="hud">
+        <div class="top">
+          <span class="kicker">${label}</span>
+          <span class="count">${hud.captured_count || 0}/${hud.max_listings || 20} · P.${hud.current_page || 1}/${hud.max_pages || 1}</span>
+        </div>
+        <div class="msg">${hud.current_action || ''}</div>
+        <div class="btns">
+          ${
+            isPaused
+              ? `<button class="btn-resume" id="hud-resume">Reprendre</button>`
+              : `<button class="btn-pause" id="hud-pause">Pause</button>`
+          }
+          <button class="btn-stop" id="hud-stop">Arrêter</button>
+        </div>
+      </div>
+    `;
+
+    host.shadowRoot.getElementById('hud-resume')?.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'CRAWL_HUD_ACTION', action: 'resume' });
+    });
+    host.shadowRoot.getElementById('hud-pause')?.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'CRAWL_HUD_ACTION', action: 'pause' });
+    });
+    host.shadowRoot.getElementById('hud-stop')?.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'CRAWL_HUD_ACTION', action: 'stop' });
+    });
+  }
+
+  async function captureDetailForCrawl() {
+    if (detectCaptchaOnPage()) {
+      return { captcha: true, captured: false };
+    }
+    // Défilement doux pour déclencher le chargement paresseux de la section "Quartier" (adresse exacte)
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    if (maxScroll > 200) {
+      window.scrollTo({ top: Math.round(maxScroll * 0.45), behavior: 'smooth' });
+      await new Promise((r) => setTimeout(r, 650));
+      window.scrollTo({ top: Math.round(maxScroll * 0.72), behavior: 'smooth' });
+      await new Promise((r) => setTimeout(r, 850));
+    } else {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+
+    if (detectCaptchaOnPage()) {
+      return { captcha: true, captured: false };
+    }
+
+    const payload = extractListingFromPage();
+    if (!payload) {
+      return { captcha: false, captured: false, reason: 'Annonce incomplète ou non exploitable' };
+    }
+
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
+        if (chrome.runtime.lastError || !resp?.ok) {
+          resolve({
+            captcha: false,
+            captured: false,
+            reason: resp?.error || chrome.runtime.lastError?.message || 'Erreur ingestion',
+          });
+          return;
+        }
+        showFloatingBadge(resp.data);
+        resolve({
+          captcha: false,
+          captured: true,
+          title: resp.data?.listing?.title || payload.title,
+          score: resp.data?.listing?.score?.total ?? null,
+        });
+      });
+    });
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'FORCE_CAPTURE') {
       scanAndCapture(true);
       sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === 'CRAWL_HUD_UPDATE') {
+      renderCrawlHud(msg.hud);
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === 'CRAWL_SCAN_SEARCH_PAGE') {
+      (async () => {
+        if (msg.hud) renderCrawlHud(msg.hud);
+        if (detectCaptchaOnPage()) {
+          sendResponse({ captcha: true, cards: [], hasNextPage: false });
+          return;
+        }
+        // Léger scroll pour charger les cartes visibles sur la page de résultats
+        window.scrollTo({ top: 400, behavior: 'smooth' });
+        await new Promise((r) => setTimeout(r, 550));
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        await new Promise((r) => setTimeout(r, 350));
+        sendResponse(extractSearchResultCards());
+      })();
+      return true;
+    }
+    if (msg?.type === 'CRAWL_HIGHLIGHT_CARD') {
+      if (msg.hud) renderCrawlHud(msg.hud);
+      const target = document.querySelector(`[data-maxence-card-idx="${msg.idx}"]`);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const prevOutline = target.style.outline;
+        const prevRadius = target.style.borderRadius;
+        target.style.outline = '3px solid #DFB675';
+        target.style.borderRadius = '6px';
+        setTimeout(() => {
+          target.style.outline = prevOutline;
+          target.style.borderRadius = prevRadius;
+        }, 1600);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === 'CRAWL_GO_NEXT_PAGE') {
+      const nextCtrl = findNextPageControl();
+      if (!nextCtrl) {
+        sendResponse({ clicked: false, href: null });
+        return;
+      }
+      nextCtrl.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const href = nextCtrl.href;
+      setTimeout(() => {
+        try {
+          nextCtrl.el.click();
+        } catch (_) {}
+      }, 250);
+      sendResponse({ clicked: true, href });
+      return;
+    }
+    if (msg?.type === 'CRAWL_CAPTURE_DETAIL') {
+      if (msg.hud) renderCrawlHud(msg.hud);
+      captureDetailForCrawl().then((res) => sendResponse(res));
+      return true;
     }
   });
 

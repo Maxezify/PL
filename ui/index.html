@@ -81,7 +81,7 @@
         <div class="engine-pill">
           <span class="status-dot ok" id="sse-dot"></span>
           <div>
-            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.3</span></div>
+            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.4</span></div>
             <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
           </div>
         </div>
@@ -208,19 +208,37 @@
         <header class="view-header">
           <div>
             <h1>Recherches optimisées (SeLoger, Bien'ici, Leboncoin)</h1>
-            <p class="view-lead">Liens pré-filtrés sur votre enveloppe La Banque Postale, 1 chambre / T2 et vos meilleures gares Est parisien · Ouverture directe dans votre navigateur Chrome</p>
+            <p class="view-lead">Liens pré-filtrés sur votre enveloppe La Banque Postale, 1 chambre / T2 et vos meilleures gares Est parisien · Collecte assistée ou ouverture manuelle</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-secondary" data-jump="finance">Ajuster mon budget LBP</button>
-            <button class="btn btn-primary" id="btn-hero-open-seloger-top">Ouvrir sur SeLoger ↗</button>
+            <button class="btn btn-primary" id="btn-hero-open-seloger-top">Rechercher sur SeLoger</button>
           </div>
         </header>
 
+        <div id="crawl-live-banner" class="crawl-live-banner hidden">
+          <div class="crawl-live-top">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="tag tag-info" id="crawl-status-tag">Collecte en cours</span>
+              <strong id="crawl-live-title">Collecte assistée</strong>
+              <span class="mono" id="crawl-live-counts" style="font-size:12px;color:var(--ink-secondary);">0/20 · Page 1/2</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm hidden" id="btn-crawl-resume">Reprendre</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-crawl-pause">Pause</button>
+              <button type="button" class="btn btn-danger btn-sm" id="btn-crawl-stop">Arrêter</button>
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-crawl-view-listings" data-jump="listings">Voir les annonces →</button>
+            </div>
+          </div>
+          <div class="crawl-live-action" id="crawl-live-action">Initialisation…</div>
+          <div class="progress-track small" style="margin:8px 0 0;"><div class="progress-fill" id="crawl-progress-fill"></div></div>
+        </div>
+
         <div class="extension-tip-banner">
           <div>
-            <strong>Astuce workflow :</strong> basculez votre <strong>Extension Web Chrome</strong> sur <strong>ON</strong> avant de cliquer sur un lien. Chaque annonce que vous consulterez sur SeLoger, Bien'ici ou Leboncoin sera analysée automatiquement (ADEME DPE, trajet piéton IGN, mensualité LBP) dans cette fenêtre.
+            <strong>Collecte assistée (Extension Web Chrome v0.2.4) :</strong> en mode <strong>Collecte auto</strong>, cliquer sur <em>Rechercher sur…</em> ouvre une <strong>fenêtre dédiée Chrome</strong>, parcourt les annonces une par une (avec pause automatique si un CAPTCHA apparaît), passe à la page suivante puis ferme la fenêtre automatiquement à la fin.
           </div>
-          <button class="btn btn-secondary btn-sm" data-jump="extension">Voir le jeton</button>
+          <button class="btn btn-secondary btn-sm" data-jump="extension">Extension Chrome</button>
         </div>
 
         <div class="panel">
@@ -256,6 +274,44 @@
                 <button class="pill" data-preset="m1">Métro 1 (Vincennes / St-Mandé)</button>
                 <button class="pill" data-preset="m15_sud">GPE M15 Sud (2027)</button>
                 <button class="pill" data-preset="custom">Personnalisée</button>
+              </div>
+            </div>
+
+            <div class="search-control-group full-span">
+              <span class="search-control-label">4. Action au clic sur « Rechercher sur… »</span>
+              <div class="crawl-config-bar">
+                <div class="filter-group" id="search-launch-mode-pills">
+                  <button type="button" class="pill active" data-launch-mode="auto">Collecte assistée (fenêtre auto)</button>
+                  <button type="button" class="pill" data-launch-mode="manual">Ouverture manuelle simple ↗</button>
+                </div>
+                <div class="crawl-config-options" id="crawl-config-options">
+                  <label class="crawl-inline-field">
+                    <span>Max annonces</span>
+                    <select id="crawl-max-listings" class="select-compact">
+                      <option value="10">10</option>
+                      <option value="20" selected>20</option>
+                      <option value="35">35</option>
+                      <option value="50">50</option>
+                    </select>
+                  </label>
+                  <label class="crawl-inline-field">
+                    <span>Max pages</span>
+                    <select id="crawl-max-pages" class="select-compact">
+                      <option value="1">1 page</option>
+                      <option value="2" selected>2 pages</option>
+                      <option value="3">3 pages</option>
+                      <option value="5">5 pages</option>
+                    </select>
+                  </label>
+                  <label class="crawl-inline-check">
+                    <input type="checkbox" id="crawl-close-when-done" checked />
+                    <span>Fermer la fenêtre à la fin</span>
+                  </label>
+                  <label class="crawl-inline-check">
+                    <input type="checkbox" id="crawl-skip-known" checked />
+                    <span>Ignorer déjà capturées</span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -494,7 +550,7 @@
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h2>Téléchargement &amp; Mise à jour automatique</h2>
-                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.3</span>
+                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.4</span>
               </div>
               <p class="panel-sub" id="ext-status-sub">
                 Maxence-Immo maintient automatiquement le dossier de l'extension à jour sur votre PC à chaque mise à jour de l'application (et sur demande depuis GitHub).

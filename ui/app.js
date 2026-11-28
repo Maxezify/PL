@@ -14,7 +14,9 @@
     searchMode: 'all',
     searchNegoPct: 5,
     searchPreset: 'top_budget',
+    searchLaunchMode: 'auto',
     searchCustomStationIds: [],
+    activeCrawl: null,
     activeDossierPath: null,
     lastUpdateInfo: null,
     extStatus: null,
@@ -1935,6 +1937,109 @@
     }
   }
 
+  /* ==================== COLLECTE ASSISTÉE (CONTRÔLEUR UI) ==================== */
+  function renderCrawlBanner(job) {
+    const banner = $('#crawl-live-banner');
+    if (!banner || !job) return;
+    state.activeCrawl = job;
+    banner.classList.remove('hidden', 'captcha', 'done');
+
+    const statusTag = $('#crawl-status-tag');
+    const titleEl = $('#crawl-live-title');
+    const countsEl = $('#crawl-live-counts');
+    const actionEl = $('#crawl-live-action');
+    const fillEl = $('#crawl-progress-fill');
+    const btnResume = $('#btn-crawl-resume');
+    const btnPause = $('#btn-crawl-pause');
+    const btnStop = $('#btn-crawl-stop');
+    const btnView = $('#btn-crawl-view-listings');
+
+    const isCaptcha = job.status === 'paused_captcha';
+    const isPaused = job.status === 'paused' || isCaptcha;
+    const isDone = job.status === 'completed' || job.status === 'stopped' || job.status === 'error';
+
+    if (isCaptcha) {
+      banner.classList.add('captcha');
+      statusTag.className = 'tag tag-warn';
+      statusTag.textContent = 'CAPTCHA / Vérification humaine';
+    } else if (job.status === 'completed') {
+      banner.classList.add('done');
+      statusTag.className = 'tag tag-ok';
+      statusTag.textContent = 'Terminée';
+    } else if (job.status === 'stopped' || job.status === 'error') {
+      statusTag.className = 'tag tag-neutral';
+      statusTag.textContent = job.status === 'error' ? 'Erreur' : 'Arrêtée';
+    } else if (job.status === 'paused') {
+      statusTag.className = 'tag tag-warn';
+      statusTag.textContent = 'En pause';
+    } else {
+      statusTag.className = 'tag tag-info';
+      statusTag.textContent = 'En cours';
+    }
+
+    titleEl.textContent = `Collecte ${job.portal || 'portail'}`;
+    countsEl.textContent = `${job.captured_count || 0}/${job.max_listings || 20} capturées · ${job.skipped_count || 0} ignorées · Page ${job.current_page || 1}/${job.max_pages || 1}`;
+    actionEl.textContent = job.current_action || '';
+
+    const pct = job.status === 'completed'
+      ? 100
+      : Math.min(98, Math.round(((job.captured_count || 0) / Math.max(1, job.max_listings || 20)) * 100));
+    fillEl.style.width = `${pct}%`;
+
+    btnResume.classList.toggle('hidden', !isPaused);
+    btnPause.classList.toggle('hidden', isPaused || isDone);
+    btnStop.classList.toggle('hidden', isDone);
+    btnView.classList.toggle('hidden', !isDone && (job.captured_count || 0) === 0);
+  }
+
+  async function startAssistedCrawl(url, portalLabel = 'Portail') {
+    const maxListings = Number($('#crawl-max-listings')?.value || 20);
+    const maxPages = Number($('#crawl-max-pages')?.value || 2);
+    const closeWhenDone = Boolean($('#crawl-close-when-done')?.checked ?? true);
+    const skipKnown = Boolean($('#crawl-skip-known')?.checked ?? true);
+
+    try {
+      const res = await api('/api/crawl/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          url,
+          portal: portalLabel,
+          max_listings: maxListings,
+          max_pages: maxPages,
+          close_when_done: closeWhenDone,
+          skip_known: skipKnown,
+        }),
+      });
+      if (res?.job) {
+        renderCrawlBanner(res.job);
+      }
+      toast(`Collecte assistée lancée sur ${portalLabel} (nouvelle fenêtre Chrome)…`, 'ok');
+    } catch (err) {
+      toast(`Impossible de lancer la collecte : ${err.message}`, 'error');
+    }
+  }
+
+  function launchSearchUrl(url, portalLabel) {
+    if (state.searchLaunchMode === 'auto') {
+      startAssistedCrawl(url, portalLabel);
+    } else {
+      openPortalUrl(url, portalLabel);
+    }
+  }
+
+  async function controlActiveCrawl(action) {
+    if (!state.activeCrawl?.id) return;
+    try {
+      const updated = await api(`/api/crawl/${encodeURIComponent(state.activeCrawl.id)}/control`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      renderCrawlBanner(updated);
+    } catch (err) {
+      toast(`Contrôle collecte : ${err.message}`, 'error');
+    }
+  }
+
   /* ==================== SSE TEMPS RÉEL (EXTENSION WEB CHROME → APP WINDOWS) ==================== */
   function connectSse() {
     const es = new EventSource('/api/events');
@@ -1956,6 +2061,15 @@
             'ok'
           );
           await loadBootstrap();
+        } else if (msg.kind === 'crawl_status') {
+          const prevStatus = state.activeCrawl?.status;
+          renderCrawlBanner(msg.payload);
+          if (msg.payload.status === 'paused_captcha' && prevStatus !== 'paused_captcha') {
+            toast('Vérification humaine détectée : complétez-la dans Chrome puis cliquez sur « Reprendre ».', 'info');
+          } else if (msg.payload.status === 'completed' && prevStatus !== 'completed') {
+            toast(msg.payload.current_action || 'Collecte assistée terminée !', 'ok');
+            await loadBootstrap();
+          }
         } else if (msg.kind === 'isochrone_progress') {
           const p = msg.payload;
           $('#iso-progress-wrap').classList.remove('hidden');
@@ -2080,12 +2194,25 @@
       })
     );
 
+    $$('#search-launch-mode-pills .pill').forEach((p) =>
+      p.addEventListener('click', () => {
+        $$('#search-launch-mode-pills .pill').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        state.searchLaunchMode = p.dataset.launchMode;
+        renderSearchView();
+      })
+    );
+
+    $('#btn-crawl-pause')?.addEventListener('click', () => controlActiveCrawl('pause'));
+    $('#btn-crawl-resume')?.addEventListener('click', () => controlActiveCrawl('resume'));
+    $('#btn-crawl-stop')?.addEventListener('click', () => controlActiveCrawl('stop'));
+
     $('#btn-hero-open-seloger-top').addEventListener('click', () => {
       if (!state.data) return;
       const minM2 = Math.max(20, Math.round(state.data.profile.min_surface_m2 || 35));
       const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
       const ops = getSelectedSearchOpportunities();
-      openPortalUrl(buildSelogerUrl(ops, budget.maxPrice, minM2), 'SeLoger (multi-communes)');
+      launchSearchUrl(buildSelogerUrl(ops, budget.maxPrice, minM2), 'SeLoger (multi-communes)');
     });
 
     $$('#listings-status-filters .pill').forEach((p) =>
