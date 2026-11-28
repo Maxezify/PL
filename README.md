@@ -1,6 +1,6 @@
 # Maxence-Immo
 
-Application de bureau Windows native (Rust + Tauri v2) et extension Helium (Chrome Manifest V3) conçues pour optimiser votre premier achat immobilier en **Est parisien** (**1 chambre**, **≤ 10 min à pied réels** du **RER A** ou du **Grand Paris Express**) avec accompagnement complet pour votre financement **La Banque Postale**.
+Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (Manifest V3 — compatible Chrome, Helium, Edge, Brave) conçues pour optimiser votre premier achat immobilier en **Est parisien** (**1 chambre**, **≤ 10 min à pied réels** du **RER A** ou du **Grand Paris Express**) avec accompagnement complet pour votre financement **La Banque Postale**.
 
 ## Fonctionnalités clés
 
@@ -11,8 +11,8 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Helium (Chro
   - **Dossier Emprunteur LBP imprimable / PDF** + **Checklist interactive des 11 pièces justificatives**.
 - **Carte stratégique Est Parisien (44 gares)** :
   - RER A Est (22 gares) + Grand Paris Express Est (**M15 Sud 2027**, **M15 Est ~2031**, **M16 2028–2029**), mettant en avant les **3 pôles d'interconnexion** (*Val de Fontenay*, *Saint-Maur – Créteil*, *Noisy-Champs*).
-  - **Isochrones piétons réels IGN BD TOPO®** mis en cache localement + classement des gares par m² achetables selon votre budget.
-- **Extension navigateur Helium (Interrupteur ON/OFF)** :
+  - Fond de carte officiel **Plan IGN v2** (sans clé API) + **Satellite IGN** + **OpenStreetMap**, avec **isochrones piétons réels IGN BD TOPO®** mis en cache localement.
+- **Extension Web Chrome (Interrupteur ON/OFF)** :
   - Lorsqu'elle est sur **ON**, capture automatiquement les annonces consultées (SeLoger, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs & BRS), affiche un bandeau de score discret sur la page et pousse l'annonce en direct dans la fenêtre Windows.
   - Résolution d'adresse à 4 niveaux (**IGN BAN** + croisement **ADEME DPE `dpe03existant`** + **Géorisques PPRI Marne/Seine**).
 - **Sauvegarde portable complète (.json)** :
@@ -23,10 +23,10 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Helium (Chro
 1. **Application Windows (`Maxence-Immo`)** :
    - Ouvrez l'onglet **Actions** de ce dépôt GitHub → cliquez sur le dernier workflow **Build Maxence-Immo** → téléchargez l'artefact **`Maxence-Immo-Windows-x64`**.
    - Lancez **`Maxence-Immo_0.1.0_x64-setup.exe`** (ou le `.msi`). Aucun autre logiciel (ni Rust, ni base de données) n'est requis.
-2. **Extension Helium (ON/OFF)** :
-   - Décompressez `maxence-immo-helium-extension.zip` dans un dossier fixe (ex. `Documents\Maxence-Immo-Extension`).
-   - Dans Helium, ouvrez `chrome://extensions`, activez le **Mode développeur**, cliquez sur **Charger l'extension non empaquetée** et sélectionnez ce dossier.
-   - Copiez le **jeton local** affiché dans l'onglet *Extension Helium* de Maxence-Immo et collez-le dans le popup de l'extension.
+2. **Extension Web Chrome (ON/OFF)** :
+   - Décompressez `maxence-immo-chrome-extension.zip` dans un dossier fixe (ex. `Documents\Maxence-Immo-Extension`).
+   - Dans votre navigateur (Chrome / Helium / Edge / Brave), ouvrez `chrome://extensions`, activez le **Mode développeur**, cliquez sur **Charger l'extension non empaquetée** et sélectionnez ce dossier.
+   - Copiez le **jeton local** affiché dans l'onglet *Extension Web Chrome* de Maxence-Immo et collez-le dans le popup de l'extension.
 
 ## Développement / Tests locaux
 

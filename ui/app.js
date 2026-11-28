@@ -177,7 +177,7 @@
       $('#overview-top-listings').innerHTML = `
         <div class="empty-state" style="padding:28px 12px;">
           <h3>Aucune annonce capturée pour le moment</h3>
-          <p>Activez votre extension <strong>Helium (ON)</strong> en naviguant ou cliquez sur <strong>« Ajouter une annonce »</strong>.</p>
+          <p>Activez votre <strong>extension Web Chrome (ON)</strong> en naviguant ou cliquez sur <strong>« Ajouter une annonce »</strong>.</p>
         </div>
       `;
     } else {
@@ -503,7 +503,7 @@
       listEl.innerHTML = `
         <div class="panel empty-state">
           <h3>Aucune annonce dans cette vue</h3>
-          <p>Capturez des biens via l'extension Helium ou cliquez sur <strong>« Importer un exemple »</strong>.</p>
+          <p>Capturez des biens via l'extension Web Chrome ou cliquez sur <strong>« Importer un exemple »</strong>.</p>
         </div>
       `;
       $('#listing-detail').innerHTML = `
@@ -709,11 +709,11 @@
           </label>
           <label class="field">
             <span>Charges copro (€ / mois)</span>
-            <input type="number" name="monthly_copro_charges" value="${l.monthly_copro_charges ?? ''}" placeholder="Ex : 150" />
+            <input type="number" step="0.01" name="monthly_copro_charges" value="${l.monthly_copro_charges ?? ''}" placeholder="Ex : 150.50" />
           </label>
           <label class="field">
             <span>Taxe foncière (€ / an)</span>
-            <input type="number" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950" />
+            <input type="number" step="0.01" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
           </label>
         </div>
         <label class="field" style="margin-top:10px;">
@@ -972,7 +972,7 @@
     }
   }
 
-  /* ==================== SSE TEMPS RÉEL (HELIUM → APP WINDOWS) ==================== */
+  /* ==================== SSE TEMPS RÉEL (EXTENSION WEB CHROME → APP WINDOWS) ==================== */
   function connectSse() {
     const es = new EventSource('/api/events');
     es.onopen = () => {
@@ -1007,6 +1007,10 @@
         }
       } catch (_) {}
     };
+  }
+
+  function decStr(v) {
+    return String(v ?? '0').trim().replace(',', '.');
   }
 
   /* ==================== EVENTS & INIT ==================== */
@@ -1063,25 +1067,25 @@
       const payload = {
         ...state.data.profile,
         display_name: fd.get('display_name'),
-        monthly_net_before_tax: String(fd.get('monthly_net_before_tax')),
-        total_savings: String(fd.get('total_savings')),
-        safety_cushion: String(fd.get('safety_cushion')),
-        existing_monthly_debt: String(fd.get('existing_monthly_debt')),
-        current_rent: String(fd.get('current_rent')),
+        monthly_net_before_tax: decStr(fd.get('monthly_net_before_tax')),
+        total_savings: decStr(fd.get('total_savings')),
+        safety_cushion: decStr(fd.get('safety_cushion')),
+        existing_monthly_debt: decStr(fd.get('existing_monthly_debt')),
+        current_rent: decStr(fd.get('current_rent')),
         age_bracket: fd.get('age_bracket'),
         household_size: Number(fd.get('household_size')),
-        rfr_n_minus_2: rfrRaw ? String(rfrRaw) : null,
+        rfr_n_minus_2: rfrRaw ? decStr(rfrRaw) : null,
         private_sector_action_logement: e.target.private_sector_action_logement.checked,
         is_first_time_buyer: e.target.is_first_time_buyer.checked,
         target_duration_years: Number(fd.get('target_duration_years')),
-        lbp_nominal_rate_pct: String(fd.get('lbp_nominal_rate_pct')),
-        insurance_rate_pct: String(fd.get('insurance_rate_pct')),
-        delegation_insurance_rate_pct: String(fd.get('delegation_insurance_rate_pct')),
-        lbp_dossier_fees: String(fd.get('lbp_dossier_fees')),
+        lbp_nominal_rate_pct: decStr(fd.get('lbp_nominal_rate_pct')),
+        insurance_rate_pct: decStr(fd.get('insurance_rate_pct')),
+        delegation_insurance_rate_pct: decStr(fd.get('delegation_insurance_rate_pct')),
+        lbp_dossier_fees: decStr(fd.get('lbp_dossier_fees')),
         guarantee_type: fd.get('guarantee_type'),
         max_walk_minutes: Number(fd.get('max_walk_minutes')),
-        walking_speed_kmh: Number(fd.get('walking_speed_kmh')),
-        min_surface_m2: Number(fd.get('min_surface_m2')),
+        walking_speed_kmh: Number(decStr(fd.get('walking_speed_kmh'))),
+        min_surface_m2: Number(decStr(fd.get('min_surface_m2'))),
       };
       try {
         state.data = await api('/api/profile', { method: 'PUT', body: JSON.stringify(payload) });

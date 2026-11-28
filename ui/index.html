@@ -59,7 +59,7 @@
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/><circle cx="12" cy="12" r="3.5"/></svg>
           </span>
-          <span>Extension Helium</span>
+          <span>Extension Web Chrome</span>
         </button>
 
         <button class="nav-item" data-view="backup" id="nav-backup">
@@ -120,7 +120,7 @@
             <div class="panel-head">
               <div>
                 <h2>Annonces prioritaires</h2>
-                <p class="panel-sub">Capturées depuis Helium ou ajoutées manuellement</p>
+                <p class="panel-sub">Capturées depuis l'extension Web Chrome ou ajoutées manuellement</p>
               </div>
               <button class="btn-link" data-jump="listings">Tout voir →</button>
             </div>
@@ -206,7 +206,7 @@
           <div class="listing-detail" id="listing-detail">
             <div class="empty-state">
               <h3>Sélectionnez une annonce</h3>
-              <p>Activez l'interrupteur <strong>ON</strong> de votre extension Helium pendant vos recherches ou cliquez sur « Ajouter une annonce » pour lancer l'analyse complète (ADEME, IGN, DVF, LBP).</p>
+              <p>Activez l'interrupteur <strong>ON</strong> de votre extension Web Chrome pendant vos recherches ou cliquez sur « Ajouter une annonce » pour lancer l'analyse complète (ADEME, IGN, DVF, LBP).</p>
             </div>
           </div>
         </div>
@@ -242,26 +242,26 @@
               </label>
               <label class="field">
                 <span>Revenu mensuel net avant impôt (€)</span>
-                <input type="number" step="50" min="0" name="monthly_net_before_tax" required />
+                <input type="number" step="0.01" min="0" name="monthly_net_before_tax" required />
                 <small>Moyenne des 3 derniers bulletins (« Net à payer avant IR », fixe + 13e mois lissé ; hors primes exceptionnelles)</small>
               </label>
               <label class="field">
                 <span>Épargne totale disponible (€)</span>
-                <input type="number" step="500" min="0" name="total_savings" required />
+                <input type="number" step="0.01" min="0" name="total_savings" required />
                 <small>Livret A, LDDS, PEL, PEE, épargne mobilisable</small>
               </label>
               <label class="field">
                 <span>Épargne de précaution à conserver (€)</span>
-                <input type="number" step="500" min="0" name="safety_cushion" required />
+                <input type="number" step="0.01" min="0" name="safety_cushion" required />
                 <small>Matelas gardé sur vos comptes après l'achat</small>
               </label>
               <label class="field">
                 <span>Crédits en cours (€ / mois)</span>
-                <input type="number" step="10" min="0" name="existing_monthly_debt" required />
+                <input type="number" step="0.01" min="0" name="existing_monthly_debt" required />
               </label>
               <label class="field">
                 <span>Loyer actuel charges comprises (€ / mois)</span>
-                <input type="number" step="10" min="0" name="current_rent" required />
+                <input type="number" step="0.01" min="0" name="current_rent" required />
                 <small>Montant total payé au propriétaire (loyer + charges) — sert au calcul du saut de charge LBP</small>
               </label>
               <label class="field">
@@ -286,7 +286,7 @@
             <div class="form-grid-2">
               <label class="field">
                 <span>Revenu Fiscal de Référence N-2 (€)</span>
-                <input type="number" step="500" min="0" name="rfr_n_minus_2" placeholder="Ex : 34000" />
+                <input type="number" step="0.01" min="0" name="rfr_n_minus_2" placeholder="Ex : 34000" />
                 <small>1re page de votre dernier avis d'imposition (Zone A : PTZ ≤ 49 k€, BRS ≤ 38 884 €)</small>
               </label>
               <label class="field checkbox-field">
@@ -311,7 +311,7 @@
               </label>
               <label class="field">
                 <span>Taux nominal LBP (%)</span>
-                <input type="number" step="0.05" min="0.5" max="7" name="lbp_nominal_rate_pct" required />
+                <input type="number" step="0.01" min="0.5" max="7" name="lbp_nominal_rate_pct" required />
               </label>
               <label class="field">
                 <span>Assurance groupe CNP (%)</span>
@@ -323,7 +323,7 @@
               </label>
               <label class="field">
                 <span>Frais de dossier LBP (€)</span>
-                <input type="number" step="100" min="0" name="lbp_dossier_fees" required />
+                <input type="number" step="0.01" min="0" name="lbp_dossier_fees" required />
               </label>
               <label class="field">
                 <span>Garantie</span>
@@ -336,7 +336,7 @@
               </label>
               <label class="field">
                 <span>Marche max (minutes)</span>
-                <input type="number" min="5" max="15" name="max_walk_minutes" required />
+                <input type="number" step="1" min="5" max="15" name="max_walk_minutes" required />
               </label>
               <label class="field">
                 <span>Vitesse de marche (km/h)</span>
@@ -344,7 +344,7 @@
               </label>
               <label class="field">
                 <span>Surface T2 min (m²)</span>
-                <input type="number" step="1" min="20" max="70" name="min_surface_m2" required />
+                <input type="number" step="0.01" min="20" max="70" name="min_surface_m2" required />
               </label>
             </div>
           </form>
@@ -377,19 +377,19 @@
         </div>
       </section>
 
-      <!-- ==================== VUE 5 : EXTENSION HELIUM ==================== -->
+      <!-- ==================== VUE 5 : EXTENSION WEB CHROME ==================== -->
       <section class="view" id="view-extension">
         <header class="view-header">
           <div>
-            <h1>Extension Helium (Interrupteur ON/OFF)</h1>
-            <p class="view-lead">Capturez automatiquement vos annonces pendant votre navigation — zéro scraping serveur, zéro CAPTCHA</p>
+            <h1>Extension Web Chrome (Interrupteur ON/OFF)</h1>
+            <p class="view-lead">Capturez automatiquement vos annonces pendant votre navigation (Chrome, Helium, Edge, Brave) — zéro scraping serveur, zéro CAPTCHA</p>
           </div>
         </header>
 
         <div class="split-2col">
           <div class="panel">
             <h2>1. Jeton de connexion local</h2>
-            <p class="panel-sub">Ce code secret empêche tout site externe d'accéder à Maxence-Immo. Collez-le une seule fois dans le popup de votre extension Helium.</p>
+            <p class="panel-sub">Ce code secret empêche tout site externe d'accéder à Maxence-Immo. Collez-le une seule fois dans le popup de votre extension Web Chrome.</p>
             <div class="token-box">
               <code class="mono" id="local-token-display">MI-…</code>
               <button class="btn btn-primary" id="btn-copy-token">Copier le jeton</button>
@@ -398,12 +398,12 @@
               <span>Endpoint local :</span> <code class="mono" id="local-endpoint-display">http://127.0.0.1:8787</code>
             </div>
 
-            <h2 style="margin-top:24px;">2. Installation dans Helium (30 secondes)</h2>
+            <h2 style="margin-top:24px;">2. Installation dans votre navigateur Chrome (30 secondes)</h2>
             <ol class="steps-list">
-              <li>Ouvrez <code class="mono">chrome://extensions</code> dans Helium.</li>
+              <li>Ouvrez <code class="mono">chrome://extensions</code> dans votre navigateur (Chrome, Helium, Edge ou Brave).</li>
               <li>Activez le <strong>Mode développeur</strong> (bouton en haut à droite).</li>
               <li>Cliquez sur <strong>Charger l'extension non empaquetée</strong> et sélectionnez le dossier <code class="mono">extension/</code>.</li>
-              <li>Cliquez sur l'icône <strong>Maxence-Immo</strong> dans la barre Helium, collez le jeton ci-dessus et basculez l'interrupteur sur <strong>ON</strong>.</li>
+              <li>Cliquez sur l'icône <strong>Maxence-Immo</strong> dans la barre d'extensions, collez le jeton ci-dessus et basculez l'interrupteur sur <strong>ON</strong>.</li>
             </ol>
           </div>
 
@@ -413,7 +413,7 @@
               <li><strong>Interrupteur ON / OFF instantané :</strong> lorsqu'il est sur OFF, l'extension ne lit strictement aucune page.</li>
               <li><strong>Détection automatique SPA :</strong> compatible SeLoger, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs &amp; OFS BRS.</li>
               <li><strong>Enrichissement temps réel :</strong> dès que vous ouvrez une annonce, Maxence-Immo tente la résolution d'adresse <strong>ADEME DPE</strong>, calcule le <strong>trajet piéton IGN</strong>, l'écart <strong>DVF</strong> et votre <strong>mensualité LBP</strong>.</li>
-              <li><strong>Bandeau discret sur la page :</strong> affiche le score /100 et le verdict directement dans Helium tout en ajoutant la fiche en direct dans cette fenêtre Windows.</li>
+              <li><strong>Bandeau discret sur la page :</strong> affiche le score /100 et le verdict directement dans le navigateur tout en ajoutant la fiche en direct dans cette fenêtre Windows.</li>
             </ul>
             <div class="demo-callout">
               <div>
@@ -488,19 +488,19 @@
               </label>
               <label class="field">
                 <span>Plafond RFR BRS 1 pers. (€)</span>
-                <input type="number" step="100" name="brs_rfr_cap_1p" required />
+                <input type="number" step="0.01" name="brs_rfr_cap_1p" required />
               </label>
               <label class="field">
                 <span>Plafond RFR BRS 2 pers. (€)</span>
-                <input type="number" step="100" name="brs_rfr_cap_2p" required />
+                <input type="number" step="0.01" name="brs_rfr_cap_2p" required />
               </label>
               <label class="field">
                 <span>Action Logement max (€)</span>
-                <input type="number" step="1000" name="action_logement_max_eur" required />
+                <input type="number" step="0.01" name="action_logement_max_eur" required />
               </label>
               <label class="field">
                 <span>Reste à vivre min. 1 pers. IDF (€)</span>
-                <input type="number" step="50" name="min_reste_a_vivre_1p" required />
+                <input type="number" step="0.01" name="min_reste_a_vivre_1p" required />
               </label>
             </div>
           </form>
@@ -537,11 +537,11 @@
           </label>
           <label class="field">
             <span>Prix FAI / Promoteur (€)</span>
-            <input type="number" step="500" min="30000" name="price" placeholder="225000" required />
+            <input type="number" step="0.01" min="30000" name="price" placeholder="225000" required />
           </label>
           <label class="field">
             <span>Surface Carrez (m²)</span>
-            <input type="number" step="0.5" min="15" name="surface_m2" placeholder="41" required />
+            <input type="number" step="0.01" min="15" name="surface_m2" placeholder="41.50" required />
           </label>
           <label class="field">
             <span>Commune</span>
@@ -569,11 +569,11 @@
           </label>
           <label class="field">
             <span>Conso DPE (kWh/m²/an — aide matching ADEME)</span>
-            <input type="number" name="dpe_kwh" placeholder="Ex : 214" />
+            <input type="number" step="0.1" name="dpe_kwh" placeholder="Ex : 214" />
           </label>
           <label class="field">
             <span>GES (kg CO₂/m²/an)</span>
-            <input type="number" name="ges_kg" placeholder="Ex : 24" />
+            <input type="number" step="0.1" name="ges_kg" placeholder="Ex : 24" />
           </label>
           <label class="field">
             <span>N° DPE ADEME (13 car., si connu)</span>
@@ -585,11 +585,11 @@
           </label>
           <label class="field">
             <span>Charges copro (€ / mois)</span>
-            <input type="number" name="monthly_copro_charges" placeholder="145" />
+            <input type="number" step="0.01" name="monthly_copro_charges" placeholder="145.50" />
           </label>
           <label class="field">
             <span>Taxe foncière (€ / an)</span>
-            <input type="number" name="annual_property_tax" placeholder="950" />
+            <input type="number" step="0.01" name="annual_property_tax" placeholder="950.00" />
           </label>
           <label class="field span-2">
             <span>Lien URL de l'annonce</span>
