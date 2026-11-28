@@ -1523,8 +1523,17 @@
       </div>
 
       <form class="detail-section" id="patch-listing-form">
-        <h3>Suivi personnel &amp; Charges réelles</h3>
+        <h3>Suivi personnel, Type d'opération &amp; Charges réelles</h3>
         <div class="form-grid-3">
+          <label class="field">
+            <span>Type d'opération (frais notaire / PTZ)</span>
+            <select name="property_type">
+              <option value="ancien" ${l.property_type === 'ancien' ? 'selected' : ''}>Ancien (DMTO primo 5,81 %)</option>
+              <option value="neuf_vefa" ${l.property_type === 'neuf_vefa' ? 'selected' : ''}>Neuf VEFA (+ PTZ 0 %)</option>
+              <option value="neuf_tva55" ${l.property_type === 'neuf_tva55' ? 'selected' : ''}>Neuf TVA 5,5 % (ANRU/GPE)</option>
+              <option value="neuf_brs" ${l.property_type === 'neuf_brs' ? 'selected' : ''}>Bail Réel Solidaire (BRS)</option>
+            </select>
+          </label>
           <label class="field">
             <span>Statut</span>
             <select name="status">
@@ -1543,13 +1552,24 @@
             <span>Taxe foncière (€ / an)</span>
             <input type="number" step="0.01" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
           </label>
+          <label class="field">
+            <span>Redevance BRS (€ / mois)</span>
+            <input type="number" step="0.01" name="monthly_brs_fee" value="${l.monthly_brs_fee ?? ''}" placeholder="Si BRS (ex : 65.00)" />
+          </label>
+          <label class="field">
+            <span>Commune / Code postal</span>
+            <div style="display:flex;gap:6px;">
+              <input type="text" name="commune" value="${esc(l.commune)}" placeholder="Commune" style="flex:1;min-width:0;" />
+              <input type="text" name="postal_code" value="${esc(l.postal_code)}" placeholder="93100" maxlength="5" style="width:74px;" />
+            </div>
+          </label>
         </div>
         <label class="field" style="margin-top:10px;">
           <span>Notes de visite / appel</span>
           <textarea name="user_notes" rows="3" placeholder="Exposition, calme, état chaudière, marge de négociation…">${esc(l.user_notes)}</textarea>
         </label>
         <div style="margin-top:10px;">
-          <button type="submit" class="btn btn-primary btn-sm">Enregistrer le suivi</button>
+          <button type="submit" class="btn btn-primary btn-sm">Enregistrer &amp; Recalculer LBP</button>
         </div>
       </form>
     `;
@@ -1603,16 +1623,21 @@
       const fd = new FormData(e.target);
       const copro = fd.get('monthly_copro_charges');
       const tax = fd.get('annual_property_tax');
+      const brsFee = fd.get('monthly_brs_fee');
       await api(`/api/listings/${l.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          property_type: fd.get('property_type'),
           status: fd.get('status'),
           user_notes: fd.get('user_notes'),
-          monthly_copro_charges: copro ? String(copro) : null,
-          annual_property_tax: tax ? String(tax) : null,
+          monthly_copro_charges: copro ? decStr(copro) : null,
+          annual_property_tax: tax ? decStr(tax) : null,
+          monthly_brs_fee: brsFee ? decStr(brsFee) : null,
+          commune: fd.get('commune') || null,
+          postal_code: fd.get('postal_code') || null,
         }),
       });
-      toast('Suivi mis à jour et coût mensuel recalculé', 'ok');
+      toast('Annonce mise à jour et plan LBP recalculé !', 'ok');
       await loadBootstrap();
     });
   }
@@ -2244,6 +2269,23 @@
         closeManual();
         closeDossierModal();
         closeUpdateModal();
+      }
+    });
+
+    $('#btn-reclassify-listings')?.addEventListener('click', async () => {
+      const btn = $('#btn-reclassify-listings');
+      btn.disabled = true;
+      btn.textContent = 'Nettoyage…';
+      try {
+        const res = await api('/api/listings/reclassify-all', { method: 'POST' });
+        state.data = res.bootstrap;
+        renderAll();
+        toast(res.message || 'Annonces nettoyées et reclassifiées !', 'ok');
+      } catch (err) {
+        toast(`Reclassification impossible : ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Nettoyer / Reclassifier';
       }
     });
 

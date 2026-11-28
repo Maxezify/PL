@@ -146,6 +146,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/weights", put(api_update_weights))
         .route("/api/stations/sync-isochrones", post(api_sync_isochrones))
         .route("/api/listings/ingest", post(api_ingest_listing))
+        .route("/api/listings/reclassify-all", post(api_reclassify_all_listings))
         .route("/api/listings/:id", patch(api_patch_listing).delete(api_delete_listing))
         .route("/api/listings/:id/resolve-address", post(api_resolve_listing_address))
         .route("/api/listings/:id/lbp-dossier", get(api_property_dossier))
@@ -427,6 +428,377 @@ struct IngestResponse {
     listing: Listing,
 }
 
+fn strip_renovation_false_positives(raw: &str) -> String {
+    let mut s = raw.to_lowercase();
+    for phrase in [
+        "entièrement rénové à neuf",
+        "entierement renove a neuf",
+        "entièrement refait à neuf",
+        "entierement refait a neuf",
+        "refait à neuf",
+        "refaite à neuf",
+        "refaits à neuf",
+        "refait a neuf",
+        "rénové à neuf",
+        "rénovée à neuf",
+        "renove a neuf",
+        "renovée à neuf",
+        "remis à neuf",
+        "remise à neuf",
+        "remis a neuf",
+        "comme neuf",
+        "état neuf",
+        "etat neuf",
+        "à neuf",
+        "a neuf",
+    ] {
+        s = s.replace(phrase, " ");
+    }
+    s
+}
+
+fn contains_ascii_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(word) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right_idx = abs + wlen;
+        let right_ok = right_idx >= bytes.len() || !bytes[right_idx].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + wlen;
+    }
+    false
+}
+
+/// Déduit ou affine le type d'opération (`NeufBrs`, `NeufTva55`, `NeufVefa`, `Ancien`)
+/// à partir du titre, de la description, de l'URL et de l'année de livraison, en ignorant
+/// les faux positifs de type « refait à neuf » / « rénové à neuf ».
+pub fn infer_property_type_from_text(
+    current: maxence_immo_domain::PropertyType,
+    title: &str,
+    description: &str,
+    url: Option<&str>,
+    source_portal: &str,
+    construction_year: Option<u16>,
+) -> maxence_immo_domain::PropertyType {
+    use maxence_immo_domain::PropertyType;
+
+    let clean_text = strip_renovation_false_positives(&format!("{} {}", title, description));
+    let low_url = url.unwrap_or("").to_lowercase();
+    let low_portal = source_portal.to_lowercase();
+    let combined = format!("{} {} {}", clean_text, low_url, low_portal);
+
+    // 1. BRS (toujours prioritaire)
+    if current == PropertyType::NeufBrs
+        || combined.contains("bail réel solidaire")
+        || combined.contains("bail reel solidaire")
+        || combined.contains("organisme foncier solidaire")
+        || combined.contains("redevance foncière")
+        || combined.contains("redevance fonciere")
+        || combined.contains("coopfonciere")
+        || contains_ascii_word(&combined, "brs")
+    {
+        return PropertyType::NeufBrs;
+    }
+
+    // 2. TVA 5,5 % réduite
+    if current == PropertyType::NeufTva55
+        || combined.contains("tva 5,5")
+        || combined.contains("tva 5.5")
+        || combined.contains("tva à 5,5")
+        || combined.contains("tva a 5,5")
+        || combined.contains("tva réduite")
+        || combined.contains("tva reduite")
+        || combined.contains("zone anru")
+    {
+        return PropertyType::NeufTva55;
+    }
+
+    if current == PropertyType::NeufVefa {
+        return PropertyType::NeufVefa;
+    }
+
+    // 3. Neuf / VEFA / Première occupation / Promoteur
+    let is_new_url = low_url.contains("selogerneuf")
+        || low_portal.contains("seloger neuf")
+        || low_url.contains("/neuf/")
+        || low_url.contains("/programme")
+        || low_url.contains("nexity.fr")
+        || low_url.contains("bouygues-immobilier")
+        || low_url.contains("kaufmanbroad")
+        || low_url.contains("cogedim")
+        || low_url.contains("vinci-immobilier")
+        || low_url.contains("eiffage-immobilier");
+
+    let new_markers = [
+        "• neuf",
+        "· neuf",
+        "- neuf",
+        "– neuf",
+        "appartement neuf",
+        "logement neuf",
+        "programme neuf",
+        "immobilier neuf",
+        "achat neuf",
+        "bien neuf",
+        "immeuble neuf",
+        "résidence neuve",
+        "residence neuve",
+        "construction neuve",
+        "première occupation",
+        "premiere occupation",
+        "vente en l'état futur",
+        "vente en l'etat futur",
+        "frais de notaire réduits",
+        "frais de notaire reduits",
+        "frais de notaire offerts",
+        "livraison 202",
+        "livraison 203",
+        "livraison t1",
+        "livraison t2",
+        "livraison t3",
+        "livraison t4",
+        "re 2020",
+        "re2020",
+        "prix direct promoteur",
+        "éligible ptz",
+        "eligible ptz",
+        "éligible au ptz",
+        "eligible au ptz",
+    ];
+
+    let is_new_text = new_markers.iter().any(|m| clean_text.contains(m))
+        || contains_ascii_word(&clean_text, "vefa")
+        || contains_ascii_word(&clean_text, "promoteur");
+
+    if is_new_url || is_new_text || construction_year.map_or(false, |y| y >= 2025) {
+        return PropertyType::NeufVefa;
+    }
+
+    PropertyType::Ancien
+}
+
+fn commune_for_postal_code(postal_code: &str) -> Option<&'static str> {
+    match postal_code.trim() {
+        "75011" => Some("Paris 11e"),
+        "75012" => Some("Paris 12e"),
+        "75019" => Some("Paris 19e"),
+        "75020" => Some("Paris 20e"),
+        "93100" => Some("Montreuil"),
+        "93110" => Some("Rosny-sous-Bois"),
+        "93130" => Some("Noisy-le-Sec"),
+        "93160" => Some("Noisy-le-Grand"),
+        "93170" => Some("Bagnolet"),
+        "93230" => Some("Romainville"),
+        "93260" => Some("Les Lilas"),
+        "93330" => Some("Neuilly-sur-Marne"),
+        "93360" => Some("Neuilly-Plaisance"),
+        "93460" => Some("Gournay-sur-Marne"),
+        "94000" => Some("Créteil"),
+        "94100" | "94210" => Some("Saint-Maur-des-Fossés"),
+        "94120" => Some("Fontenay-sous-Bois"),
+        "94130" => Some("Nogent-sur-Marne"),
+        "94140" => Some("Alfortville"),
+        "94160" => Some("Saint-Mandé"),
+        "94170" => Some("Le Perreux-sur-Marne"),
+        "94220" => Some("Charenton-le-Pont"),
+        "94300" => Some("Vincennes"),
+        "94340" => Some("Joinville-le-Pont"),
+        "94350" => Some("Villiers-sur-Marne"),
+        "94360" => Some("Bry-sur-Marne"),
+        "94370" => Some("Sucy-en-Brie"),
+        "94380" => Some("Bonneuil-sur-Marne"),
+        "94410" => Some("Saint-Maurice"),
+        "94420" => Some("Le Plessis-Trévise"),
+        "94430" => Some("Chennevières-sur-Marne"),
+        "94470" => Some("Boissy-Saint-Léger"),
+        "94490" => Some("Ormesson-sur-Marne"),
+        "94500" => Some("Champigny-sur-Marne"),
+        "94700" => Some("Maisons-Alfort"),
+        "77184" => Some("Émerainville"),
+        "77185" => Some("Lognes"),
+        "77186" => Some("Noisiel"),
+        "77200" => Some("Torcy"),
+        "77420" => Some("Champs-sur-Marne"),
+        "77500" => Some("Chelles"),
+        "77600" => Some("Bussy-Saint-Georges"),
+        "77700" => Some("Serris"),
+        _ => None,
+    }
+}
+
+fn is_valid_french_postal(code: &str) -> bool {
+    let trimmed = code.trim();
+    if trimmed.len() != 5 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(trimmed.parse::<u32>(), Ok(1000..=95999) | Ok(97100..=97699))
+}
+
+fn is_junk_commune_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.len() < 2 || trimmed.len() > 48 {
+        return true;
+    }
+    if trimmed.chars().any(|c| c.is_ascii_digit() || c == '€' || c == '/') {
+        return true;
+    }
+    let low = trimmed.to_lowercase();
+    [
+        "appartement",
+        "maison",
+        "vente",
+        "achat",
+        "à vendre",
+        "a vendre",
+        "première occupation",
+        "premiere occupation",
+        "île-de-france",
+        "ile-de-france",
+        "france",
+        "neuf",
+        "ancien",
+        "programme",
+        "pièce",
+        "piece",
+        "chambre",
+        "étage",
+        "etage",
+        "seloger",
+        "leboncoin",
+    ]
+    .iter()
+    .any(|bad| low == *bad || low.contains(bad))
+}
+
+fn extract_postal_from_url(url: &str) -> Option<String> {
+    let path = url.split('?').next().unwrap_or(url).split('#').next().unwrap_or(url);
+    for seg in path.split('/') {
+        if let Some((_, suffix)) = seg.rsplit_once('-') {
+            let digits: String = suffix.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if is_valid_french_postal(&digits) {
+                return Some(digits);
+            }
+        }
+    }
+    None
+}
+
+fn sanitize_commune_and_postal(
+    commune: &str,
+    postal_code: &str,
+    url: Option<&str>,
+) -> (String, String) {
+    let mut clean_postal = if is_valid_french_postal(postal_code) {
+        postal_code.trim().to_string()
+    } else {
+        String::new()
+    };
+
+    if clean_postal.is_empty()
+        || (is_junk_commune_name(commune) && commune_for_postal_code(&clean_postal).is_none())
+    {
+        if let Some(u) = url {
+            if let Some(p) = extract_postal_from_url(u) {
+                clean_postal = p;
+            }
+        }
+    }
+
+    let clean_commune = if is_junk_commune_name(commune) {
+        if let Some(mapped) = commune_for_postal_code(&clean_postal) {
+            mapped.to_string()
+        } else if !clean_postal.is_empty() {
+            clean_postal.clone()
+        } else {
+            commune.trim().to_string()
+        }
+    } else {
+        commune.trim().to_string()
+    };
+
+    (clean_commune, clean_postal)
+}
+
+fn clean_megatitle(
+    raw_title: &str,
+    property_type: maxence_immo_domain::PropertyType,
+    rooms: Option<u8>,
+    bedrooms: Option<u8>,
+    surface_m2: f64,
+    commune: &str,
+    postal_code: &str,
+) -> String {
+    let collapsed = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let low = collapsed.to_lowercase();
+    let bullet_count = collapsed.matches('•').count();
+    let looks_concatenated = collapsed.is_empty()
+        || collapsed.len() > 92
+        || low.contains("€/m²")
+        || low.contains("à partir de ")
+        || bullet_count >= 3
+        || (low.starts_with("appartement à vendre") && collapsed.contains('€'));
+
+    if !looks_concatenated {
+        return collapsed;
+    }
+
+    let type_tag = match property_type {
+        maxence_immo_domain::PropertyType::NeufBrs => "BRS",
+        maxence_immo_domain::PropertyType::NeufTva55 => "Neuf TVA 5,5 %",
+        maxence_immo_domain::PropertyType::NeufVefa => "Neuf",
+        maxence_immo_domain::PropertyType::Ancien => "Ancien",
+    };
+    let typo = match rooms {
+        Some(r) if r > 0 => format!("T{}", r),
+        _ => "Appartement".to_string(),
+    };
+    let ch = match bedrooms {
+        Some(b) => format!(" ({} ch.)", b),
+        None => String::new(),
+    };
+    let surf = if (surface_m2 - surface_m2.round()).abs() < 0.05 {
+        format!("{:.0} m²", surface_m2)
+    } else {
+        format!("{:.1} m²", surface_m2)
+    };
+    let loc = if !commune.trim().is_empty() && !is_junk_commune_name(commune) {
+        commune.trim()
+    } else {
+        postal_code.trim()
+    };
+    if loc.is_empty() {
+        format!("{} {} · {}{}", typo, type_tag, surf, ch)
+    } else {
+        format!("{} {} · {}{} — {}", typo, type_tag, surf, ch, loc)
+    }
+}
+
+fn canonicalize_listing_url(raw: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(raw.trim()) else {
+        return raw.trim().to_string();
+    };
+    parsed.set_fragment(None);
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if host.contains("seloger.com") && parsed.path().to_ascii_lowercase().contains("/annonce") {
+        parsed.set_query(None);
+    }
+    parsed.to_string()
+}
+
+fn property_type_specificity(pt: maxence_immo_domain::PropertyType) -> u8 {
+    match pt {
+        maxence_immo_domain::PropertyType::Ancien => 0,
+        maxence_immo_domain::PropertyType::NeufVefa => 1,
+        maxence_immo_domain::PropertyType::NeufTva55 => 2,
+        maxence_immo_domain::PropertyType::NeufBrs => 3,
+    }
+}
+
 async fn api_ingest_listing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -435,8 +807,46 @@ async fn api_ingest_listing(
     let expected = state.storage.get_local_token().map_err(internal_err)?;
     check_extension_token(&headers, &expected)?;
 
-    let payload: IngestListingPayload = serde_json::from_slice(&body)
+    let mut payload: IngestListingPayload = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("JSON invalide : {}", e)))?;
+
+    if let Some(u) = payload.url.as_deref() {
+        payload.url = Some(canonicalize_listing_url(u));
+    }
+
+    let is_manual = payload.source_portal.eq_ignore_ascii_case("Saisie manuelle");
+    if !is_manual {
+        payload.property_type = infer_property_type_from_text(
+            payload.property_type,
+            &payload.title,
+            payload.description.as_deref().unwrap_or(""),
+            payload.url.as_deref(),
+            &payload.source_portal,
+            payload.construction_year,
+        );
+    }
+
+    let (clean_commune, clean_postal) = sanitize_commune_and_postal(
+        &payload.commune,
+        &payload.postal_code,
+        payload.url.as_deref(),
+    );
+    payload.commune = clean_commune;
+    if !clean_postal.is_empty() {
+        payload.postal_code = clean_postal;
+    }
+
+    if !is_manual {
+        payload.title = clean_megatitle(
+            &payload.title,
+            payload.property_type,
+            payload.rooms,
+            payload.bedrooms,
+            payload.surface_m2,
+            &payload.commune,
+            &payload.postal_code,
+        );
+    }
 
     let profile = state.storage.get_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
@@ -478,12 +888,43 @@ async fn api_ingest_listing(
                 prev.alternate_urls.push(u.clone());
             }
         }
-        // Enrichissement des champs manquants si la nouvelle capture est plus riche
+        // Enrichissement des champs manquants ou moins précis si la nouvelle capture est meilleure
+        let mut geo_needs_refresh = false;
+        if property_type_specificity(payload.property_type) > property_type_specificity(prev.property_type) {
+            prev.property_type = payload.property_type;
+        }
+        if is_junk_commune_name(&prev.commune) && !is_junk_commune_name(&payload.commune) {
+            prev.commune = payload.commune.clone();
+            geo_needs_refresh = true;
+        }
+        let postal_improved = (!is_valid_french_postal(&prev.postal_code)
+            || (commune_for_postal_code(&prev.postal_code).is_none()
+                && commune_for_postal_code(&payload.postal_code).is_some()))
+            && is_valid_french_postal(&payload.postal_code);
+        if postal_improved {
+            prev.postal_code = payload.postal_code.clone();
+            if !is_junk_commune_name(&payload.commune) {
+                prev.commune = payload.commune.clone();
+            }
+            geo_needs_refresh = true;
+        }
+        if prev.title.len() > 92 || prev.title.contains("€/m²") {
+            prev.title = payload.title.clone();
+        }
+        if prev.dpe_letter.is_none() && payload.dpe_letter.is_some() {
+            prev.dpe_letter = payload.dpe_letter.as_ref().map(|s| s.trim().to_uppercase());
+        }
         if prev.dpe_kwh.is_none() && payload.dpe_kwh.is_some() {
             prev.dpe_kwh = payload.dpe_kwh;
         }
         if prev.ges_kg.is_none() && payload.ges_kg.is_some() {
             prev.ges_kg = payload.ges_kg;
+        }
+        if prev.rooms.is_none() && payload.rooms.is_some() {
+            prev.rooms = payload.rooms;
+        }
+        if prev.bedrooms.is_none() && payload.bedrooms.is_some() {
+            prev.bedrooms = payload.bedrooms;
         }
         if prev.monthly_copro_charges.is_none() && payload.monthly_copro_charges.is_some() {
             prev.monthly_copro_charges = payload.monthly_copro_charges;
@@ -491,8 +932,17 @@ async fn api_ingest_listing(
         if prev.annual_property_tax.is_none() && payload.annual_property_tax.is_some() {
             prev.annual_property_tax = payload.annual_property_tax;
         }
+        if prev.monthly_brs_fee.is_none() && payload.monthly_brs_fee.is_some() {
+            prev.monthly_brs_fee = payload.monthly_brs_fee;
+        }
         if prev.raw_address.is_none() && payload.raw_address.is_some() {
             prev.raw_address = payload.raw_address.clone();
+            geo_needs_refresh = true;
+        }
+        if prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact && payload.coord.is_some() {
+            geo_needs_refresh = true;
+        }
+        if geo_needs_refresh {
             prev.geo = resolve_listing_geo(
                 &state.http,
                 &payload,
@@ -611,6 +1061,118 @@ async fn api_ingest_listing(
     }))
 }
 
+#[derive(Serialize)]
+struct ReclassifyAllResponse {
+    bootstrap: BootstrapResponse,
+    updated_count: usize,
+    total_count: usize,
+    message: String,
+}
+
+async fn api_reclassify_all_listings(
+    State(state): State<AppState>,
+) -> Result<Json<ReclassifyAllResponse>, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let weights = state.storage.get_weights().map_err(internal_err)?;
+    let stations = state.build_stations_with_cache();
+    let listings = state.storage.list_listings().map_err(internal_err)?;
+    let total_count = listings.len();
+    let mut updated_count = 0usize;
+
+    for mut listing in listings {
+        let mut changed = false;
+
+        if let Some(u) = listing.url.as_deref() {
+            let canon = canonicalize_listing_url(u);
+            if canon != u {
+                listing.url = Some(canon);
+                changed = true;
+            }
+        }
+
+        let inferred_pt = infer_property_type_from_text(
+            listing.property_type,
+            &listing.title,
+            listing.description.as_deref().unwrap_or(""),
+            listing.url.as_deref(),
+            &listing.source_portal,
+            listing.construction_year,
+        );
+        if inferred_pt != listing.property_type {
+            listing.property_type = inferred_pt;
+            changed = true;
+        }
+
+        let (clean_commune, clean_postal) = sanitize_commune_and_postal(
+            &listing.commune,
+            &listing.postal_code,
+            listing.url.as_deref(),
+        );
+        if clean_commune != listing.commune && !clean_commune.is_empty() {
+            listing.commune = clean_commune;
+            changed = true;
+        }
+        if !clean_postal.is_empty() && clean_postal != listing.postal_code {
+            listing.postal_code = clean_postal;
+            changed = true;
+        }
+
+        let cleaned_title = clean_megatitle(
+            &listing.title,
+            listing.property_type,
+            listing.rooms,
+            listing.bedrooms,
+            listing.surface_m2,
+            &listing.commune,
+            &listing.postal_code,
+        );
+        if cleaned_title != listing.title {
+            listing.title = cleaned_title;
+            changed = true;
+        }
+
+        if changed {
+            updated_count += 1;
+            if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
+                if let Some(st) = stations.iter().find(|s| s.id == st_id) {
+                    listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
+                    listing.dvf_diff_pct = compute_dvf_diff_pct(
+                        listing.price,
+                        listing.surface_m2,
+                        st.median_t2_price_per_m2,
+                    );
+                }
+            }
+            let plan = compute_property_plan(&profile, &baremes, &listing);
+            listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
+            listing.financing = Some(plan);
+            listing.updated_at = Utc::now();
+            state.storage.upsert_listing(&listing).map_err(internal_err)?;
+        }
+    }
+
+    let Json(bootstrap) = api_bootstrap(State(state)).await?;
+    let message = if updated_count > 0 {
+        format!(
+            "{} annonce{} reclassifiée{} / nettoyée{} (Neuf/TVA/BRS, titres, communes & plans LBP recalculés) !",
+            updated_count,
+            if updated_count > 1 { "s" } else { "" },
+            if updated_count > 1 { "s" } else { "" },
+            if updated_count > 1 { "s" } else { "" }
+        )
+    } else {
+        "Toutes vos annonces sont déjà proprement classifiées et nettoyées.".to_string()
+    };
+
+    Ok(Json(ReclassifyAllResponse {
+        bootstrap,
+        updated_count,
+        total_count,
+        message,
+    }))
+}
+
 #[derive(Deserialize)]
 struct PatchListingRequest {
     status: Option<ListingStatus>,
@@ -620,6 +1182,9 @@ struct PatchListingRequest {
     monthly_brs_fee: Option<Decimal>,
     price: Option<Decimal>,
     property_type: Option<maxence_immo_domain::PropertyType>,
+    title: Option<String>,
+    commune: Option<String>,
+    postal_code: Option<String>,
 }
 
 async fn api_patch_listing(
@@ -660,6 +1225,15 @@ async fn api_patch_listing(
     }
     if let Some(pt) = req.property_type {
         listing.property_type = pt;
+    }
+    if let Some(t) = req.title.filter(|s| !s.trim().is_empty()) {
+        listing.title = t.trim().to_string();
+    }
+    if let Some(c) = req.commune.filter(|s| !s.trim().is_empty()) {
+        listing.commune = c.trim().to_string();
+    }
+    if let Some(cp) = req.postal_code.filter(|s| is_valid_french_postal(s)) {
+        listing.postal_code = cp.trim().to_string();
     }
 
     let profile = state.storage.get_profile().map_err(internal_err)?;
@@ -2262,5 +2836,73 @@ mod tests {
         );
         // Vérifie aussi la valeur CRC32 IEEE standard sur "123456789" (0xCBF43926)
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn classifies_neuf_brs_tva_and_cleans_seloger_scrapes() {
+        use maxence_immo_domain::PropertyType;
+
+        // Cas réel remonté par l'utilisateur : SeLoger "• neuf" classé à tort en Ancien
+        let seloger_title = "Appartement à vendre • neuf 161 767 € 161 767 € 4 494 €/m² À partir de 859 €/mois 2 pièces • 1 chambre • 36 m² • 5ème étage Petit Noisy, Noisy-le-Sec (9313";
+        let seloger_url = "https://www.seloger.com/annonce/achat/ile-de-france/seine-saint-denis-93/noisy-le-sec-93130/26X2U84VAQT3?serp_view=list&search=foo#ln=test";
+
+        let inferred = infer_property_type_from_text(
+            PropertyType::Ancien,
+            seloger_title,
+            "Première occupation, résidence RE 2020",
+            Some(seloger_url),
+            "SeLoger",
+            None,
+        );
+        assert_eq!(inferred, PropertyType::NeufVefa);
+
+        // Si TVA 5,5 % mentionnée dans la fiche -> NeufTva55
+        let inferred_tva = infer_property_type_from_text(
+            PropertyType::Ancien,
+            seloger_title,
+            "Éligible TVA 5,5 % en zone ANRU",
+            Some(seloger_url),
+            "SeLoger",
+            None,
+        );
+        assert_eq!(inferred_tva, PropertyType::NeufTva55);
+
+        // Faux positif ancien rénové : "refait à neuf" DOIT rester Ancien
+        let renovated = infer_property_type_from_text(
+            PropertyType::Ancien,
+            "T2 40 m² entièrement refait à neuf",
+            "Appartement rénové à neuf dans immeuble 1970",
+            Some("https://www.seloger.com/annonce/achat/ile-de-france/val-de-marne-94/vincennes-94300/ABC123"),
+            "SeLoger",
+            Some(1970),
+        );
+        assert_eq!(renovated, PropertyType::Ancien);
+
+        // Nettoyage URL canonique SeLoger (retire ?serp_view & #ln)
+        assert_eq!(
+            canonicalize_listing_url(seloger_url),
+            "https://www.seloger.com/annonce/achat/ile-de-france/seine-saint-denis-93/noisy-le-sec-93130/26X2U84VAQT3"
+        );
+
+        // Récupération commune/CP pollués ("Île-de-France" / "20120") depuis URL Montreuil
+        let (commune, cp) = sanitize_commune_and_postal(
+            "Île-de-France",
+            "20120",
+            Some("https://www.selogerneuf.com/annonces/neuf/programme/montreuil-93100/123456/"),
+        );
+        assert_eq!(commune, "Montreuil");
+        assert_eq!(cp, "93100");
+
+        // Nettoyage méga-titre SeLoger
+        let clean_title = clean_megatitle(
+            seloger_title,
+            PropertyType::NeufVefa,
+            Some(2),
+            Some(1),
+            36.0,
+            "Noisy-le-Sec",
+            "93130",
+        );
+        assert_eq!(clean_title, "T2 Neuf · 36 m² (1 ch.) — Noisy-le-Sec");
     }
 }

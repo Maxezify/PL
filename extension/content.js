@@ -6,10 +6,11 @@
   let enabled = false;
   let lastCapturedKey = null;
   let timer = null;
+  let retryTimer = null;
 
   const KNOWN_PORTALS = [
-    { host: 'seloger.com', name: 'SeLoger' },
     { host: 'selogerneuf.com', name: 'SeLoger Neuf' },
+    { host: 'seloger.com', name: 'SeLoger' },
     { host: 'bienici.com', name: "Bien'ici" },
     { host: 'leboncoin.fr', name: 'Leboncoin' },
     { host: 'pap.fr', name: 'PAP' },
@@ -25,13 +26,171 @@
     { host: 'bouygues-immobilier.com', name: 'Bouygues Immobilier' },
     { host: 'kaufmanbroad.fr', name: 'Kaufman & Broad' },
     { host: 'cogedim.com', name: 'Cogedim' },
+    { host: 'vinci-immobilier.com', name: 'Vinci Immobilier' },
+    { host: 'eiffage-immobilier.fr', name: 'Eiffage Immobilier' },
+    { host: 'icade-immobilier.com', name: 'Icade Immobilier' },
     { host: 'coopfonciere.com', name: 'Coop Foncière (BRS)' },
   ];
+
+  // Table de référence des communes cibles Est & Sud-Est parisien (nettoyage fiable)
+  const POSTAL_TO_COMMUNE = {
+    '75011': 'Paris 11e',
+    '75012': 'Paris 12e',
+    '75019': 'Paris 19e',
+    '75020': 'Paris 20e',
+    '93100': 'Montreuil',
+    '93110': 'Rosny-sous-Bois',
+    '93130': 'Noisy-le-Sec',
+    '93160': 'Noisy-le-Grand',
+    '93170': 'Bagnolet',
+    '93230': 'Romainville',
+    '93260': 'Les Lilas',
+    '93330': 'Neuilly-sur-Marne',
+    '93360': 'Neuilly-Plaisance',
+    '93460': 'Gournay-sur-Marne',
+    '94000': 'Créteil',
+    '94100': 'Saint-Maur-des-Fossés',
+    '94120': 'Fontenay-sous-Bois',
+    '94130': 'Nogent-sur-Marne',
+    '94140': 'Alfortville',
+    '94160': 'Saint-Mandé',
+    '94170': 'Le Perreux-sur-Marne',
+    '94210': 'Saint-Maur-des-Fossés',
+    '94220': 'Charenton-le-Pont',
+    '94300': 'Vincennes',
+    '94340': 'Joinville-le-Pont',
+    '94350': 'Villiers-sur-Marne',
+    '94360': 'Bry-sur-Marne',
+    '94370': 'Sucy-en-Brie',
+    '94380': 'Bonneuil-sur-Marne',
+    '94410': 'Saint-Maurice',
+    '94420': 'Le Plessis-Trévise',
+    '94430': 'Chennevières-sur-Marne',
+    '94470': 'Boissy-Saint-Léger',
+    '94490': 'Ormesson-sur-Marne',
+    '94500': 'Champigny-sur-Marne',
+    '94700': 'Maisons-Alfort',
+    '77184': 'Émerainville',
+    '77185': 'Lognes',
+    '77186': 'Noisiel',
+    '77200': 'Torcy',
+    '77420': 'Champs-sur-Marne',
+    '77500': 'Chelles',
+    '77600': 'Bussy-Saint-Georges',
+    '77700': 'Serris',
+  };
 
   function detectPortalName() {
     const h = window.location.hostname.toLowerCase();
     const match = KNOWN_PORTALS.find((p) => h.includes(p.host));
     return match ? match.name : h.replace(/^www\./, '');
+  }
+
+  function canonicalizeListingUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.toLowerCase();
+      u.hash = '';
+      if (host.includes('seloger.com') && /\/annonces?\//i.test(u.pathname)) {
+        u.search = '';
+        return u.toString();
+      }
+      if (host.includes('selogerneuf.com') || host.includes('bienici.com') || host.includes('leboncoin.fr')) {
+        for (const k of [...u.searchParams.keys()]) {
+          if (/^(utm_|fbclid|gclid|serp_view|search|ln|m|xtor|at_)/i.test(k)) {
+            u.searchParams.delete(k);
+          }
+        }
+        return u.toString();
+      }
+      return u.toString();
+    } catch (_) {
+      return rawUrl;
+    }
+  }
+
+  function isValidFrenchPostalCode(code) {
+    if (!/^\d{5}$/.test(String(code || ''))) return false;
+    const n = parseInt(code, 10);
+    return (n >= 1000 && n <= 95999) || (n >= 97100 && n <= 97699);
+  }
+
+  function isJunkCommune(name) {
+    const s = String(name || '').trim();
+    if (!s || s.length < 2 || s.length > 48) return true;
+    if (/\d|€|m²|\//.test(s)) return true;
+    const low = s.toLowerCase();
+    const blocked = [
+      'appartement',
+      'maison',
+      'studio',
+      'vente',
+      'achat',
+      'à vendre',
+      'a vendre',
+      'première occupation',
+      'premiere occupation',
+      'île-de-france',
+      'ile-de-france',
+      'france',
+      'neuf',
+      'ancien',
+      'programme',
+      'résidence',
+      'residence',
+      'pièce',
+      'piece',
+      'chambre',
+      'étage',
+      'etage',
+      'balcon',
+      'terrasse',
+      'parking',
+      'seloger',
+      'leboncoin',
+      'bienici',
+      'annonce',
+      'nouveauté',
+      'nouveaute',
+      'exclusivité',
+      'exclusivite',
+      'coup de coeur',
+      'à partir de',
+      'a partir de',
+    ];
+    return blocked.some((b) => low === b || low.includes(b));
+  }
+
+  function prettifyCommuneSlug(slug) {
+    const clean = String(slug || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^paris-(\d+)(?:er|e|eme|ème)?$/, (_, arr) => `paris ${arr}e`);
+    const smallWords = new Set(['de', 'du', 'des', 'le', 'la', 'les', 'sur', 'sous', 'en', 'aux', 'et']);
+    return clean
+      .split(/[\s\-]+/)
+      .filter(Boolean)
+      .map((w, idx) => (idx > 0 && smallWords.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join('-')
+      .replace(/^Paris-(\d+e)$/i, 'Paris $1')
+      .replace(/^Les-Lilas$/i, 'Les Lilas')
+      .replace(/^Le-Perreux/i, 'Le Perreux')
+      .replace(/^Le-Plessis/i, 'Le Plessis');
+  }
+
+  function extractLocationFromUrl(rawUrl) {
+    try {
+      const path = decodeURIComponent(new URL(rawUrl).pathname).toLowerCase();
+      // Ex: /annonce/achat/ile-de-france/seine-saint-denis-93/noisy-le-sec-93130/26X2U84VAQT3
+      // ou /recherche/achat/fontenay-sous-bois-94120/...
+      const m = path.match(/\/([a-zà-ÿ0-9\-]+)-(750\d{2}|9[1-5]\d{3}|77\d{3}|78\d{3}|[0-8]\d{4})(?:\/|$|\.htm)/i);
+      if (m && isValidFrenchPostalCode(m[2])) {
+        const postal_code = m[2];
+        const commune = POSTAL_TO_COMMUNE[postal_code] || prettifyCommuneSlug(m[1]);
+        return { postal_code, commune };
+      }
+    } catch (_) {}
+    return { postal_code: '', commune: '' };
   }
 
   function parseJsonLd() {
@@ -48,9 +207,221 @@
     return objects;
   }
 
+  function extractFromNextData() {
+    const out = {
+      price: null,
+      surface_m2: null,
+      rooms: null,
+      bedrooms: null,
+      postal_code: '',
+      commune: '',
+      district: '',
+      raw_address: null,
+      coord: null,
+      dpe_letter: null,
+      dpe_kwh: null,
+      ges_letter: null,
+      ges_kg: null,
+      is_new: false,
+      is_brs: false,
+      is_tva55: false,
+      delivery_text: '',
+      floor: null,
+      construction_year: null,
+      monthly_copro_charges: null,
+      annual_property_tax: null,
+      has_balcony: false,
+      has_elevator: null,
+      has_parking: false,
+      description: '',
+    };
+
+    const nextScript = document.getElementById('__NEXT_DATA__');
+    if (!nextScript || !nextScript.textContent) return out;
+    let root;
+    try {
+      root = JSON.parse(nextScript.textContent);
+    } catch (_) {
+      return out;
+    }
+
+    let nodesVisited = 0;
+    const MAX_NODES = 1400;
+
+    function visit(node, depth) {
+      if (!node || typeof node !== 'object' || depth > 9 || nodesVisited > MAX_NODES) return;
+      nodesVisited += 1;
+
+      if (Array.isArray(node)) {
+        if (node.length > 40) return;
+        for (const item of node) visit(item, depth + 1);
+        return;
+      }
+
+      // Prix
+      if (!out.price) {
+        const rawP =
+          node.price?.value ??
+          node.price?.amount ??
+          (typeof node.price === 'number' ? node.price : null) ??
+          (Array.isArray(node.price) && typeof node.price[0] === 'number' ? node.price[0] : null);
+        if (rawP && Number(rawP) >= 55000 && Number(rawP) <= 1200000) {
+          out.price = Math.round(Number(rawP));
+        }
+      }
+
+      // Surface
+      if (!out.surface_m2) {
+        const rawS = node.livingSpace ?? node.surfaceArea ?? node.surface ?? node.area?.value;
+        if (rawS && Number(rawS) >= 15 && Number(rawS) <= 180) {
+          out.surface_m2 = Number(rawS);
+        }
+      }
+
+      // Pièces / Chambres
+      if (!out.rooms && typeof (node.numberOfRooms ?? node.roomsQuantity ?? node.rooms) === 'number') {
+        const r = node.numberOfRooms ?? node.roomsQuantity ?? node.rooms;
+        if (r >= 1 && r <= 8) out.rooms = r;
+      }
+      if (out.bedrooms == null && typeof (node.numberOfBedrooms ?? node.bedroomsQuantity ?? node.bedrooms) === 'number') {
+        const b = node.numberOfBedrooms ?? node.bedroomsQuantity ?? node.bedrooms;
+        if (b >= 0 && b <= 6) out.bedrooms = b;
+      }
+
+      // Localisation
+      const zip = node.zipCode ?? node.postalCode ?? node.zipcode;
+      if (!out.postal_code && zip && isValidFrenchPostalCode(String(zip))) {
+        out.postal_code = String(zip);
+      }
+      const city = node.city ?? node.cityName ?? node.addressLocality;
+      if (!out.commune && typeof city === 'string' && !isJunkCommune(city)) {
+        out.commune = city.trim();
+      }
+      const district = node.district ?? node.districtName ?? node.quarter;
+      if (!out.district && typeof district === 'string' && district.trim().length >= 2 && district.trim().length <= 45) {
+        out.district = district.trim();
+      }
+      if (!out.raw_address && typeof node.street === 'string' && node.street.trim().length >= 4) {
+        out.raw_address = node.street.trim();
+      }
+
+      // Coordonnées GPS
+      const lat = node.latitude ?? node.lat;
+      const lon = node.longitude ?? node.lng ?? node.lon;
+      if (!out.coord && typeof lat === 'number' && typeof lon === 'number' && lat > 48.0 && lat < 49.5 && lon > 1.4 && lon < 3.6) {
+        out.coord = { lat, lon };
+      }
+
+      // Indicateurs Neuf / Première occupation / TVA / BRS
+      if (
+        node.isNew === true ||
+        node.isNewConstruction === true ||
+        node.isNewBuild === true ||
+        node.isFirstOccupation === true ||
+        node.firstOccupation === true ||
+        node.isProgram === true ||
+        /^(new|neuf|vefa|program|new_build)$/i.test(String(node.estateCondition || node.condition || node.buildingType || node.projectType || node.transactionType || ''))
+      ) {
+        out.is_new = true;
+      }
+      if (node.isBrs === true || /\bbrs\b|bail\s+r[ée]el\s+solidaire/i.test(String(node.ownershipType || node.legalStatus || ''))) {
+        out.is_brs = true;
+      }
+      if (node.reducedVat === true || node.isReducedVat === true || /5[.,]5/.test(String(node.vatRate || ''))) {
+        out.is_tva55 = true;
+      }
+
+      // DPE / GES
+      if (!out.dpe_letter && typeof (node.energyClass ?? node.dpeClass) === 'string') {
+        const l = String(node.energyClass ?? node.dpeClass).trim().toUpperCase();
+        if (/^[A-G]$/.test(l)) out.dpe_letter = l;
+      }
+      if (!out.dpe_kwh && typeof (node.energyValue ?? node.dpeValue) === 'number') {
+        const v = node.energyValue ?? node.dpeValue;
+        if (v >= 10 && v <= 900) out.dpe_kwh = v;
+      }
+      if (!out.ges_letter && typeof (node.gesClass ?? node.greenhouseGasClass) === 'string') {
+        const l = String(node.gesClass ?? node.greenhouseGasClass).trim().toUpperCase();
+        if (/^[A-G]$/.test(l)) out.ges_letter = l;
+      }
+      if (!out.ges_kg && typeof (node.gesValue ?? node.greenhouseGasValue) === 'number') {
+        const v = node.gesValue ?? node.greenhouseGasValue;
+        if (v >= 1 && v <= 300) out.ges_kg = v;
+      }
+
+      // Année de construction / livraison
+      const cy = node.constructionYear ?? node.yearOfConstruction ?? node.deliveryYear;
+      if (!out.construction_year && typeof cy === 'number' && cy >= 1850 && cy <= 2035) {
+        out.construction_year = cy;
+        if (cy >= 2025) out.is_new = true;
+      }
+
+      // Leboncoin attributes array: [{ key: 'immo_sell_type', value: 'new' }, ...]
+      if (typeof node.key === 'string' && node.value != null) {
+        const k = node.key.toLowerCase();
+        const v = String(node.value).toLowerCase();
+        const vl = String(node.value_label || '').toLowerCase();
+        if (k === 'immo_sell_type' && (v === 'new' || vl.includes('neuf'))) out.is_new = true;
+        if (k === 'square' && !out.surface_m2) {
+          const n = parseFloat(v);
+          if (n >= 15 && n <= 180) out.surface_m2 = n;
+        }
+        if (k === 'rooms' && !out.rooms) {
+          const n = parseInt(v, 10);
+          if (n >= 1 && n <= 8) out.rooms = n;
+        }
+        if (k === 'bedrooms' && out.bedrooms == null) {
+          const n = parseInt(v, 10);
+          if (n >= 0 && n <= 6) out.bedrooms = n;
+        }
+        if (k === 'energy_rate' && !out.dpe_letter && /^[a-g]$/.test(v)) out.dpe_letter = v.toUpperCase();
+        if (k === 'ges' && !out.ges_letter && /^[a-g]$/.test(v)) out.ges_letter = v.toUpperCase();
+      }
+
+      for (const val of Object.values(node)) {
+        if (val && typeof val === 'object') visit(val, depth + 1);
+      }
+    }
+
+    visit(root, 0);
+    return out;
+  }
+
+  function isSearchOrIndexPage(url, title, ldObjects) {
+    const lowUrl = String(url || '').toLowerCase();
+    const lowTitle = String(title || '').toLowerCase();
+
+    // 1. URLs explicites de pages de résultats de recherche (SeLoger AVIV, Leboncoin, Bien'ici, etc.)
+    if (/\/classified-search\b/i.test(lowUrl)) return true;
+    if (/\/(recherche|search|resultats)\b/i.test(lowUrl) && !/\/(annonce|ad|bien|detail)\b/i.test(lowUrl)) {
+      return true;
+    }
+    if (/\/list\.htm/i.test(lowUrl)) return true;
+    if (/selogerneuf\.com\/immobilier\/(achat|neuf)\//i.test(lowUrl) && !/\/annonces?\//i.test(lowUrl)) {
+      return true;
+    }
+
+    // 2. Titre typique d'une page de résultats ("1 185 appartements à vendre...", "42 annonces...")
+    if (/^\s*\d[\d\s\u00A0\u202F]*\s+(?:appartements|maisons|biens|annonces|programmes|logements|résultats|resultats)\b/i.test(lowTitle)) {
+      return true;
+    }
+    if (/^(?:achat|vente)\s+appartements?\s+[àa]\s+/i.test(lowTitle) && !/\d+\s*m²/i.test(lowTitle)) {
+      return true;
+    }
+
+    // 3. JSON-LD de type liste/recherche sans fiche individuelle
+    const hasSearchLd = ldObjects.some((o) => /SearchResultsPage|ItemList/i.test(String(o?.['@type'] || '')));
+    const hasSingleLd = ldObjects.some((o) =>
+      /RealEstateListing|Apartment|Residence|SingleFamilyResidence|Product|Offer/i.test(String(o?.['@type'] || ''))
+    );
+    if (hasSearchLd && !hasSingleLd) return true;
+
+    return false;
+  }
+
   function parseFrenchPrice(text) {
-    // Ex: "235 000 €", "235.000€", "235000 €"
-    const matches = [...text.matchAll(/\b([1-9]\d{1,2}(?:[\s\u00A0\u202F.]\d{3})+|\d{5,7})\s*€/g)];
+    // Ex: "161 767 €", "235.000€", "235000 €" — ignore €/m², €/mois, €/an
+    const matches = [...text.matchAll(/\b([1-9]\d{1,2}(?:[\s\u00A0\u202F.]\d{3})+|\d{5,7})\s*€(?!\s*\/\s*(?:m²|m2|mois|an))/gi)];
     for (const m of matches) {
       const n = parseInt(m[1].replace(/[^\d]/g, ''), 10);
       if (n >= 55000 && n <= 1200000) return n;
@@ -59,7 +430,7 @@
   }
 
   function parseSurface(text) {
-    const m = text.match(/\b(\d{2,3}(?:[.,]\d{1,2})?)\s*m²/i);
+    const m = text.match(/\b(\d{2,3}(?:[.,]\d{1,2})?)\s*m[²2](?!\w)/i);
     if (!m) return null;
     const v = parseFloat(m[1].replace(',', '.'));
     return v >= 15 && v <= 180 ? v : null;
@@ -77,118 +448,396 @@
     return null;
   }
 
-  function parsePostalAndCommune(text, ldObjects) {
-    for (const obj of ldObjects) {
-      const addr = obj?.address || obj?.itemOffered?.address;
-      if (addr?.postalCode && /^\d{5}$/.test(String(addr.postalCode))) {
+  function parseFloor(text) {
+    if (/\b(?:rez-de-chauss[ée]e|rdc)\b/i.test(text)) return 'RDC';
+    const m = text.match(/\b(\d{1,2})\s*(?:er|e|[èe]me)?\s*[ée]tage\b/i);
+    return m ? `${m[1]}e étage` : null;
+  }
+
+  function parseConstructionYear(text) {
+    const liv = text.match(/livraison[^0-9\n]{0,25}(202[5-9]|203\d)/i);
+    if (liv) return parseInt(liv[1], 10);
+    const built = text.match(/(?:ann[ée]e\s+de\s+construction|construit\s+en|construction\s*:?)\s*(18\d{2}|19\d{2}|20[0-3]\d)/i);
+    if (built) return parseInt(built[1], 10);
+    return null;
+  }
+
+  const AGENCY_ADDRESS_NOISE =
+    /si[èe]ge\s+social|agence|mandataire|rcs\b|siret|carte\s+pro|cpi\s*\d|m[ée]diateur|cnil|digital\s+classifieds|mentions\s+l[ée]gales|sas\s|sarl\s|eurl\s/i;
+
+  const STREET_REGEX =
+    /((?:\d{1,4}(?:\s*(?:bis|ter|quater|[a-z]|[-–]\s*\d{1,4}))?\s+)?(?:rue|avenue|av\.?|boulevard|bd\.?|all[ée]e|impasse|place|pl\.?|cours|quai|chemin|passage|square|sq\.?|villa|sentier|route|voie|esplanade|promenade|parvis|faubourg|cit[ée]|mail)\s+[A-Za-zÀ-ÿ0-9'’\-]+(?:\s+[A-Za-zÀ-ÿ0-9'’\-]+){0,6})\s*,?\s*((?:750\d{2}|9[1-5]\d{3}|77\d{3}|78\d{3}|(?:0[1-9]|[1-8]\d)\d{3}))(?:\s+([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\-]+(?:[\-\s][A-Za-zÀ-ÿ'’]+){0,3}))?/i;
+
+  function parseFrenchStreetAddress(bodyText, preferredPostal) {
+    // 1. Priorité maximale : bloc "Quartier" / "Localisation" / "Adresse" (SeLoger, SeLoger Neuf, Bien'ici)
+    const sectionMatch = bodyText.match(
+      /(?:^|\n)\s*(?:Quartier|Localisation|Adresse(?:\s+du\s+programme|\s+du\s+bien)?|Situation)\s*\n+((?:[^\n]*\n?){1,3})/i
+    );
+    if (sectionMatch) {
+      const block = sectionMatch[1]
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !AGENCY_ADDRESS_NOISE.test(l));
+      for (const line of block) {
+        const m = line.match(STREET_REGEX);
+        if (m && isValidFrenchPostalCode(m[2])) {
+          return {
+            raw_address: m[1].trim(),
+            postal_code: m[2],
+            commune: m[3] && !isJunkCommune(m[3]) ? m[3].trim() : POSTAL_TO_COMMUNE[m[2]] || '',
+          };
+        }
+      }
+    }
+
+    // 2. Sélecteurs DOM dédiés (microdata, testids SeLoger / Bien'ici / promoteurs)
+    const domNodes = document.querySelectorAll(
+      '[itemprop="streetAddress"], [data-testid*="address" i], [data-testid*="location" i], [class*="address" i]'
+    );
+    for (const node of domNodes) {
+      const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length > 150 || AGENCY_ADDRESS_NOISE.test(txt)) continue;
+      const m = txt.match(STREET_REGEX);
+      if (m && isValidFrenchPostalCode(m[2])) {
+        if (preferredPostal && m[2].slice(0, 2) !== preferredPostal.slice(0, 2)) continue;
         return {
-          postal_code: String(addr.postalCode),
-          commune: addr.addressLocality || '',
-          raw_address: addr.streetAddress || null,
+          raw_address: m[1].trim(),
+          postal_code: m[2],
+          commune: m[3] && !isJunkCommune(m[3]) ? m[3].trim() : POSTAL_TO_COMMUNE[m[2]] || '',
         };
       }
     }
-    // Recherche motif "Commune (94120)" ou "94120 Fontenay-sous-Bois"
-    const m1 = text.match(/([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zéèêàâçîïôùû'’\- ]{2,36})\s*\(?(750\d{2}|93\d{3}|94\d{3}|77\d{3}|\d{5})\)?/);
-    if (m1) {
-      return { postal_code: m1[2], commune: m1[1].trim(), raw_address: null };
+
+    // 3. Parcours ligne par ligne du texte complet (en écartant les pieds de page / adresses d'agence)
+    const lines = bodyText.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (line.length < 12 || line.length > 140) continue;
+      const prevLine = i > 0 ? lines[i - 1] : '';
+      if (AGENCY_ADDRESS_NOISE.test(line) || AGENCY_ADDRESS_NOISE.test(prevLine)) continue;
+      const m = line.match(STREET_REGEX);
+      if (m && isValidFrenchPostalCode(m[2])) {
+        if (preferredPostal && m[2] !== preferredPostal) continue;
+        return {
+          raw_address: m[1].trim(),
+          postal_code: m[2],
+          commune: m[3] && !isJunkCommune(m[3]) ? m[3].trim() : POSTAL_TO_COMMUNE[m[2]] || '',
+        };
+      }
     }
-    const m2 = text.match(/\b(750\d{2}|93\d{3}|94\d{3}|77\d{3})\s+([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zéèêàâçîïôùû'’\-]{2,30})/);
-    if (m2) {
-      return { postal_code: m2[1], commune: m2[2].trim(), raw_address: null };
-    }
-    return { postal_code: '', commune: '', raw_address: null };
+
+    return null;
   }
 
-  function parseDpeInfo(text) {
-    const kwhMatch = text.match(/\b(\d{2,3})\s*kWh(?:\s*ep)?\s*\/\s*m²/i);
-    const gesMatch = text.match(/\b(\d{1,3})\s*kg\s*(?:éq\.?\s*)?CO[2₂]\s*\/\s*m²/i);
+  function parsePostalAndCommune(headerText, fullBodyText, rawUrl, ldObjects, structured) {
+    let postal_code = '';
+    let commune = '';
+    let district = structured.district || '';
+    let raw_address = structured.raw_address || null;
+
+    // 1. JSON-LD
+    for (const obj of ldObjects) {
+      const addr = obj?.address || obj?.itemOffered?.address;
+      if (addr?.postalCode && isValidFrenchPostalCode(String(addr.postalCode))) {
+        postal_code = String(addr.postalCode);
+        if (addr.addressLocality && !isJunkCommune(addr.addressLocality)) {
+          commune = String(addr.addressLocality).trim();
+        }
+        if (!raw_address && addr.streetAddress) {
+          raw_address = String(addr.streetAddress).trim();
+        }
+        break;
+      }
+    }
+
+    // 2. __NEXT_DATA__
+    if (!postal_code && structured.postal_code) postal_code = structured.postal_code;
+    if (!commune && structured.commune && !isJunkCommune(structured.commune)) commune = structured.commune;
+
+    // 3. URL canonique (très fiable sur SeLoger : .../noisy-le-sec-93130/ID)
+    const fromUrl = extractLocationFromUrl(rawUrl);
+    if (!postal_code && fromUrl.postal_code) postal_code = fromUrl.postal_code;
+    if ((!commune || isJunkCommune(commune)) && fromUrl.commune) commune = fromUrl.commune;
+
+    // 4. Adresse exacte dans le bloc "Quartier" ou la fiche (ex : "36 rue Desgranges, 93100 Montreuil")
+    const streetHit = parseFrenchStreetAddress(fullBodyText, postal_code);
+    if (streetHit) {
+      if (!raw_address && streetHit.raw_address) raw_address = streetHit.raw_address;
+      if (!postal_code || (!POSTAL_TO_COMMUNE[postal_code] && POSTAL_TO_COMMUNE[streetHit.postal_code])) {
+        postal_code = streetHit.postal_code;
+      }
+      if ((!commune || isJunkCommune(commune)) && streetHit.commune) {
+        commune = streetHit.commune;
+      }
+    }
+
+    // 5. Motif explicite "Quartier, Commune (93130)" ou "Commune (93130)"
+    const parenMatch = headerText.match(
+      /([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\- ]{1,42})\s*\(\s*((?:0[1-9]|[1-8]\d|9[0-5])\d{3})\s*\)/
+    );
+    if (parenMatch && isValidFrenchPostalCode(parenMatch[2])) {
+      if (!postal_code) postal_code = parenMatch[2];
+      const beforeParen = parenMatch[1].trim();
+      const commaParts = beforeParen.split(',').map((s) => s.trim()).filter(Boolean);
+      const cityPart = commaParts[commaParts.length - 1];
+      if (commaParts.length >= 2 && !district) {
+        const qPart = commaParts[commaParts.length - 2].replace(/^.*(?:[ée]tage|m²|pi[èe]ces?|chambres?)\s*/i, '').trim();
+        if (qPart && !isJunkCommune(qPart)) district = qPart;
+      }
+      if ((!commune || isJunkCommune(commune)) && cityPart && !isJunkCommune(cityPart)) {
+        commune = cityPart;
+      }
+    }
+
+    // 6. Fallback strict "93130 Noisy-le-Sec" (sans jamais matcher un prix comme 165000 €)
+    if (!postal_code) {
+      const m2 = headerText.match(
+        /(?<!\d)(750\d{2}|9[1-5]\d{3}|77\d{3}|78\d{3})(?!\d)(?!\s*(?:€|eur|\/\s*m))\s+([A-ZÉÈÊÀÂÇÎÏÔÙÛ][A-Za-zÀ-ÿ'’\-]{2,32}(?:[\-\s][A-Za-zÀ-ÿ'’]{2,20}){0,3})/
+      );
+      if (m2 && isValidFrenchPostalCode(m2[1])) {
+        postal_code = m2[1];
+        const cand = m2[2].trim();
+        if ((!commune || isJunkCommune(commune)) && !isJunkCommune(cand)) {
+          commune = cand;
+        }
+      }
+    }
+
+    // 7. Dernier recours sur code postal isolé (ex : 93130) + dictionnaire IDF
+    if (!postal_code) {
+      const m3 = headerText.match(/(?<!\d)(750\d{2}|9[1-5]\d{3}|77\d{3}|78\d{3})(?!\d)(?!\s*(?:€|eur|\/\s*m))/);
+      if (m3 && isValidFrenchPostalCode(m3[1])) {
+        postal_code = m3[1];
+      }
+    }
+
+    // Nettoyage final garanti via POSTAL_TO_COMMUNE si commune absente ou polluée
+    if (postal_code && POSTAL_TO_COMMUNE[postal_code]) {
+      if (!commune || isJunkCommune(commune)) {
+        commune = POSTAL_TO_COMMUNE[postal_code];
+      }
+    } else if (isJunkCommune(commune)) {
+      commune = fromUrl.commune || '';
+    }
+
+    return { postal_code, commune, district, raw_address };
+  }
+
+  function parseDpeInfo(text, structured) {
+    const kwhMatch = text.match(/\b(\d{2,3})\s*kWh(?:\s*ep)?\s*\/\s*m[²2]/i);
+    const gesMatch = text.match(/\b(\d{1,3})\s*kg\s*(?:éq\.?\s*)?CO[2₂]\s*\/\s*m[²2]/i);
     const dpeNumMatch = text.match(/\b(\d{4}[A-Z]\d{7}[A-Z])\b/);
-    let letter = null;
-    const dpeLetMatch = text.match(/(?:DPE|Classe\s+[ée]nergie|[ÉE]nergie)\s*[:\-]?\s*([A-G])\b/i);
-    if (dpeLetMatch) letter = dpeLetMatch[1].toUpperCase();
-    else if (kwhMatch) {
-      const k = parseInt(kwhMatch[1], 10);
-      letter = k <= 70 ? 'A' : k <= 110 ? 'B' : k <= 180 ? 'C' : k <= 250 ? 'D' : k <= 330 ? 'E' : k <= 420 ? 'F' : 'G';
+    let letter = structured.dpe_letter || null;
+    if (!letter) {
+      const dpeLetMatch = text.match(/(?:DPE|Classe\s+[ée]nergie|Performance\s+[ée]nerg[ée]tique|[ÉE]nergie)\s*[:\-]?\s*([A-G])\b/i);
+      if (dpeLetMatch) letter = dpeLetMatch[1].toUpperCase();
+    }
+    const kwh = structured.dpe_kwh ?? (kwhMatch ? parseFloat(kwhMatch[1]) : null);
+    if (!letter && kwh != null) {
+      letter = kwh <= 70 ? 'A' : kwh <= 110 ? 'B' : kwh <= 180 ? 'C' : kwh <= 250 ? 'D' : kwh <= 330 ? 'E' : kwh <= 420 ? 'F' : 'G';
     }
     return {
       dpe_letter: letter,
-      dpe_kwh: kwhMatch ? parseFloat(kwhMatch[1]) : null,
-      ges_kg: gesMatch ? parseFloat(gesMatch[1]) : null,
+      dpe_kwh: kwh,
+      ges_letter: structured.ges_letter || null,
+      ges_kg: structured.ges_kg ?? (gesMatch ? parseFloat(gesMatch[1]) : null),
       dpe_number: dpeNumMatch ? dpeNumMatch[1] : null,
     };
   }
 
-  function detectPropertyType(text, url) {
-    const combined = `${text} ${url}`.toLowerCase();
-    if (combined.includes('bail réel solidaire') || /\bbrs\b/.test(combined)) return 'neuf_brs';
-    if (combined.includes('tva 5,5') || combined.includes('tva 5.5') || combined.includes('tva réduite')) return 'neuf_tva55';
-    if (combined.includes('vefa') || combined.includes('programme neuf') || combined.includes('selogerneuf') || combined.includes('livraison 202')) return 'neuf_vefa';
+  function stripRenovationFalsePositives(raw) {
+    return String(raw || '')
+      .toLowerCase()
+      .replace(/(?:^|[^a-zà-ÿ])(?:refaite?s?|r[ée]nov[ée]e?s?|remise?s?|enti[èe]rement\s+r[ée]nov[ée]e?s?|comme|[ée]tat)\s+[àa]?\s*neuf\b/gi, ' ')
+      .replace(/(?:^|[^a-zà-ÿ])[àa]\s+neuf\b/gi, ' ');
+  }
+
+  function detectPropertyType(fullText, title, url, structured, constructionYear) {
+    const cleanText = stripRenovationFalsePositives(`${title}\n${fullText}`);
+    const lowUrl = String(url || '').toLowerCase();
+    const combined = `${cleanText} ${lowUrl}`;
+
+    // 1. BRS (priorité maximale)
+    if (
+      structured.is_brs ||
+      combined.includes('bail réel solidaire') ||
+      combined.includes('bail reel solidaire') ||
+      combined.includes('organisme foncier solidaire') ||
+      combined.includes('redevance foncière') ||
+      combined.includes('redevance fonciere') ||
+      combined.includes('coopfonciere') ||
+      /\bbrs\b/.test(combined)
+    ) {
+      return 'neuf_brs';
+    }
+
+    // 2. TVA 5,5 % réduite (ANRU / QPV / GPE)
+    if (
+      structured.is_tva55 ||
+      /tva\s*(?:[àa]\s*)?5[.,]5\s*%?/.test(combined) ||
+      /tva\s+r[ée]duite/.test(combined) ||
+      /\bzone\s+anru\b/.test(combined)
+    ) {
+      return 'neuf_tva55';
+    }
+
+    // 3. Neuf / VEFA / Première occupation / Promoteur
+    const isNewUrl =
+      lowUrl.includes('selogerneuf') ||
+      /\/(neuf|programmes?-neufs?|programme)\b/.test(lowUrl) ||
+      /(nexity|bouygues-immobilier|kaufmanbroad|cogedim|vinci-immobilier|eiffage-immobilier|icade-immobilier|marignan|altarea|pichet|ogic)\./.test(lowUrl);
+
+    const isNewText =
+      /[•·|\-–]\s*neuf\b/.test(cleanText) ||
+      /\b(?:appartement|logement|programme|immobilier|achat|bien|immeuble|r[ée]sidence)\s+neuf\b/.test(cleanText) ||
+      /\b(?:construction|r[ée]sidence)\s+neuve\b/.test(cleanText) ||
+      /\bpremi[èe]re\s+occupation\b/.test(cleanText) ||
+      /\bvefa\b/.test(cleanText) ||
+      /vente\s+en\s+l['’][ée]tat\s+futur/.test(cleanText) ||
+      /frais\s+de\s+notaire\s+(?:r[ée]duits|offerts)/.test(cleanText) ||
+      /livraison\s*(?:pr[ée]vue\s*)?(?:en\s*|au\s*)?(?:t[1-4]|1er|2[èe]me|3[èe]me|4[èe]me|trimestre|202[5-9]|203\d)/.test(cleanText) ||
+      /\bre\s*2020\b/.test(cleanText) ||
+      /\bpromoteur\b/.test(cleanText) ||
+      /prix\s+direct\s+promoteur/.test(cleanText) ||
+      /[ée]ligible\s+(?:au\s+)?ptz\b/.test(cleanText);
+
+    if (structured.is_new || isNewUrl || isNewText || (constructionYear && constructionYear >= 2025)) {
+      return 'neuf_vefa';
+    }
+
     return 'ancien';
   }
 
+  function buildCleanTitle(rawTitle, meta) {
+    const cleaned = String(rawTitle || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s*[\-|•]\s*(?:SeLoger|SeLoger Neuf|Leboncoin|Bien'ici|PAP|Logic-Immo).*$/i, '')
+      .trim();
+
+    const looksConcatenated =
+      !cleaned ||
+      cleaned.length > 92 ||
+      /€\s*\/\s*m[²2]|à\s+partir\s+de\s+\d+|(\d[\d\s\u00A0\u202F]{3,}\s*€.*\1)/i.test(cleaned) ||
+      (cleaned.match(/•/g) || []).length >= 3;
+
+    if (!looksConcatenated) {
+      return cleaned;
+    }
+
+    const typeTag =
+      {
+        neuf_brs: 'BRS',
+        neuf_tva55: 'Neuf TVA 5,5 %',
+        neuf_vefa: 'Neuf',
+        ancien: 'Ancien',
+      }[meta.property_type] || '';
+
+    const typo = meta.rooms ? `T${meta.rooms}` : 'Appartement';
+    const surf = meta.surface_m2 ? `${meta.surface_m2} m²` : '';
+    const ch = meta.bedrooms != null ? ` (${meta.bedrooms} ch.)` : '';
+    const loc = meta.district && meta.commune && !meta.district.toLowerCase().includes(meta.commune.toLowerCase())
+      ? `${meta.district}, ${meta.commune}`
+      : meta.commune || meta.postal_code || '';
+
+    return `${typo} ${typeTag} · ${surf}${ch}${loc ? ` — ${loc}` : ''}`.replace(/\s+/g, ' ').trim();
+  }
+
   function extractListingFromPage() {
-    const url = window.location.href;
-    const h1 = document.querySelector('h1')?.innerText?.trim() || '';
+    const rawUrl = window.location.href;
+    const url = canonicalizeListingUrl(rawUrl);
+    const h1 = document.querySelector('h1')?.innerText?.replace(/\s+/g, ' ').trim() || '';
     const ogTitle = document.querySelector('meta[property="og:title"]')?.content?.trim() || '';
-    const title = (h1 || ogTitle || document.title || '').slice(0, 160);
-    const bodyText = (document.body?.innerText || '').slice(0, 28000);
+    const rawTitle = h1 || ogTitle || document.title || '';
+    const bodyText = (document.body?.innerText || '').slice(0, 55000);
     const ldObjects = parseJsonLd();
 
-    // Éviter de déclencher sur des pages de résultats de recherche (multi-annonces)
-    const lowerUrl = url.toLowerCase();
-    const looksLikeSearchPage =
-      (/\/(recherche|list|annonces\/?(\?|$))/i.test(lowerUrl) && !/\/\d{6,}/.test(lowerUrl)) &&
-      !ldObjects.some((o) => /RealEstateListing|Apartment|Residence|SingleFamilyResidence|Product/i.test(String(o?.['@type'] || '')));
-    if (looksLikeSearchPage) return null;
+    if (isSearchOrIndexPage(rawUrl, rawTitle, ldObjects)) {
+      return null;
+    }
 
-    let price = null;
-    for (const obj of ldObjects) {
-      const p = obj?.offers?.price || obj?.price;
-      if (p && Number(p) >= 55000 && Number(p) <= 1200000) {
-        price = Math.round(Number(p));
-        break;
+    const structured = extractFromNextData();
+
+    let price = structured.price;
+    if (!price) {
+      for (const obj of ldObjects) {
+        const p = obj?.offers?.price || obj?.price;
+        if (p && Number(p) >= 55000 && Number(p) <= 1200000) {
+          price = Math.round(Number(p));
+          break;
+        }
       }
     }
-    if (!price) price = parseFrenchPrice(`${title}\n${bodyText.slice(0, 5000)}`);
+    if (!price) price = parseFrenchPrice(`${rawTitle}\n${bodyText.slice(0, 6000)}`);
 
-    const surface_m2 = parseSurface(`${title}\n${bodyText.slice(0, 6000)}`);
-    const { postal_code, commune, raw_address } = parsePostalAndCommune(`${title}\n${bodyText.slice(0, 6000)}`, ldObjects);
+    const surface_m2 =
+      structured.surface_m2 ||
+      (() => {
+        for (const obj of ldObjects) {
+          const fs = obj?.floorSize?.value ?? obj?.floorSize;
+          if (fs && Number(fs) >= 15 && Number(fs) <= 180) return Number(fs);
+        }
+        return parseSurface(`${rawTitle}\n${bodyText.slice(0, 8000)}`);
+      })();
+
+    const { postal_code, commune, district, raw_address } = parsePostalAndCommune(
+      `${rawTitle}\n${bodyText.slice(0, 8000)}`,
+      bodyText,
+      rawUrl,
+      ldObjects,
+      structured
+    );
 
     // Condition stricte pour considérer la page comme une annonce immobilière exploitable
     if (!price || !surface_m2 || !postal_code) return null;
     const hasImmoSignal =
-      /appartement|maison|pi[èe]ce|chambre|dpe|copropri[ée]t[ée]|achat|vente|programme neuf|brs/i.test(
-        `${title} ${bodyText.slice(0, 4000)}`
+      /appartement|maison|pi[èe]ce|chambre|dpe|copropri[ée]t[ée]|achat|vente|programme neuf|premi[èe]re occupation|brs|vefa/i.test(
+        `${rawTitle} ${bodyText.slice(0, 5000)}`
       );
     if (!hasImmoSignal) return null;
 
-    const rooms = parseRooms(`${title} ${bodyText.slice(0, 4000)}`);
-    const bedrooms = parseBedrooms(`${title} ${bodyText.slice(0, 6000)}`);
-    const dpe = parseDpeInfo(bodyText);
-    const property_type = detectPropertyType(`${title} ${bodyText.slice(0, 5000)}`, url);
+    const rooms = structured.rooms ?? parseRooms(`${rawTitle} ${bodyText.slice(0, 6000)}`);
+    const bedrooms = structured.bedrooms ?? parseBedrooms(`${rawTitle} ${bodyText.slice(0, 8000)}`);
+    const floor = structured.floor || parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
+    const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${bodyText}`);
+    const dpe = parseDpeInfo(bodyText, structured);
+    const property_type = detectPropertyType(bodyText, rawTitle, rawUrl, structured, construction_year);
 
-    let coord = null;
-    for (const obj of ldObjects) {
-      const geo = obj?.geo || obj?.itemOffered?.geo;
-      if (geo?.latitude && geo?.longitude) {
-        coord = { lat: Number(geo.latitude), lon: Number(geo.longitude) };
-        break;
+    let coord = structured.coord;
+    if (!coord) {
+      for (const obj of ldObjects) {
+        const geo = obj?.geo || obj?.itemOffered?.geo;
+        if (geo?.latitude && geo?.longitude) {
+          coord = { lat: Number(geo.latitude), lon: Number(geo.longitude) };
+          break;
+        }
       }
     }
 
-    const coproMatch = bodyText.match(/charges[^€\n]{0,30}?(\d{2,4})\s*€\s*\/\s*(mois|an)/i);
-    let monthly_copro_charges = null;
-    if (coproMatch) {
+    const coproMatch = bodyText.match(/charges(?:\s+de\s+copropri[ée]t[ée])?[^€\n]{0,35}?(\d{2,4})\s*€\s*\/\s*(mois|an)/i);
+    let monthly_copro_charges = structured.monthly_copro_charges;
+    if (!monthly_copro_charges && coproMatch) {
       const raw = parseInt(coproMatch[1], 10);
       monthly_copro_charges = String(coproMatch[2].toLowerCase() === 'an' ? Math.round(raw / 12) : raw);
     }
 
-    const taxMatch = bodyText.match(/taxe\s+fonci[èe]re[^€\n]{0,25}?(\d{3,4})\s*€/i);
-    const annual_property_tax = taxMatch ? taxMatch[1] : null;
+    const taxMatch = bodyText.match(/taxe\s+fonci[èe]re[^€\n]{0,30}?(\d{3,4})\s*€/i);
+    const annual_property_tax = structured.annual_property_tax || (taxMatch ? taxMatch[1] : null);
+
+    const brsFeeMatch = bodyText.match(/redevance\s+(?:fonci[èe]re|brs|ofs)[^€\n]{0,30}?(\d{2,3}(?:[.,]\d{1,2})?)\s*€/i);
+    const monthly_brs_fee = brsFeeMatch ? brsFeeMatch[1].replace(',', '.') : null;
+
+    const title = buildCleanTitle(rawTitle, {
+      property_type,
+      rooms,
+      bedrooms,
+      surface_m2,
+      commune,
+      district,
+      postal_code,
+    });
 
     return {
-      title: title || `Bien ${surface_m2} m² — ${commune || postal_code}`,
+      title,
       url,
       source_portal: detectPortalName(),
       property_type,
@@ -196,25 +845,28 @@
       surface_m2,
       rooms,
       bedrooms,
-      commune: commune || postal_code,
+      commune: commune || POSTAL_TO_COMMUNE[postal_code] || postal_code,
       postal_code,
       raw_address,
       coord,
       dpe_letter: dpe.dpe_letter,
       dpe_kwh: dpe.dpe_kwh,
-      ges_letter: null,
+      ges_letter: dpe.ges_letter,
       ges_kg: dpe.ges_kg,
       dpe_number: dpe.dpe_number,
       dpe_date: null,
-      floor: null,
-      construction_year: null,
-      has_balcony_or_terrace: /\b(balcon|terrasse|loggia|jardin)\b/i.test(bodyText.slice(0, 6000)),
-      has_elevator: /\bascenseur\b/i.test(bodyText.slice(0, 6000)) ? true : null,
-      has_parking: /\b(parking|box|garage)\b/i.test(bodyText.slice(0, 6000)),
+      floor,
+      construction_year,
+      has_balcony_or_terrace:
+        structured.has_balcony || /\b(balcon|terrasse|loggia|jardin)\b/i.test(bodyText.slice(0, 8000)),
+      has_elevator:
+        structured.has_elevator ?? (/\bascenseur\b/i.test(bodyText.slice(0, 8000)) ? true : null),
+      has_parking:
+        structured.has_parking || /\b(parking|box|garage|stationnement)\b/i.test(bodyText.slice(0, 8000)),
       monthly_copro_charges,
       annual_property_tax,
-      monthly_brs_fee: null,
-      description: bodyText.slice(0, 1200),
+      monthly_brs_fee,
+      description: bodyText.slice(0, 2200),
       image_url: document.querySelector('meta[property="og:image"]')?.content || null,
     };
   }
@@ -244,6 +896,13 @@
       const l = result.listing;
       const score = l.score.total;
       const color = score >= 76 ? '#2EC27E' : score >= 55 ? '#E5A50A' : '#E05252';
+      const typeLabel =
+        {
+          ancien: 'Ancien',
+          neuf_vefa: 'Neuf VEFA',
+          neuf_tva55: 'Neuf TVA 5,5 %',
+          neuf_brs: 'BRS',
+        }[l.property_type] || l.property_type;
       const walk =
         l.geo.walk_minutes != null
           ? `${l.geo.walk_minutes.toFixed(0)} min → ${l.geo.nearest_station_name}`
@@ -253,16 +912,16 @@
       const monthly = l.financing ? `${Math.round(Number(l.financing.monthly_credit_with_insurance))} €/m` : '—';
       shadow.innerHTML = `
         <style>
-          .box{font-family:-apple-system,Segoe UI,sans-serif;background:#101E30;color:#F4F3EF;padding:12px 14px;border-radius:10px;border-left:4px solid ${color};box-shadow:0 12px 30px rgba(0,0,0,0.3);width:320px;font-size:12.5px;line-height:1.4;}
+          .box{font-family:-apple-system,Segoe UI,sans-serif;background:#101E30;color:#F4F3EF;padding:12px 14px;border-radius:10px;border-left:4px solid ${color};box-shadow:0 12px 30px rgba(0,0,0,0.3);width:335px;font-size:12.5px;line-height:1.4;}
           .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;}
-          .brand{font-weight:700;color:#DFB675;font-size:12px;letter-spacing:0.03em;}
+          .brand{font-weight:700;color:#DFB675;font-size:11.5px;letter-spacing:0.03em;}
           .score{background:${color};color:#101E30;font-weight:800;padding:2px 8px;border-radius:99px;font-size:12px;}
           .meta{color:#CBD5E1;font-size:12px;margin-top:4px;}
           button{background:none;border:none;color:#98A9BE;cursor:pointer;font-size:14px;margin-left:6px;}
         </style>
         <div class="box">
           <div class="top">
-            <span class="brand">MAXENCE-IMMO · CAPTURÉ</span>
+            <span class="brand">MAXENCE-IMMO · ${typeLabel.toUpperCase()}</span>
             <div><span class="score">${score}/100</span><button id="x">✕</button></div>
           </div>
           <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${l.title}</div>
@@ -276,16 +935,20 @@
     setTimeout(() => host.remove(), 7500);
   }
 
+  let lastCapturedHasAddress = false;
+  let scrollTimer = null;
+
   function scanAndCapture(force = false) {
     if (!enabled && !force) return;
     const payload = extractListingFromPage();
     if (!payload) {
-      if (force) showFloatingBadge(null, 'Aucune annonce immobilière détectée sur cette page.');
+      if (force) showFloatingBadge(null, 'Aucune annonce individuelle détectée sur cette page.');
       return;
     }
-    const key = `${payload.url}|${payload.price}|${payload.surface_m2}`;
+    const key = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}`;
     if (!force && key === lastCapturedKey) return;
     lastCapturedKey = key;
+    lastCapturedHasAddress = Boolean(payload.raw_address);
 
     chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
       if (chrome.runtime.lastError) return;
@@ -303,8 +966,23 @@
   function scheduleScan() {
     if (!enabled) return;
     clearTimeout(timer);
-    timer = setTimeout(() => scanAndCapture(false), 900);
+    clearTimeout(retryTimer);
+    lastCapturedHasAddress = false;
+    timer = setTimeout(() => scanAndCapture(false), 950);
+    // Deuxième passe légère après hydratation complète React/Next (SeLoger, Bien'ici, Leboncoin)
+    retryTimer = setTimeout(() => scanAndCapture(false), 2600);
   }
+
+  // Si la section "Quartier" (adresse exacte) se charge paresseusement au scroll sur SeLoger, on enrichit automatiquement
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (!enabled || lastCapturedHasAddress) return;
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => scanAndCapture(false), 700);
+    },
+    { passive: true }
+  );
 
   // Écoute des changements d'état ON/OFF et des déclenchements manuels depuis le popup
   chrome.storage.local.get(['enabled'], (res) => {
@@ -326,12 +1004,19 @@
     }
   });
 
-  // Support SPA (Leboncoin, Bien'ici, SeLoger)
+  // Support SPA complet (Leboncoin, Bien'ici, SeLoger)
   const origPush = history.pushState;
   history.pushState = function (...args) {
     const ret = origPush.apply(this, args);
     scheduleScan();
     return ret;
   };
+  const origReplace = history.replaceState;
+  history.replaceState = function (...args) {
+    const ret = origReplace.apply(this, args);
+    scheduleScan();
+    return ret;
+  };
   window.addEventListener('popstate', scheduleScan);
+  window.addEventListener('hashchange', scheduleScan);
 })();
