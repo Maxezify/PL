@@ -52,7 +52,7 @@ pub fn run() {
             // Démarre le moteur Rust + serveur local 127.0.0.1:8787 avant d'ouvrir la fenêtre WebView2
             let bound_addr: std::net::SocketAddr = tauri::async_runtime::block_on(async move {
                 match maxence_immo_server::start_server(db_path.clone(), port).await {
-                    Ok((addr, _handle)) => Ok::<_, Box<dyn std::error::Error + Send + Sync>>(addr),
+                    Ok((addr, _handle)) => Ok::<_, String>(addr),
                     Err(first_err) => {
                         tracing::warn!(
                             "Port {} indisponible ({}), vérification d'une instance Maxence-Immo existante…",
