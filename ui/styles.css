@@ -1884,6 +1884,9 @@ html[data-theme="dark"] .leaflet-container {
   background: #0d1520;
   color: var(--ink-primary);
 }
+#map-canvas.dark-tile-invert .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.92) saturate(0.85);
+}
 html[data-theme="dark"] .leaflet-bar a,
 html[data-theme="dark"] .leaflet-control-layers {
   background: #141f2f;

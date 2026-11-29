@@ -174,11 +174,20 @@ pub struct Baremes2026 {
     pub usury_10_to_20y_pct: Decimal,
     /// Taux d'usure Banque de France >= 20 ans (%).
     pub usury_20y_plus_pct: Decimal,
-    /// Plafond RFR BRS 1 personne Zone A/A bis (€).
+    /// Taux effectif moyen pratiqué Banque de France >= 20 ans (%, repère marché officiel).
+    pub bdf_avg_rate_20y_plus_pct: Decimal,
+    /// Plafonds RFR BRS / PSLA / TVA 5,5 % Zone A / A bis 2026 (Arrêté 24/02/2026 — ANIL).
     pub brs_rfr_cap_1p: Decimal,
-    /// Plafond RFR BRS 2 personnes Zone A/A bis (€).
     pub brs_rfr_cap_2p: Decimal,
-    /// Plafond RFR TVA 5.5% ANRU 1 personne Zone A/A bis (€).
+    pub brs_rfr_cap_3p: Decimal,
+    pub brs_rfr_cap_4p: Decimal,
+    pub brs_rfr_cap_5p: Decimal,
+    pub brs_rfr_cap_6p: Decimal,
+    pub brs_rfr_cap_extra: Decimal,
+    /// Plafonds de prix de vente HT/m² BRS & TVA 5,5 % ANRU (Zone A / Zone A bis, Arrêté 24/02/2026).
+    pub brs_price_cap_ht_m2_zone_a: Decimal,
+    pub brs_price_cap_ht_m2_zone_abis: Decimal,
+    /// Plafond RFR TVA 5.5% ANRU 1 personne Zone A/A bis (€ — aligné PSLA par LFI 2026 art. 95).
     pub tva55_rfr_cap_1p: Decimal,
     /// Plafond RFR TVA 5.5% ANRU 2 personnes Zone A/A bis (€).
     pub tva55_rfr_cap_2p: Decimal,
@@ -186,6 +195,16 @@ pub struct Baremes2026 {
     pub action_logement_max_eur: Decimal,
     /// Taux nominal Action Logement (%).
     pub action_logement_rate_pct: Decimal,
+    /// Durée maximale réglementaire Prêt Accession Action Logement (mois — 300 = 25 ans).
+    pub action_logement_max_months: u16,
+    /// Plafonds de ressources PLI 2026 applicables au Prêt Accession Action Logement (Zone A / A bis).
+    pub action_logement_rfr_cap_1p: Decimal,
+    pub action_logement_rfr_cap_2p: Decimal,
+    pub action_logement_rfr_cap_3p: Decimal,
+    pub action_logement_rfr_cap_4p: Decimal,
+    pub action_logement_rfr_cap_5p: Decimal,
+    pub action_logement_rfr_cap_6p: Decimal,
+    pub action_logement_rfr_cap_extra: Decimal,
     /// Reste à vivre minimal indicatif 1 personne Île-de-France (€).
     pub min_reste_a_vivre_1p: Decimal,
     /// Supplément reste à vivre par personne additionnelle (€).
@@ -203,12 +222,28 @@ impl Default for Baremes2026 {
             usury_under_10y_pct: dec!(4.09),
             usury_10_to_20y_pct: dec!(4.68),
             usury_20y_plus_pct: dec!(5.40),
+            bdf_avg_rate_20y_plus_pct: dec!(4.05),
             brs_rfr_cap_1p: dec!(38844),
             brs_rfr_cap_2p: dec!(58057),
+            brs_rfr_cap_3p: dec!(76105),
+            brs_rfr_cap_4p: dec!(90863),
+            brs_rfr_cap_5p: dec!(108107),
+            brs_rfr_cap_6p: dec!(121650),
+            brs_rfr_cap_extra: dec!(13557),
+            brs_price_cap_ht_m2_zone_a: dec!(4423),
+            brs_price_cap_ht_m2_zone_abis: dec!(5837),
             tva55_rfr_cap_1p: dec!(38844),
             tva55_rfr_cap_2p: dec!(58057),
             action_logement_max_eur: dec!(30000),
             action_logement_rate_pct: dec!(1.00),
+            action_logement_max_months: 300,
+            action_logement_rfr_cap_1p: dec!(43953),
+            action_logement_rfr_cap_2p: dec!(65691),
+            action_logement_rfr_cap_3p: dec!(78963),
+            action_logement_rfr_cap_4p: dec!(94585),
+            action_logement_rfr_cap_5p: dec!(111971),
+            action_logement_rfr_cap_6p: dec!(126001),
+            action_logement_rfr_cap_extra: dec!(14039),
             min_reste_a_vivre_1p: dec!(950),
             min_reste_a_vivre_extra_person: dec!(400),
         }
@@ -333,8 +368,11 @@ pub struct FinancingEnvelope {
     /// Explication du facteur limitant effectif de cette enveloppe.
     #[serde(default)]
     pub capacity_limiting_factor: String,
-    /// TAEG réglementaire estimé (%).
+    /// TAEG réglementaire global estimé (%).
     pub taeg_pct: Decimal,
+    /// TAEG réglementaire du Prêt Principal LBP seul (%, contrôle légal Art. L314-6 Code conso).
+    #[serde(default)]
+    pub principal_taeg_pct: Decimal,
     /// Plafond taux d'usure applicable (%).
     pub usury_cap_pct: Decimal,
     pub usury_ok: bool,
@@ -402,6 +440,8 @@ pub struct PropertyFinancingPlan {
     pub reste_a_vivre: Decimal,
     pub saut_de_charge: Decimal,
     pub taeg_pct: Decimal,
+    #[serde(default)]
+    pub principal_taeg_pct: Decimal,
     pub usury_ok: bool,
     pub delegation_monthly_savings: Decimal,
     pub delegation_total_savings: Decimal,

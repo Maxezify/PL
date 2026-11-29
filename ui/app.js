@@ -241,18 +241,12 @@
 
   function syncMapThemeLayer() {
     if (!state.map || !state.mapTileLayers) return;
-    const { planIgn, darkCarto, orthoIgn } = state.mapTileLayers;
-    // Respecter le choix Satellite IGN s'il est actif ; sinon adapter automatiquement le fond plan au thème
-    if (state.map.hasLayer(orthoIgn)) return;
-    if (state.theme === 'dark') {
-      if (state.map.hasLayer(planIgn)) state.map.removeLayer(planIgn);
-      if (!state.map.hasLayer(darkCarto)) darkCarto.addTo(state.map);
-      state.mapActiveBase = 'dark';
-    } else {
-      if (state.map.hasLayer(darkCarto)) state.map.removeLayer(darkCarto);
-      if (!state.map.hasLayer(planIgn)) planIgn.addTo(state.map);
-      state.mapActiveBase = 'light';
-    }
+    const { orthoIgn } = state.mapTileLayers;
+    const canvas = $('#map-canvas');
+    if (!canvas) return;
+    // En mode sombre, on thématise directement Plan IGN / OSM sans clé API (jamais la photo aérienne Satellite IGN)
+    const shouldInvertTiles = state.theme === 'dark' && !state.map.hasLayer(orthoIgn);
+    canvas.classList.toggle('dark-tile-invert', shouldInvertTiles);
   }
 
   async function downloadActiveDossierHtml() {
@@ -666,15 +660,6 @@
       }
     );
 
-    const darkCarto = L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      {
-        attribution: '&copy; OpenStreetMap contributors &copy; CARTO Dark Matter',
-        subdomains: 'abcd',
-        maxZoom: 19,
-      }
-    );
-
     const orthoIgn = L.tileLayer(
       'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',
       {
@@ -688,20 +673,15 @@
       maxZoom: 19,
     });
 
-    state.mapTileLayers = { planIgn, darkCarto, orthoIgn, osm };
-    if (state.theme === 'dark') {
-      darkCarto.addTo(state.map);
-      state.mapActiveBase = 'dark';
-    } else {
-      planIgn.addTo(state.map);
-      state.mapActiveBase = 'light';
-    }
+    state.mapTileLayers = { planIgn, orthoIgn, osm };
+    planIgn.addTo(state.map);
+    syncMapThemeLayer();
+    state.map.on('baselayerchange', () => syncMapThemeLayer());
 
     L.control
       .layers(
         {
           'Plan IGN (Officiel FR)': planIgn,
-          'Plan Sombre (CartoDB)': darkCarto,
           'Satellite IGN': orthoIgn,
           OpenStreetMap: osm,
         },
@@ -2033,7 +2013,11 @@
                    : ''
                }
                <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
-                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> (${fmtEur(plan.guarantee_upfront)}) · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong> · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
+                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> (${fmtEur(plan.guarantee_upfront)}) · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong>${
+                   Number(plan.principal_taeg_pct) > 0 && Math.abs(Number(plan.principal_taeg_pct) - Number(plan.taeg_pct)) >= 0.05
+                     ? ` (Prêt LBP seul : <strong>${fmtPct(plan.principal_taeg_pct, 2)}</strong>)`
+                     : ''
+                 } · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
                </p>
                ${
                  plan.warnings && plan.warnings.length
@@ -3168,6 +3152,8 @@
         usury_10_to_20y_pct: decStr(fd.get('usury_10_to_20y_pct')),
         brs_rfr_cap_1p: decStr(fd.get('brs_rfr_cap_1p')),
         brs_rfr_cap_2p: decStr(fd.get('brs_rfr_cap_2p')),
+        tva55_rfr_cap_1p: decStr(fd.get('brs_rfr_cap_1p')),
+        tva55_rfr_cap_2p: decStr(fd.get('brs_rfr_cap_2p')),
         action_logement_max_eur: decStr(fd.get('action_logement_max_eur')),
         min_reste_a_vivre_1p: decStr(fd.get('min_reste_a_vivre_1p')),
       };

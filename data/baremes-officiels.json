@@ -1,12 +1,12 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "updated_at": "2026-11-28",
   "period_label": "T4 2026 (Banque de France · DGFiP · ANIL · Action Logement)",
   "sources": [
-    "Banque de France — Taux d'usure T4 2026 (JO du 26/09/2026)",
-    "DGFiP — DMTO 75/93/94/77 (Loi de finances, exonération primo-accédant)",
-    "ANIL / Arrêté ministériel — Plafonds BRS & TVA 5,5 % Zone A / A bis 2026",
-    "Action Logement — Prêt Accession 2026 (30 000 € à 1 %)"
+    "Banque de France — Taux d'usure & Taux effectifs moyens T4 2026 (JO du 26/09/2026)",
+    "DGFiP — DMTO 75/93/94/77 (Loi de finances 2025-2028, exonération primo-accédant)",
+    "ANIL / Arrêté du 24/02/2026 — Plafonds RFR & Prix HT/m² BRS / PSLA / TVA 5,5 % Zone A / A bis",
+    "Action Logement — Prêt Accession 2026 (30 000 € à 1 %, 25 ans max, plafonds PLI BOFiP)"
   ],
   "baremes": {
     "hcsf_max_debt_ratio": "0.35",
@@ -17,12 +17,28 @@
     "usury_under_10y_pct": "4.09",
     "usury_10_to_20y_pct": "4.68",
     "usury_20y_plus_pct": "5.40",
+    "bdf_avg_rate_20y_plus_pct": "4.05",
     "brs_rfr_cap_1p": "38844",
     "brs_rfr_cap_2p": "58057",
+    "brs_rfr_cap_3p": "76105",
+    "brs_rfr_cap_4p": "90863",
+    "brs_rfr_cap_5p": "108107",
+    "brs_rfr_cap_6p": "121650",
+    "brs_rfr_cap_extra": "13557",
+    "brs_price_cap_ht_m2_zone_a": "4423",
+    "brs_price_cap_ht_m2_zone_abis": "5837",
     "tva55_rfr_cap_1p": "38844",
     "tva55_rfr_cap_2p": "58057",
     "action_logement_max_eur": "30000",
     "action_logement_rate_pct": "1.00",
+    "action_logement_max_months": 300,
+    "action_logement_rfr_cap_1p": "43953",
+    "action_logement_rfr_cap_2p": "65691",
+    "action_logement_rfr_cap_3p": "78963",
+    "action_logement_rfr_cap_4p": "94585",
+    "action_logement_rfr_cap_5p": "111971",
+    "action_logement_rfr_cap_6p": "126001",
+    "action_logement_rfr_cap_extra": "14039",
     "min_reste_a_vivre_1p": "950",
     "min_reste_a_vivre_extra_person": "400"
   }

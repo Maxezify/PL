@@ -354,8 +354,35 @@ pub async fn start_server(
         update_in_progress: Arc::new(AtomicBool::new(false)),
     };
 
+    let auto_sync_state = state.clone();
     let router = build_router(state);
     info!("Maxence-Immo local engine listening on http://{}", bound);
+
+    // Synchronisation automatique et non-bloquante des barèmes officiels (BdF, ANIL, Action Logement) tous les 7 jours
+    if std::env::var("MAXENCE_IMMO_SKIP_AUTO_SYNC").is_err() {
+        let needs_sync = auto_sync_state
+            .storage
+            .get_baremes_last_sync()
+            .ok()
+            .flatten()
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(&ts).ok())
+            .map(|dt| Utc::now().signed_duration_since(dt.with_timezone(&Utc)) >= chrono::Duration::days(7))
+            .unwrap_or(true);
+        if needs_sync {
+            tokio::spawn(async move {
+                // Délai court pour laisser le démarrage UI prioritaire à 100 %
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                match sync_baremes_internal(&auto_sync_state).await {
+                    Ok(rep) => info!(
+                        "Auto-synchro barèmes officiels terminée ({} sources, BdF live={})",
+                        rep.sources.len(),
+                        rep.live_bdf_ok
+                    ),
+                    Err((_, e)) => warn!("Auto-synchro barèmes officiels ignorée : {}", e),
+                }
+            });
+        }
+    }
 
     let handle = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, router).await {
@@ -4038,7 +4065,7 @@ fn extract_percentages_from_slice(slice: &str) -> Vec<Decimal> {
     found
 }
 
-fn find_rate_after_markers(text_lower: &str, markers: &[&str], stop_markers: &[&str]) -> Option<Decimal> {
+fn find_rates_after_markers(text_lower: &str, markers: &[&str], stop_markers: &[&str]) -> Vec<Decimal> {
     for marker in markers {
         let mut search_from = 0usize;
         while let Some(rel_idx) = text_lower[search_from..].find(marker) {
@@ -4058,20 +4085,28 @@ fn find_rate_after_markers(text_lower: &str, markers: &[&str], stop_markers: &[&
                 }
             }
             let pcts = extract_percentages_from_slice(window);
-            if let Some(max_pct) = pcts.into_iter().max() {
-                return Some(max_pct);
+            if !pcts.is_empty() {
+                return pcts;
             }
             search_from = after_start;
         }
     }
-    None
+    Vec::new()
+}
+
+fn find_rate_after_markers(text_lower: &str, markers: &[&str], stop_markers: &[&str]) -> Option<Decimal> {
+    find_rates_after_markers(text_lower, markers, stop_markers)
+        .into_iter()
+        .max()
 }
 
 /// Extrait les seuils d'usure immobiliers officiels (20 ans et plus, 10 à < 20 ans, < 10 ans)
-/// depuis le HTML de la Banque de France ou d'economie.gouv.fr.
-pub fn extract_bdf_usury_rates(html: &str) -> Option<(Decimal, Decimal, Option<Decimal>)> {
+/// ainsi que le taux effectif moyen pratiqué officiel (≥ 20 ans) depuis Banque de France / economie.gouv.fr.
+pub fn extract_bdf_usury_and_avg_rates(
+    html: &str,
+) -> Option<(Decimal, Decimal, Option<Decimal>, Decimal)> {
     let text = strip_html_to_normalized_text(html).to_lowercase();
-    let r_20p = find_rate_after_markers(
+    let pcts_20p = find_rates_after_markers(
         &text,
         &[
             "durée de 20 ans et plus",
@@ -4079,7 +4114,16 @@ pub fn extract_bdf_usury_rates(html: &str) -> Option<(Decimal, Decimal, Option<D
             "20 ans et plus",
         ],
         &["taux variable", "prêts relais", "prets relais", "crédits à la consommation"],
-    )?;
+    );
+    let r_20p = pcts_20p.iter().copied().max()?;
+    // Sur le tableau officiel Banque de France, la 1re colonne est le taux effectif moyen pratiqué (≈ 3/4 du seuil d'usure)
+    let avg_20p = pcts_20p
+        .iter()
+        .copied()
+        .filter(|v| *v < r_20p && *v >= Decimal::new(150, 2))
+        .min()
+        .unwrap_or_else(|| (r_20p * Decimal::new(75, 2)).round_dp(2));
+
     let r_10_20 = find_rate_after_markers(
         &text,
         &[
@@ -4099,10 +4143,273 @@ pub fn extract_bdf_usury_rates(html: &str) -> Option<(Decimal, Decimal, Option<D
         ],
         &["10 ans et moins de 20 ans", "20 ans et plus"],
     );
-    Some((r_20p, r_10_20, r_u10))
+    Some((r_20p, r_10_20, r_u10, avg_20p))
 }
 
-async fn fetch_live_bdf_usury(http: &Client) -> Option<(String, Decimal, Decimal, Option<Decimal>)> {
+/// Extrait les seuils d'usure immobiliers officiels (20 ans et plus, 10 à < 20 ans, < 10 ans).
+pub fn extract_bdf_usury_rates(html: &str) -> Option<(Decimal, Decimal, Option<Decimal>)> {
+    let (r20, r10, ru10, _) = extract_bdf_usury_and_avg_rates(html)?;
+    Some((r20, r10, ru10))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnilBrsCeilings {
+    pub cap_1p: Decimal,
+    pub cap_2p: Decimal,
+    pub cap_3p: Decimal,
+    pub cap_4p: Decimal,
+    pub cap_5p: Decimal,
+    pub cap_6p: Decimal,
+    pub cap_extra: Option<Decimal>,
+    pub price_cap_ht_m2_zone_a: Option<Decimal>,
+    pub price_cap_ht_m2_zone_abis: Option<Decimal>,
+}
+
+/// Extrait le premier entier euro (format "38.844", "38 844", "38844") dans `[min_v, max_v]` après un marqueur.
+fn extract_euro_int_after(
+    text_lower: &str,
+    markers: &[&str],
+    min_v: i64,
+    max_v: i64,
+    window_bytes: usize,
+) -> Option<Decimal> {
+    for marker in markers {
+        let mut search_from = 0usize;
+        while let Some(rel_idx) = text_lower[search_from..].find(marker) {
+            let after_start = search_from + rel_idx + marker.len();
+            if after_start >= text_lower.len() {
+                break;
+            }
+            let mut safe_end = text_lower.len().min(after_start + window_bytes);
+            while safe_end > after_start && !text_lower.is_char_boundary(safe_end) {
+                safe_end -= 1;
+            }
+            let window = &text_lower[after_start..safe_end];
+            let bytes = window.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_digit() {
+                    let mut digits = String::new();
+                    let mut j = i;
+                    while j < bytes.len() {
+                        let b = bytes[j];
+                        if b.is_ascii_digit() {
+                            digits.push(b as char);
+                            j += 1;
+                        } else if (b == b' ' || b == b'.')
+                            && digits.len() <= 3
+                            && j + 3 < bytes.len()
+                            && bytes[j + 1].is_ascii_digit()
+                            && bytes[j + 2].is_ascii_digit()
+                            && bytes[j + 3].is_ascii_digit()
+                            && (j + 4 >= bytes.len() || !bytes[j + 4].is_ascii_digit())
+                        {
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Ok(val) = digits.parse::<i64>() {
+                        if val >= min_v && val <= max_v {
+                            return Some(Decimal::from(val));
+                        }
+                    }
+                    i = j;
+                } else {
+                    i += 1;
+                }
+            }
+            search_from = after_start;
+        }
+    }
+    None
+}
+
+/// Extrait les plafonds officiels BRS / PSLA / TVA 5,5 % (Zone A / A bis) depuis ANIL ou BoRiS (beta.gouv.fr).
+pub fn extract_anil_psla_brs_ceilings(html: &str) -> Option<AnilBrsCeilings> {
+    let text = strip_html_to_normalized_text(html).to_lowercase();
+    let cap_1p = extract_euro_int_after(
+        &text,
+        &["une personne seule", "1 personne seule", "cat. 1 - 1 personne"],
+        28_000,
+        65_000,
+        140,
+    )?;
+    let cap_2p = extract_euro_int_after(
+        &text,
+        &[
+            "deux personnes ne comportant",
+            "2 personnes sans personne",
+            "cat. 2 - 2 personnes",
+        ],
+        42_000,
+        95_000,
+        220,
+    )?;
+    let cap_3p = extract_euro_int_after(
+        &text,
+        &[
+            "trois personnes ou une pers",
+            "3 personnes, ou 1 personne",
+            "cat. 3 - 3 personnes",
+        ],
+        55_000,
+        125_000,
+        260,
+    )?;
+    let cap_4p = extract_euro_int_after(
+        &text,
+        &[
+            "quatre personnes ou une pers",
+            "4 personnes, ou 1 personne",
+            "cat. 4 - 4 personnes",
+        ],
+        65_000,
+        150_000,
+        260,
+    )?;
+    let cap_5p = extract_euro_int_after(
+        &text,
+        &[
+            "cinq personnes ou une pers",
+            "5 personnes, ou 1 personne",
+            "cat. 5 - 5 personnes",
+        ],
+        75_000,
+        180_000,
+        260,
+    )?;
+    let cap_6p = extract_euro_int_after(
+        &text,
+        &[
+            "six personnes ou une pers",
+            "6 personnes, ou 1 personne",
+            "cat. 6 - 6 personnes",
+        ],
+        85_000,
+        210_000,
+        260,
+    )?;
+    if !(cap_1p < cap_2p && cap_2p < cap_3p && cap_3p < cap_4p && cap_4p < cap_5p && cap_5p < cap_6p) {
+        return None;
+    }
+    let cap_extra = extract_euro_int_after(
+        &text,
+        &["personne supplémentaire", "personne supplementaire"],
+        8_000,
+        25_000,
+        100,
+    );
+    let price_cap_ht_m2_zone_abis = extract_euro_int_after(
+        &text,
+        &["a bis"],
+        4_500,
+        8_500,
+        60,
+    );
+    let price_cap_ht_m2_zone_a = extract_euro_int_after(
+        &text,
+        &["zone a ", " a "],
+        3_500,
+        6_500,
+        50,
+    );
+    Some(AnilBrsCeilings {
+        cap_1p,
+        cap_2p,
+        cap_3p,
+        cap_4p,
+        cap_5p,
+        cap_6p,
+        cap_extra,
+        price_cap_ht_m2_zone_a,
+        price_cap_ht_m2_zone_abis,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionLogementTerms {
+    pub max_eur: Decimal,
+    pub rate_pct: Decimal,
+    pub max_months: u16,
+}
+
+/// Extrait en direct les caractéristiques du Prêt Accession depuis actionlogement.fr/le-pret-accession.
+pub fn extract_action_logement_terms(html: &str) -> Option<ActionLogementTerms> {
+    let text = strip_html_to_normalized_text(html).to_lowercase();
+    let max_eur = extract_euro_int_after(
+        &text,
+        &["montant maximum du prêt", "montant maximum du pret", "jusqu'à"],
+        15_000,
+        60_000,
+        60,
+    )?;
+    let rate_pct = find_rate_after_markers(
+        &text,
+        &[
+            "taux d'intérêt nominal annuel",
+            "taux d'interet nominal annuel",
+            "taux fixe de",
+        ],
+        &["taeg", "assurance", "utilisation"],
+    )
+    .filter(|r| *r >= Decimal::new(25, 2) && *r <= Decimal::new(400, 2))
+    .or_else(|| {
+        // Recherche dédiée "taux fixe de 1 %" (non capturé par le filtre >= 1.50 % des taux d'usure)
+        for marker in ["taux fixe de", "taux d'intérêt nominal annuel", "taux d'interet nominal annuel"] {
+            if let Some(pos) = text.find(marker) {
+                let start = pos + marker.len();
+                let mut end = text.len().min(start + 60);
+                while end > start && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let win = &text[start..end];
+                let mut i = 0usize;
+                let b = win.as_bytes();
+                while i < b.len() {
+                    if b[i].is_ascii_digit() {
+                        let s = i;
+                        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b',' || b[i] == b'.') {
+                            i += 1;
+                        }
+                        let mut j = i;
+                        while j < b.len() && b[j] == b' ' {
+                            j += 1;
+                        }
+                        if j < b.len() && b[j] == b'%' {
+                            if let Ok(v) = win[s..i].replace(',', ".").parse::<Decimal>() {
+                                if v >= Decimal::new(25, 2) && v <= Decimal::new(400, 2) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        None
+    })?;
+    let max_years = extract_euro_int_after(
+        &text,
+        &["dans la limite de", "durée du prêt", "duree du pret"],
+        10,
+        25,
+        50,
+    )
+    .and_then(|d| d.to_string().parse::<u16>().ok())
+    .unwrap_or(25);
+    Some(ActionLogementTerms {
+        max_eur,
+        rate_pct,
+        max_months: max_years * 12,
+    })
+}
+
+async fn fetch_live_bdf_usury(
+    http: &Client,
+) -> Option<(String, Decimal, Decimal, Option<Decimal>, Decimal)> {
     let now = Utc::now();
     let y = now.year();
     let q = ((now.month() - 1) / 3) + 1;
@@ -4135,14 +4442,18 @@ async fn fetch_live_bdf_usury(http: &Client) -> Option<(String, Decimal, Decimal
             "economie.gouv.fr (Taux d'usure officiel)".to_string(),
             "https://www.economie.gouv.fr/particuliers/gerer-mon-argent/emprunter-et-sassurer/pret-ce-quil-faut-savoir-sur-le-taux-dusure".to_string(),
         ),
+        (
+            "service-public.gouv.fr (Taux d'usure officiel)".to_string(),
+            "https://www.service-public.gouv.fr/particuliers/actualites/A17054".to_string(),
+        ),
     ];
 
     for (label, url) in candidates {
-        if let Ok(resp) = http.get(&url).send().await {
+        if let Ok(resp) = http.get(&url).timeout(Duration::from_secs(7)).send().await {
             if resp.status().is_success() {
                 if let Ok(html) = resp.text().await {
-                    if let Some((r20, r10, ru10)) = extract_bdf_usury_rates(&html) {
-                        return Some((label, r20, r10, ru10));
+                    if let Some((r20, r10, ru10, avg20)) = extract_bdf_usury_and_avg_rates(&html) {
+                        return Some((label, r20, r10, ru10, avg20));
                     }
                 }
             }
@@ -4151,77 +4462,202 @@ async fn fetch_live_bdf_usury(http: &Client) -> Option<(String, Decimal, Decimal
     None
 }
 
-async fn api_sync_baremes(
-    State(state): State<AppState>,
-) -> Result<Json<BaremesSyncResponse>, (StatusCode, String)> {
+async fn fetch_live_anil_brs_ceilings(http: &Client) -> Option<(String, AnilBrsCeilings)> {
+    let y = Utc::now().year();
+    let candidates = vec![
+        (
+            format!("ANIL (Plafonds BRS/PSLA/TVA 5,5 % {})", y),
+            format!(
+                "https://www.anil.org/aj-accession-sociale-psla-zones-anru-plafonds-{}/",
+                y
+            ),
+        ),
+        (
+            format!("BoRiS beta.gouv.fr (Plafonds BRS {})", y),
+            format!(
+                "https://boris.beta.gouv.fr/blog/plafonds-de-revenus-brs-{}-tableau-complet-par-zone-et-composition-de-menage",
+                y
+            ),
+        ),
+        (
+            format!("ANIL (Plafonds BRS/PSLA/TVA 5,5 % {})", y - 1),
+            format!(
+                "https://www.anil.org/aj-accession-sociale-psla-zones-anru-plafonds-{}/",
+                y - 1
+            ),
+        ),
+    ];
+    for (label, url) in candidates {
+        if let Ok(resp) = http.get(&url).timeout(Duration::from_secs(7)).send().await {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    if let Some(ceilings) = extract_anil_psla_brs_ceilings(&html) {
+                        return Some((label, ceilings));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_live_action_logement_terms(http: &Client) -> Option<(String, ActionLogementTerms)> {
+    let url = "https://www.actionlogement.fr/le-pret-accession";
+    if let Ok(resp) = http.get(url).timeout(Duration::from_secs(7)).send().await {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                if let Some(terms) = extract_action_logement_terms(&html) {
+                    return Some(("Action Logement (Prêt Accession officiel)".to_string(), terms));
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn sync_baremes_internal(state: &AppState) -> Result<BaremesSyncReport, (StatusCode, String)> {
     let mut baremes = state.storage.get_baremes().unwrap_or_default();
     let mut sources: Vec<String> = Vec::new();
     let mut period_label = "Barèmes actuels conservés (mode hors-ligne)".to_string();
     let mut live_official_json_ok = false;
     let mut live_bdf_ok = false;
+    let mut any_live_update = false;
 
-    // 1. Récupération du référentiel réglementaire maintenu (DMTO, BRS, Action Logement, Reste à vivre)
     let official_json_url = format!(
         "https://raw.githubusercontent.com/{}/main/data/baremes-officiels.json",
         GITHUB_REPO
     );
-    if let Ok(resp) = state.http.get(&official_json_url).send().await {
-        if resp.status().is_success() {
-            if let Ok(doc) = resp.json::<RemoteBaremesDocument>().await {
-                baremes = doc.baremes;
-                live_official_json_ok = true;
-                if let Some(lbl) = doc.period_label {
-                    period_label = lbl;
-                }
-                if let Some(srcs) = doc.sources {
-                    sources.extend(srcs);
-                } else {
-                    sources.push("Référentiel officiel DMTO / BRS / Action Logement".to_string());
-                }
-            }
+    let json_fut = async {
+        match state
+            .http
+            .get(&official_json_url)
+            .timeout(Duration::from_secs(7))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp.json::<RemoteBaremesDocument>().await.ok(),
+            _ => None,
+        }
+    };
+
+    // Requêtes parallèles sur toutes les sources officielles (sans clé API) :
+    // 1. Référentiel JSON maintenu, 2. Banque de France, 3. ANIL / BoRiS (BRS/TVA 5,5%), 4. Action Logement
+    let (json_doc, bdf_res, anil_res, al_res) = tokio::join!(
+        json_fut,
+        fetch_live_bdf_usury(&state.http),
+        fetch_live_anil_brs_ceilings(&state.http),
+        fetch_live_action_logement_terms(&state.http)
+    );
+
+    if let Some(doc) = json_doc {
+        baremes = doc.baremes;
+        live_official_json_ok = true;
+        any_live_update = true;
+        if let Some(lbl) = doc.period_label {
+            period_label = lbl;
+        }
+        if let Some(srcs) = doc.sources {
+            sources.extend(srcs);
+        } else {
+            sources.push("Référentiel officiel DMTO / BRS / Action Logement".to_string());
         }
     }
 
-    // 2. Récupération en direct des taux d'usure officiels sur banque-france.fr / economie.gouv.fr
-    if let Some((bdf_label, r_20p, r_10_20, r_u10)) = fetch_live_bdf_usury(&state.http).await {
+    if let Some((bdf_label, r_20p, r_10_20, r_u10, avg_20p)) = bdf_res {
         baremes.usury_20y_plus_pct = r_20p;
         baremes.usury_10_to_20y_pct = r_10_20;
         if let Some(u10) = r_u10 {
             baremes.usury_under_10y_pct = u10;
         }
+        baremes.bdf_avg_rate_20y_plus_pct = avg_20p;
         live_bdf_ok = true;
+        any_live_update = true;
         sources.insert(
             0,
             format!(
-                "{} (en direct : ≥20 ans = {:.2} %, 10–20 ans = {:.2} %)",
-                bdf_label, r_20p, r_10_20
+                "{} (en direct : usure ≥20 ans = {:.2} %, 10–20 ans = {:.2} %, taux moyen = {:.2} %)",
+                bdf_label, r_20p, r_10_20, avg_20p
             ),
         );
         if !live_official_json_ok {
-            period_label = format!("{} + barèmes enregistrés", bdf_label);
+            period_label = format!("{} + sources officielles en direct", bdf_label);
         }
     }
 
-    if live_official_json_ok || live_bdf_ok {
-        state.storage.save_baremes(&baremes).map_err(internal_err)?;
-        state.invalidate_calc_cache();
-        state.recalculate_all_listings().map_err(internal_err)?;
-        state.emit_event("baremes_synced", serde_json::json!({ "live_bdf_ok": live_bdf_ok }));
-    } else if sources.is_empty() {
-        sources.push("Sources en ligne indisponibles — vos barèmes enregistrés ont été conservés intacts.".to_string());
+    if let Some((anil_label, ceilings)) = anil_res {
+        baremes.brs_rfr_cap_1p = ceilings.cap_1p;
+        baremes.brs_rfr_cap_2p = ceilings.cap_2p;
+        baremes.brs_rfr_cap_3p = ceilings.cap_3p;
+        baremes.brs_rfr_cap_4p = ceilings.cap_4p;
+        baremes.brs_rfr_cap_5p = ceilings.cap_5p;
+        baremes.brs_rfr_cap_6p = ceilings.cap_6p;
+        if let Some(ext) = ceilings.cap_extra {
+            baremes.brs_rfr_cap_extra = ext;
+        }
+        baremes.tva55_rfr_cap_1p = ceilings.cap_1p;
+        baremes.tva55_rfr_cap_2p = ceilings.cap_2p;
+        if let Some(pa) = ceilings.price_cap_ht_m2_zone_a {
+            baremes.brs_price_cap_ht_m2_zone_a = pa;
+        }
+        if let Some(pabis) = ceilings.price_cap_ht_m2_zone_abis {
+            baremes.brs_price_cap_ht_m2_zone_abis = pabis;
+        }
+        any_live_update = true;
+        sources.insert(
+            if live_bdf_ok { 1 } else { 0 },
+            format!(
+                "{} (en direct : 1p = {} €, 2p = {} €, 3p = {} €)",
+                anil_label, ceilings.cap_1p, ceilings.cap_2p, ceilings.cap_3p
+            ),
+        );
     }
 
+    if let Some((al_label, terms)) = al_res {
+        baremes.action_logement_max_eur = terms.max_eur;
+        baremes.action_logement_rate_pct = terms.rate_pct;
+        baremes.action_logement_max_months = terms.max_months;
+        any_live_update = true;
+        sources.push(format!(
+            "{} (en direct : {} € à {:.2} %, max {} ans)",
+            al_label,
+            terms.max_eur,
+            terms.rate_pct,
+            terms.max_months / 12
+        ));
+    }
+
+    let synced_at = Utc::now().to_rfc3339();
+    if any_live_update {
+        state.storage.save_baremes(&baremes).map_err(internal_err)?;
+        let _ = state.storage.set_baremes_last_sync(&synced_at);
+        state.invalidate_calc_cache();
+        state.recalculate_all_listings().map_err(internal_err)?;
+        state.emit_event(
+            "baremes_synced",
+            serde_json::json!({ "live_bdf_ok": live_bdf_ok, "synced_at": synced_at }),
+        );
+    } else if sources.is_empty() {
+        sources.push(
+            "Sources en ligne indisponibles — vos barèmes enregistrés ont été conservés intacts."
+                .to_string(),
+        );
+    }
+
+    Ok(BaremesSyncReport {
+        live_bdf_ok,
+        live_official_json_ok,
+        period_label,
+        sources,
+        synced_at,
+    })
+}
+
+async fn api_sync_baremes(
+    State(state): State<AppState>,
+) -> Result<Json<BaremesSyncResponse>, (StatusCode, String)> {
+    let sync = sync_baremes_internal(&state).await?;
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
-    Ok(Json(BaremesSyncResponse {
-        bootstrap,
-        sync: BaremesSyncReport {
-            live_bdf_ok,
-            live_official_json_ok,
-            period_label,
-            sources,
-            synced_at: Utc::now().to_rfc3339(),
-        },
-    }))
+    Ok(Json(BaremesSyncResponse { bootstrap, sync }))
 }
 
 const EXTENSION_FILES: &[&str] = &[
@@ -5516,5 +5952,58 @@ mod tests {
             extract_property_condition_from_text("Appartement lumineux sans travaux à prévoir, proche RER A."),
             None
         );
+    }
+
+    #[test]
+    fn extracts_live_anil_action_logement_and_bdf_avg_rates() {
+        let sample_bdf = r#"
+            <table>
+              <tr><td>Prêts à taux fixe d'une durée inférieure à 10 ans</td><td>3,07 %</td><td>4,09 %</td></tr>
+              <tr><td>Prêts à taux fixe d'une durée comprise entre 10 ans et moins de 20 ans</td><td>3,51 %</td><td>4,68 %</td></tr>
+              <tr><td>Prêts à taux fixe d'une durée de 20 ans et plus</td><td>4,05 %</td><td>5,40 %</td></tr>
+            </table>
+        "#;
+        let (r20, r10, ru10, avg20) =
+            extract_bdf_usury_and_avg_rates(sample_bdf).expect("Doit extraire BdF + taux moyen");
+        assert_eq!(r20, Decimal::new(540, 2));
+        assert_eq!(r10, Decimal::new(468, 2));
+        assert_eq!(ru10, Some(Decimal::new(409, 2)));
+        assert_eq!(avg20, Decimal::new(405, 2));
+
+        let sample_anil = r#"
+            <table>
+              <tr><td>Une personne seule</td><td>38.844</td><td>38.844</td><td>33.771</td></tr>
+              <tr><td>Deux personnes ne comportant aucune pers. à charge</td><td>58.057</td><td>58.057</td><td>45.100</td></tr>
+              <tr><td>Trois personnes ou une pers. seule avec une pers. à charge</td><td>76.105</td><td>69.786</td><td>54.235</td></tr>
+              <tr><td>Quatre personnes ou une pers. seule avec deux pers. à charge</td><td>90.863</td><td>83.594</td><td>65.476</td></tr>
+              <tr><td>Cinq personnes ou une pers. seule avec trois pers. à charge</td><td>108.107</td><td>98.956</td><td>77.023</td></tr>
+              <tr><td>Six personnes ou une pers. seule avec quatre pers. à charge</td><td>121.650</td><td>111.359</td><td>86.805</td></tr>
+              <tr><td>Personne supplémentaire</td><td>+13.557</td><td>+12.408</td><td>+9.683</td></tr>
+            </table>
+            <table>
+              <tr><td>A bis</td><td>5.837 €</td></tr>
+              <tr><td>Zone A</td><td>4.423 €</td></tr>
+            </table>
+        "#;
+        let anil = extract_anil_psla_brs_ceilings(sample_anil).expect("Doit extraire ANIL 2026");
+        assert_eq!(anil.cap_1p, Decimal::from(38844));
+        assert_eq!(anil.cap_2p, Decimal::from(58057));
+        assert_eq!(anil.cap_3p, Decimal::from(76105));
+        assert_eq!(anil.cap_4p, Decimal::from(90863));
+        assert_eq!(anil.cap_5p, Decimal::from(108107));
+        assert_eq!(anil.cap_6p, Decimal::from(121650));
+        assert_eq!(anil.cap_extra, Some(Decimal::from(13557)));
+        assert_eq!(anil.price_cap_ht_m2_zone_abis, Some(Decimal::from(5837)));
+        assert_eq!(anil.price_cap_ht_m2_zone_a, Some(Decimal::from(4423)));
+
+        let sample_al = r#"
+            <p>Montant maximum du prêt : 30 000 €</p>
+            <p>Durée du prêt : libre, dans la limite de 25 ans</p>
+            <p>Taux d'intérêt nominal annuel : taux fixe de 1 % (hors assurance obligatoire)</p>
+        "#;
+        let al = extract_action_logement_terms(sample_al).expect("Doit extraire Action Logement");
+        assert_eq!(al.max_eur, Decimal::from(30000));
+        assert_eq!(al.rate_pct, Decimal::from(1));
+        assert_eq!(al.max_months, 300);
     }
 }

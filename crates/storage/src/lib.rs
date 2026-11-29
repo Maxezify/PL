@@ -280,6 +280,14 @@ impl Storage {
         self.set_kv("baremes", baremes)
     }
 
+    pub fn get_baremes_last_sync(&self) -> Result<Option<String>> {
+        self.get_kv("baremes_last_sync_at")
+    }
+
+    pub fn set_baremes_last_sync(&self, iso_ts: &str) -> Result<()> {
+        self.set_kv("baremes_last_sync_at", &iso_ts.to_string())
+    }
+
     pub fn get_weights(&self) -> Result<ScoringWeights> {
         Ok(self.get_kv("weights")?.unwrap_or_default())
     }
