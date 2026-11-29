@@ -10,6 +10,16 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('maxence_theme');
+        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const theme = saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light');
+        document.documentElement.dataset.theme = theme;
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -81,10 +91,17 @@
         <div class="engine-pill">
           <span class="status-dot ok" id="sse-dot"></span>
           <div>
-            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.2.13</span></div>
+            <div class="engine-title">Moteur Rust <span class="mono" id="app-version-tag">v0.3.0</span></div>
             <div class="engine-meta mono" id="engine-meta">127.0.0.1:8787</div>
           </div>
         </div>
+        <button type="button" class="btn-sidebar-theme" id="btn-toggle-theme" title="Basculer entre mode clair et mode sombre">
+          <span class="theme-btn-left">
+            <span id="theme-icon" aria-hidden="true">☾</span>
+            <span id="theme-label">Mode sombre</span>
+          </span>
+          <span class="theme-pill-indicator" id="theme-pill-indicator">OFF</span>
+        </button>
         <button class="btn-sidebar-update" id="btn-open-update-modal" title="Vérifier et installer les mises à jour de Maxence-Immo">
           <span>Mise à jour</span>
           <span class="update-pill-badge hidden" id="sidebar-update-badge">MAJ</span>
@@ -111,6 +128,7 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btn-crawl-pause">Pause</button>
             <button type="button" class="btn btn-danger btn-sm" id="btn-crawl-stop">Arrêter</button>
             <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-crawl-view-listings" data-jump="listings">Voir les annonces →</button>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-crawl-dismiss" aria-label="Masquer le bandeau">✕</button>
           </div>
         </div>
         <div class="crawl-live-action" id="crawl-live-action">Initialisation…</div>
@@ -191,16 +209,24 @@
               <button type="button" class="pill pill-toggle" id="btn-toggle-iso-mode" title="Afficher uniquement l'isochrone de la gare sélectionnée pour éviter les chevauchements">Isochrone sélectionnée</button>
               <button type="button" class="pill pill-toggle" id="btn-toggle-map-labels" title="Afficher ou masquer les noms des gares sur la carte">Noms des gares</button>
             </div>
-            <div class="map-legend">
-              <span class="legend-item"><i class="dot dot-interchange"></i>Pôle RER A + GPE</span>
-              <span class="legend-item"><i class="dot dot-rera"></i>RER A</span>
-              <span class="legend-item"><i class="dot dot-m1"></i>M1</span>
-              <span class="legend-item"><i class="dot dot-m8"></i>M8</span>
-              <span class="legend-item"><i class="dot dot-m9"></i>M9</span>
-              <span class="legend-item"><i class="dot dot-m11"></i>M11</span>
-              <span class="legend-item"><i class="dot dot-gpe"></i>GPE</span>
-              <span class="legend-item"><i class="dot dot-listing"></i>Annonce</span>
-            </div>
+          </div>
+        </div>
+
+        <div class="map-point-filters" id="map-point-filters" role="group" aria-label="Afficher ou masquer les types de points sur la carte">
+          <span class="map-point-filters-title">Points affichés :</span>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="interchange" checked /><i class="dot dot-interchange"></i><span>Pôle RER A + GPE</span><em class="pt-count mono" data-pt-count="interchange"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="rera" checked /><i class="dot dot-rera"></i><span>RER A</span><em class="pt-count mono" data-pt-count="rera"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="m1" checked /><i class="dot dot-m1"></i><span>M1</span><em class="pt-count mono" data-pt-count="m1"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="m8" checked /><i class="dot dot-m8"></i><span>M8</span><em class="pt-count mono" data-pt-count="m8"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="m9" checked /><i class="dot dot-m9"></i><span>M9</span><em class="pt-count mono" data-pt-count="m9"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="m11" checked /><i class="dot dot-m11"></i><span>M11</span><em class="pt-count mono" data-pt-count="m11"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="gpe" checked /><i class="dot dot-gpe"></i><span>GPE</span><em class="pt-count mono" data-pt-count="gpe"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="listings" checked /><i class="dot dot-listing"></i><span>Annonces</span><em class="pt-count mono" data-pt-count="listings"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="isochrones" checked /><i class="dot dot-iso"></i><span>Isochrones</span></label>
+          <div class="point-type-bulk">
+            <button type="button" class="btn-link-xs" id="btn-map-points-all">Tout</button>
+            <span class="sep">·</span>
+            <button type="button" class="btn-link-xs" id="btn-map-points-none">Aucun</button>
           </div>
         </div>
 
@@ -236,7 +262,7 @@
 
         <div class="extension-tip-banner">
           <div>
-            <strong>Collecte assistée (Extension Web Chrome v0.2.13) :</strong> en mode <strong>Collecte auto</strong>, tous vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches chirurgicales par gare et carte) ouvrent une <strong>fenêtre dédiée Chrome</strong>, capturent <strong>toutes les annonces disponibles</strong> page après page (avec pause auto en cas de CAPTCHA), puis ferment la fenêtre à la fin.
+            <strong>Collecte assistée (Extension Web Chrome v0.3.0) :</strong> en mode <strong>Collecte auto</strong>, tous vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches chirurgicales par gare et carte) ouvrent une <strong>fenêtre dédiée Chrome</strong>, capturent <strong>toutes les annonces disponibles</strong> page après page (avec pause auto en cas de CAPTCHA), puis ferment la fenêtre à la fin.
           </div>
           <button class="btn btn-secondary btn-sm" data-jump="extension">Extension Chrome</button>
         </div>
@@ -586,7 +612,7 @@
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h2>Téléchargement &amp; Mise à jour automatique</h2>
-                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.2.13</span>
+                <span class="tag tag-ok" id="ext-status-badge">Synchronisée · v0.3.0</span>
               </div>
               <p class="panel-sub" id="ext-status-sub">
                 Maxence-Immo maintient automatiquement le dossier de l'extension à jour sur votre PC à chaque mise à jour de l'application (et sur demande depuis GitHub).

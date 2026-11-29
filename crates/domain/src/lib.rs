@@ -11,34 +11,24 @@ pub struct CoordWgs84 {
 }
 
 /// Tranche d'âge de l'emprunteur (détermine bonification LBP < 36 ans et Crédit Logement Initio < 37 ans).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgeBracket {
+    #[default]
     Under36,
     Age36,
     Over36,
 }
 
-impl Default for AgeBracket {
-    fn default() -> Self {
-        Self::Under36
-    }
-}
-
 /// Type de garantie bancaire retenue avec La Banque Postale.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GuaranteeType {
+    #[default]
     CreditLogementAuto,
     CreditLogementInitio,
     CreditLogementClassic,
     HypothequePpd,
-}
-
-impl Default for GuaranteeType {
-    fn default() -> Self {
-        Self::CreditLogementAuto
-    }
 }
 
 fn default_tenant_insurance() -> Decimal {
@@ -490,19 +480,14 @@ pub struct StationOpportunity {
 }
 
 /// Type de bien / programme.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertyType {
+    #[default]
     Ancien,
     NeufVefa,
     NeufTva55,
     NeufBrs,
-}
-
-impl Default for PropertyType {
-    fn default() -> Self {
-        Self::Ancien
-    }
 }
 
 /// Niveau de certitude géographique d'une annonce (pipeline à 4 niveaux).
@@ -582,20 +567,15 @@ pub struct ListingScore {
 }
 
 /// Statut utilisateur de suivi d'une annonce.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ListingStatus {
+    #[default]
     Nouveau,
     AAppeler,
     Visite,
     Favori,
     Ecarte,
-}
-
-impl Default for ListingStatus {
-    fn default() -> Self {
-        Self::Nouveau
-    }
 }
 
 /// Entrée d'historique de prix pour détecter les baisses.
@@ -634,6 +614,8 @@ pub struct Listing {
     pub construction_year: Option<u16>,
     #[serde(default)]
     pub heating_type: Option<String>,
+    #[serde(default)]
+    pub property_condition: Option<String>,
     pub has_balcony_or_terrace: bool,
     pub has_elevator: Option<bool>,
     pub has_parking: bool,
@@ -691,6 +673,8 @@ pub struct IngestListingPayload {
     pub construction_year: Option<u16>,
     #[serde(default)]
     pub heating_type: Option<String>,
+    #[serde(default)]
+    pub property_condition: Option<String>,
     #[serde(default)]
     pub has_balcony_or_terrace: bool,
     pub has_elevator: Option<bool>,

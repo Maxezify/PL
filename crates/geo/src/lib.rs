@@ -29,7 +29,7 @@ pub fn haversine_meters(a: CoordWgs84, b: CoordWgs84) -> f64 {
     let lat1 = a.lat.to_radians();
     let lat2 = b.lat.to_radians();
     let h = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
-    2.0 * r * h.sqrt().asin()
+    2.0 * r * h.clamp(0.0, 1.0).sqrt().asin()
 }
 
 /// Estimation conservatrice du temps de marche (facteur de détour urbain 1.28) si l'API IGN est indisponible.
@@ -66,11 +66,11 @@ pub fn point_in_isochrone(coord: CoordWgs84, geojson_val: &Value) -> bool {
     let pt = Point::new(coord.lon, coord.lat);
     match gj {
         GeoJson::Geometry(g) => geometry_contains(g, pt),
-        GeoJson::Feature(f) => f.geometry.map_or(false, |g| geometry_contains(g, pt)),
+        GeoJson::Feature(f) => f.geometry.is_some_and(|g| geometry_contains(g, pt)),
         GeoJson::FeatureCollection(fc) => fc
             .features
             .into_iter()
-            .any(|f| f.geometry.map_or(false, |g| geometry_contains(g, pt))),
+            .any(|f| f.geometry.is_some_and(|g| geometry_contains(g, pt))),
     }
 }
 
@@ -86,7 +86,7 @@ fn geometry_contains(g: geojson::Geometry, pt: Point<f64>) -> bool {
 }
 
 /// Trouve la gare Est la plus proche à vol d'oiseau.
-pub fn find_nearest_station<'a>(coord: CoordWgs84, stations: &'a [Station]) -> Option<(&'a Station, f64)> {
+pub fn find_nearest_station(coord: CoordWgs84, stations: &[Station]) -> Option<(&Station, f64)> {
     stations
         .iter()
         .map(|s| (s, haversine_meters(coord, s.coord)))
@@ -404,7 +404,7 @@ fn parse_positive_floor_number(raw: &str) -> Option<u8> {
         .skip_while(|c| !c.is_ascii_digit())
         .take_while(|c| c.is_ascii_digit())
         .collect();
-    digits.parse::<u8>().ok().filter(|&n| n >= 1 && n <= 40)
+    digits.parse::<u8>().ok().filter(|&n| (1..=40).contains(&n))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -423,6 +423,7 @@ pub struct AdemeQueryParams<'a> {
 
 /// Score un candidat ADEME par rapport aux caractéristiques connues de l'annonce
 /// (DPE kWh, GES, surface, année/période de construction, chauffage énergie+mode, étage).
+#[allow(clippy::too_many_arguments)]
 pub fn score_ademe_candidate(
     params: &AdemeQueryParams<'_>,
     cand_surface: f64,
@@ -559,7 +560,16 @@ pub async fn search_ademe_dpe_candidates(
 ) -> Vec<AdemeCandidate> {
     let mut qs_parts = Vec::new();
     if let Some(num) = params.dpe_number.filter(|s| s.trim().len() >= 10) {
-        qs_parts.push(format!("numero_dpe:\"{}\"", num.trim()));
+        let clean: String = num
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if clean.len() >= 10 {
+            qs_parts.push(format!("numero_dpe:\"{}\"", clean));
+        } else {
+            return Vec::new();
+        }
     } else {
         if params.postal_code.len() != 5 {
             return Vec::new();
@@ -734,7 +744,7 @@ pub async fn search_ademe_dpe_candidates(
         });
     }
 
-    out.sort_by(|a, b| b.match_score_pct.cmp(&a.match_score_pct));
+    out.sort_by_key(|a| std::cmp::Reverse(a.match_score_pct));
     // Élimine les candidats clairement contredits par l'année de construction ou le chauffage quand de meilleurs candidats existent
     if let Some(best_score) = out.first().map(|c| c.match_score_pct) {
         if best_score >= 60 {
@@ -914,7 +924,7 @@ pub async fn resolve_listing_geo(
                         c.match_reasons.push("Dans le cercle portail ≤500 m ✓".to_string());
                     }
                 }
-                cands.sort_by(|a, b| b.match_score_pct.cmp(&a.match_score_pct));
+                cands.sort_by_key(|a| std::cmp::Reverse(a.match_score_pct));
             }
         }
     }
@@ -1074,6 +1084,7 @@ fn same_building(cands: &[AdemeCandidate]) -> bool {
         .all(|c| haversine_meters(first, c.coord) <= 45.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_resolved_geo(
     client: &Client,
     confidence: AddressConfidence,
@@ -1086,19 +1097,21 @@ async fn build_resolved_geo(
     max_walk_minutes: u8,
 ) -> GeoResolution {
     let nearest = find_nearest_station(coord, stations);
-    let (st_id, st_name, st_lines, route) = if let Some((st, _)) = nearest {
-        let r = fetch_ign_pedestrian_route(client, coord, st.coord, walking_speed_kmh).await;
-        (
-            Some(st.id.clone()),
-            Some(st.name.clone()),
-            st.lines.clone(),
-            Some(r),
-        )
-    } else {
-        (None, None, Vec::new(), None)
+    let route_fut = async {
+        if let Some((st, _)) = nearest {
+            Some(fetch_ign_pedestrian_route(client, coord, st.coord, walking_speed_kmh).await)
+        } else {
+            None
+        }
     };
+    let flood_fut = check_georisques_flood(client, coord);
+    let (route, (mut flood_alert, mut geo_summary)) = tokio::join!(route_fut, flood_fut);
 
-    let (mut flood_alert, mut geo_summary) = check_georisques_flood(client, coord).await;
+    let (st_id, st_name, st_lines) = if let Some((st, _)) = nearest {
+        (Some(st.id.clone()), Some(st.name.clone()), st.lines.clone())
+    } else {
+        (None, None, Vec::new())
+    };
     if geo_summary.is_none() {
         if let Some((st, _)) = nearest {
             flood_alert = st.flood_risk == maxence_immo_domain::FloodRiskLevel::EleveMarneSeine;
@@ -1154,7 +1167,16 @@ pub async fn refresh_geo_nearest_station(
     };
 
     let station_changed = geo.nearest_station_id.as_deref() != Some(st.id.as_str());
+    // Évite les appels IGN redondants si la gare la plus proche n'a pas changé et qu'un itinéraire valide existe déjà
+    if !station_changed && geo.walk_distance_m.is_some() && geo.route_geojson.is_some() {
+        return false;
+    }
+
     let route = fetch_ign_pedestrian_route(client, coord, st.coord, walking_speed_kmh).await;
+    // Ne jamais écraser un itinéraire IGN déjà enregistré par une estimation hors-ligne à vol d'oiseau
+    if !route.from_ign && !station_changed && geo.walk_distance_m.is_some() {
+        return false;
+    }
     let dist_changed = geo
         .walk_distance_m
         .map(|old_m| old_m.abs_diff(route.distance_m) >= 40)

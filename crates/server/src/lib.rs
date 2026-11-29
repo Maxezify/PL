@@ -35,14 +35,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::{Path as FsPath, PathBuf};
+use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, RwLock as StdRwLock,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
 use tokio_stream::StreamExt;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::{info, warn};
@@ -91,19 +91,57 @@ pub struct MunicipalTaxInfo {
 }
 
 #[derive(Clone)]
+pub struct CachedBootstrapCalc {
+    pub envelopes: Vec<FinancingEnvelope>,
+    pub station_opportunities: Vec<StationOpportunity>,
+    pub ign_isochrones_cached_count: usize,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub http: Client,
     pub events_tx: broadcast::Sender<String>,
     pub port: u16,
     pub data_dir: PathBuf,
+    pub local_token: String,
+    pub installed_ext_version: Arc<StdRwLock<String>>,
+    pub stations_cache: Arc<StdRwLock<Option<Vec<Station>>>>,
+    pub bootstrap_cache: Arc<StdRwLock<Option<CachedBootstrapCalc>>>,
     pub crawl_jobs: Arc<tokio::sync::RwLock<HashMap<String, CrawlJob>>>,
-    pub tax_cache: Arc<tokio::sync::RwLock<HashMap<String, MunicipalTaxInfo>>>,
+    pub tax_cache: Arc<tokio::sync::RwLock<HashMap<String, (MunicipalTaxInfo, Instant)>>>,
     pub isochrone_sync_running: Arc<AtomicBool>,
+    pub update_in_progress: Arc<AtomicBool>,
 }
 
 impl AppState {
+    pub fn invalidate_calc_cache(&self) {
+        if let Ok(mut guard) = self.bootstrap_cache.write() {
+            *guard = None;
+        }
+    }
+
+    pub fn invalidate_stations_cache(&self) {
+        if let Ok(mut guard) = self.stations_cache.write() {
+            *guard = None;
+        }
+        self.invalidate_calc_cache();
+    }
+
+    pub fn refresh_installed_ext_version(&self) {
+        let ver = installed_extension_version(&self.data_dir)
+            .unwrap_or_else(embedded_extension_version);
+        if let Ok(mut guard) = self.installed_ext_version.write() {
+            *guard = ver;
+        }
+    }
+
     pub fn build_stations_with_cache(&self) -> Vec<Station> {
+        if let Ok(guard) = self.stations_cache.read() {
+            if let Some(ref cached) = *guard {
+                return cached.clone();
+            }
+        }
         let mut stations = default_east_paris_stations();
         if let Ok(cached) = self.storage.list_cached_isochrones() {
             let map: HashMap<String, CachedStationIsochrone> = cached
@@ -131,6 +169,9 @@ impl AppState {
                 }
             }
         }
+        if let Ok(mut guard) = self.stations_cache.write() {
+            *guard = Some(stations.clone());
+        }
         stations
     }
 
@@ -149,10 +190,13 @@ impl AppState {
         let baremes = self.storage.get_baremes()?;
         let weights = self.storage.get_weights()?;
         let stations = self.build_stations_with_cache();
-        let listings = self.storage.list_listings()?;
+        let stations_by_id: HashMap<&str, &Station> =
+            stations.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut listings = self.storage.list_listings()?;
         let speed_m_per_min = (profile.walking_speed_kmh.clamp(3.5, 6.0) * 1000.0) / 60.0;
+        let now = Utc::now();
 
-        for mut listing in listings {
+        for listing in &mut listings {
             if matches!(
                 listing.geo.confidence,
                 maxence_immo_domain::AddressConfidence::Exact
@@ -167,7 +211,7 @@ impl AppState {
                 }
             }
             if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
-                if let Some(st) = stations.iter().find(|s| s.id == st_id) {
+                if let Some(st) = stations_by_id.get(st_id) {
                     listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
                     listing.dvf_diff_pct = compute_dvf_diff_pct(
                         listing.price,
@@ -176,12 +220,13 @@ impl AppState {
                     );
                 }
             }
-            let plan = compute_property_plan(&profile, &baremes, &listing);
-            listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
+            let plan = compute_property_plan(&profile, &baremes, listing);
+            listing.score = score_listing(listing, Some(&plan), &profile, &weights);
             listing.financing = Some(plan);
-            listing.updated_at = Utc::now();
-            self.storage.upsert_listing(&listing)?;
+            listing.updated_at = now;
         }
+        self.storage.upsert_listings_batch(&listings)?;
+        self.invalidate_calc_cache();
         Ok(())
     }
 }
@@ -204,8 +249,7 @@ async fn require_local_or_token(
     let path = req.uri().path();
     // /api/health reste accessible à l'extension pour afficher l'état de connexion
     if path.starts_with("/api/") && path != "/api/health" && req.method() != Method::OPTIONS {
-        let expected = state.storage.get_local_token().map_err(internal_err)?;
-        check_extension_token(req.headers(), &expected)?;
+        check_extension_token(req.headers(), &state.local_token)?;
     }
     Ok(next.run(req).await)
 }
@@ -285,7 +329,10 @@ pub async fn start_server(
     };
     ensure_extension_synced_on_startup(&data_dir);
     let storage = Arc::new(Storage::open(db_path)?);
-    let (events_tx, _) = broadcast::channel::<String>(64);
+    let local_token = storage.get_local_token()?;
+    let installed_ext = installed_extension_version(&data_dir)
+        .unwrap_or_else(embedded_extension_version);
+    let (events_tx, _) = broadcast::channel::<String>(256);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -297,9 +344,14 @@ pub async fn start_server(
         events_tx,
         port: bound.port(),
         data_dir,
+        local_token,
+        installed_ext_version: Arc::new(StdRwLock::new(installed_ext)),
+        stations_cache: Arc::new(StdRwLock::new(None)),
+        bootstrap_cache: Arc::new(StdRwLock::new(None)),
         crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+        update_in_progress: Arc::new(AtomicBool::new(false)),
     };
 
     let router = build_router(state);
@@ -409,20 +461,19 @@ struct HealthResponse {
 }
 
 async fn api_health(State(state): State<AppState>, headers: HeaderMap) -> Json<HealthResponse> {
-    let count = state.storage.list_listings().map(|v| v.len()).unwrap_or(0);
-    let ext_ver = installed_extension_version(&state.data_dir)
-        .unwrap_or_else(embedded_extension_version);
+    let count = state.storage.count_listings().unwrap_or(0);
+    let ext_ver = state
+        .installed_ext_version
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| embedded_extension_version());
     let provided = headers
         .get("x-local-token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let expected = state.storage.get_local_token().ok();
     let token_checked = provided.is_some();
-    let token_valid = match (provided, expected.as_deref()) {
-        (Some(p), Some(e)) => p == e,
-        _ => false,
-    };
+    let token_valid = provided.is_some_and(|p| p == state.local_token);
     Json(HealthResponse {
         ok: true,
         app: "Maxence-Immo",
@@ -458,16 +509,38 @@ async fn api_bootstrap(
     let profile = state.storage.get_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
-    let local_token = state.storage.get_local_token().map_err(internal_err)?;
-    let envelopes = compute_all_envelopes(&profile, &baremes);
-    let stations = state.build_stations_with_cache();
-    let ign_cached = stations
-        .iter()
-        .filter(|s| s.isochrone_source.starts_with("ign_"))
-        .count();
-    let station_opportunities = rank_stations_for_profile(&stations, &envelopes, &profile);
+    let local_token = state.local_token.clone();
+
+    let calc = {
+        let cached = state
+            .bootstrap_cache
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(hit) = cached {
+            hit
+        } else {
+            let envelopes = compute_all_envelopes(&profile, &baremes);
+            let stations = state.build_stations_with_cache();
+            let ign_cached = stations
+                .iter()
+                .filter(|s| s.isochrone_source.starts_with("ign_"))
+                .count();
+            let station_opportunities = rank_stations_for_profile(&stations, &envelopes, &profile);
+            let computed = CachedBootstrapCalc {
+                envelopes,
+                station_opportunities,
+                ign_isochrones_cached_count: ign_cached,
+            };
+            if let Ok(mut guard) = state.bootstrap_cache.write() {
+                *guard = Some(computed.clone());
+            }
+            computed
+        }
+    };
+
     let mut listings = state.storage.list_listings().map_err(internal_err)?;
-    listings.sort_by(|a, b| b.score.total.cmp(&a.score.total));
+    listings.sort_by_key(|a| std::cmp::Reverse(a.score.total));
     let checklist = state.storage.list_checklist().map_err(internal_err)?;
 
     Ok(Json(BootstrapResponse {
@@ -479,11 +552,11 @@ async fn api_bootstrap(
         profile,
         baremes,
         weights,
-        envelopes,
-        station_opportunities,
+        envelopes: calc.envelopes,
+        station_opportunities: calc.station_opportunities,
         listings,
         checklist,
-        ign_isochrones_cached_count: ign_cached,
+        ign_isochrones_cached_count: calc.ign_isochrones_cached_count,
     }))
 }
 
@@ -493,6 +566,7 @@ async fn api_update_profile(
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
     profile.updated_at = Utc::now();
     state.storage.save_profile(&profile).map_err(internal_err)?;
+    state.invalidate_calc_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
     state.emit_event("profile_updated", serde_json::json!({}));
     api_bootstrap(State(state)).await
@@ -509,6 +583,7 @@ async fn api_update_baremes(
     Json(baremes): Json<Baremes2026>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
     state.storage.save_baremes(&baremes).map_err(internal_err)?;
+    state.invalidate_calc_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
     state.emit_event("baremes_updated", serde_json::json!({}));
     api_bootstrap(State(state)).await
@@ -519,6 +594,7 @@ async fn api_update_weights(
     Json(weights): Json<ScoringWeights>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
     state.storage.save_weights(&weights).map_err(internal_err)?;
+    state.invalidate_calc_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
     state.emit_event("weights_updated", serde_json::json!({}));
     api_bootstrap(State(state)).await
@@ -584,6 +660,7 @@ async fn api_sync_isochrones(
                             source,
                             updated_at: Utc::now(),
                         });
+                    state_bg.invalidate_stations_cache();
                 }
             }
             state_bg.emit_event(
@@ -598,6 +675,7 @@ async fn api_sync_isochrones(
             // Respect strict de la limite IGN 5 req/s (260ms entre chaque appel)
             tokio::time::sleep(Duration::from_millis(260)).await;
         }
+        state_bg.invalidate_stations_cache();
         state_bg.emit_event(
             "isochrone_done",
             serde_json::json!({ "total": total, "ign_ok": ign_ok }),
@@ -719,7 +797,7 @@ fn json_ci_f64(
     match v {
         serde_json::Value::Number(n) => n.as_f64(),
         serde_json::Value::String(s) => {
-            let clean = s.trim().replace(',', ".").replace('%', "").replace(' ', "");
+            let clean = s.trim().replace(',', ".").replace(['%', ' '], "");
             clean.parse::<f64>().ok()
         }
         _ => None,
@@ -848,6 +926,19 @@ async fn resolve_insee_via_geo_api(
     Some((code, nom))
 }
 
+const TAX_CACHE_LIVE_TTL: Duration = Duration::from_secs(24 * 3600);
+const TAX_CACHE_OFFLINE_TTL: Duration = Duration::from_secs(300);
+const TAX_CACHE_MAX_ENTRIES: usize = 512;
+
+fn tax_entry_is_fresh(entry: &(MunicipalTaxInfo, Instant)) -> bool {
+    let ttl = if entry.0.live_dgfip {
+        TAX_CACHE_LIVE_TTL
+    } else {
+        TAX_CACHE_OFFLINE_TTL
+    };
+    entry.1.elapsed() < ttl
+}
+
 async fn resolve_municipal_taxe_fonciere(
     state: &AppState,
     postal_code: &str,
@@ -858,8 +949,8 @@ async fn resolve_municipal_taxe_fonciere(
     let composite_key = format!("{}::{}", cp, commune_key);
     if !cp.is_empty() {
         let cache = state.tax_cache.read().await;
-        if let Some(hit) = cache.get(&composite_key) {
-            return hit.clone();
+        if let Some(hit) = cache.get(&composite_key).filter(|e| tax_entry_is_fresh(e)) {
+            return hit.0.clone();
         }
     }
 
@@ -898,8 +989,8 @@ async fn resolve_municipal_taxe_fonciere(
 
     if !insee_code.is_empty() {
         let cache = state.tax_cache.read().await;
-        if let Some(hit) = cache.get(&insee_code) {
-            let mut copy = hit.clone();
+        if let Some(hit) = cache.get(&insee_code).filter(|e| tax_entry_is_fresh(e)) {
+            let mut copy = hit.0.clone();
             if !cp.is_empty() {
                 copy.postal_code = cp.to_string();
             }
@@ -950,14 +1041,21 @@ async fn resolve_municipal_taxe_fonciere(
         source_label: "Référentiel DGFiP 2025 (hors-ligne)".to_string(),
     });
 
-    // Ne met en cache que les réponses DGFiP live (un échec réseau transitoire ne doit pas figer le fallback)
-    if final_info.live_dgfip {
+    // Mise en cache avec TTL : 24h pour DGFiP live, 5 min pour le fallback hors-ligne (évite les timeouts en rafale)
+    {
         let mut cache = state.tax_cache.write().await;
+        if cache.len() >= TAX_CACHE_MAX_ENTRIES {
+            cache.retain(|_, v| tax_entry_is_fresh(v));
+            if cache.len() >= TAX_CACHE_MAX_ENTRIES {
+                cache.clear();
+            }
+        }
+        let now = Instant::now();
         if !cp.is_empty() {
-            cache.insert(composite_key, final_info.clone());
+            cache.insert(composite_key, (final_info.clone(), now));
         }
         if !final_info.insee_code.is_empty() {
-            cache.insert(final_info.insee_code.clone(), final_info.clone());
+            cache.insert(final_info.insee_code.clone(), (final_info.clone(), now));
         }
     }
 
@@ -1343,7 +1441,7 @@ fn clean_megatitle(
     let low = collapsed.to_lowercase();
     let bullet_count = collapsed.matches('•').count();
     let looks_concatenated = collapsed.is_empty()
-        || collapsed.len() > 92
+        || collapsed.chars().count() > 92
         || low.contains("€/m²")
         || low.contains("à partir de ")
         || bullet_count >= 3
@@ -1493,7 +1591,7 @@ fn parse_next_euro_amount(slice: &str, max_bytes: usize) -> Option<(f64, usize)>
         let parts: Vec<&str> = candidate.split(' ').filter(|p| !p.is_empty()).collect();
         let clean_num = if parts.len() >= 2 {
             let last = *parts.last().unwrap();
-            let last_int = last.split(|c| c == ',' || c == '.').next().unwrap_or("");
+            let last_int = last.split([',', '.']).next().unwrap_or("");
             let prev = parts[parts.len() - 2];
             if last_int.len() == 3 && (1..=2).contains(&prev.len()) && prev.bytes().all(|b| b.is_ascii_digit()) {
                 format!("{}{}", prev, last).replace(',', ".")
@@ -1805,9 +1903,7 @@ pub fn extract_construction_year_from_text(raw: &str) -> Option<u16> {
 pub fn extract_heating_from_text(raw: &str) -> Option<String> {
     let lower = raw.to_lowercase();
     let norm = lower
-        .replace('é', "e")
-        .replace('è', "e")
-        .replace('ê', "e")
+        .replace(['é', 'è', 'ê'], "e")
         .replace('à', "a")
         .replace('ô', "o")
         .replace('î', "i")
@@ -1917,6 +2013,163 @@ pub fn extract_heating_from_text(raw: &str) -> Option<String> {
     }
 }
 
+fn canonicalize_property_condition(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, ':' | '-' | '–' | '•' | '.' | ',' | ';'));
+    if cleaned.is_empty() || cleaned.chars().count() > 64 {
+        return None;
+    }
+    let low = cleaned
+        .to_lowercase()
+        .replace(['é', 'è', 'ê', 'ë'], "e")
+        .replace(['à', 'â', 'ä'], "a")
+        .replace(['î', 'ï'], "i")
+        .replace(['ô', 'ö'], "o")
+        .replace(['ù', 'û', 'ü'], "u");
+
+    // Rejette explicitement les libellés légaux/administratifs qui commencent par "État ..."
+    if low.contains("risques")
+        || low.contains("pollution")
+        || low.contains("georisques")
+        || low.contains("hypothec")
+        || low.contains("descriptif")
+        || low.contains("futur")
+        || low.contains("parasit")
+        || low.contains("lieux")
+        || low.contains("civil")
+    {
+        return None;
+    }
+
+    if low.contains("renovation necessaire")
+        || low.contains("renovation complete")
+        || low.contains("renovation totale")
+        || low.contains("renovation integrale")
+    {
+        return Some("Rénovation nécessaire".to_string());
+    }
+    if low.contains("a renover")
+        || low.contains("travaux a prevoir")
+        || low.contains("gros travaux")
+        || low.contains("a refaire")
+        || low.contains("renovation a prevoir")
+        || low.contains("renovation lourde")
+        || low.contains("travaux de renovation")
+    {
+        return Some("Travaux à prévoir".to_string());
+    }
+    if low.contains("mauvais etat") || low.contains("vetuste") || low.contains("delabre") {
+        return Some("Mauvais état".to_string());
+    }
+    if low.contains("a rafraichir")
+        || low.contains("rafraichissement")
+        || low.contains("petits travaux")
+        || low.contains("travaux legers")
+    {
+        return Some("À rafraîchir".to_string());
+    }
+    if low.contains("etat moyen") || low.contains("etat correct") || low == "moyen" {
+        return Some("État moyen".to_string());
+    }
+    if low.contains("refait a neuf")
+        || low.contains("entierement renove")
+        || low.contains("renove a neuf")
+        || low == "renove"
+    {
+        return Some("Refait à neuf".to_string());
+    }
+    if low.contains("tres bon") || low.contains("excellent") || low.contains("comme neuf") {
+        return Some("Très bon état".to_string());
+    }
+    if low.contains("bon etat") || low == "bon" {
+        return Some("Bon état".to_string());
+    }
+    if low == "neuf" || low == "etat neuf" {
+        return Some("Neuf".to_string());
+    }
+    None
+}
+
+/// Extrait l'état du bien (ex: bloc SeLoger « Performance énergétique → État : Rénovation nécessaire »,
+/// ou champ Leboncoin « État général : Travaux à prévoir ») en ignorant les faux positifs légaux
+/// (« État des risques », « État futur d'achèvement », etc.).
+pub fn extract_property_condition_from_text(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    for (idx, line) in lines.iter().enumerate() {
+        let low = line
+            .to_lowercase()
+            .replace(['é', 'è', 'ê', 'ë'], "e")
+            .replace(['à', 'â', 'ä'], "a");
+
+        // 1. Ligne libellé seule (format SeLoger : "État" puis ligne suivante "Rénovation nécessaire")
+        if matches!(
+            low.trim_end_matches(':').trim(),
+            "etat" | "etat du bien" | "etat general" | "etat interieur"
+        ) {
+            if let Some(next_line) = lines.get(idx + 1) {
+                if let Some(canon) = canonicalize_property_condition(next_line) {
+                    return Some(canon);
+                }
+            }
+            continue;
+        }
+
+        // 2. Ligne "État : <valeur>" ou "État du bien : <valeur>" ou "État général : <valeur>"
+        for prefix in ["etat du bien", "etat general", "etat interieur", "etat"] {
+            if let Some(rest) = low.strip_prefix(prefix) {
+                let rest_trim = rest.trim_start();
+                if rest_trim.starts_with(':') || rest_trim.starts_with('-') || rest_trim.starts_with('–') {
+                    // Extrait la portion originale correspondante après le séparateur
+                    if let Some(sep_idx) = line.find([':', '-', '–']) {
+                        let val = line[sep_idx + 1..].trim();
+                        if let Some(canon) = canonicalize_property_condition(val) {
+                            return Some(canon);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Repli prudent sur la description libre : uniquement mentions explicites de rénovation / travaux
+    let norm = raw
+        .to_lowercase()
+        .replace(['é', 'è', 'ê', 'ë'], "e")
+        .replace(['à', 'â', 'ä'], "a")
+        .replace(['î', 'ï'], "i")
+        .replace(['ô', 'ö'], "o");
+
+    if norm.contains("renovation necessaire")
+        || norm.contains("renovation complete a prevoir")
+        || norm.contains("renovation totale a prevoir")
+    {
+        return Some("Rénovation nécessaire".to_string());
+    }
+    if !norm.contains("sans travaux")
+        && !norm.contains("aucun travaux")
+        && !norm.contains("pas de travaux")
+        && (norm.contains("travaux de renovation a prevoir")
+            || norm.contains("gros travaux a prevoir")
+            || norm.contains("appartement a renover")
+            || norm.contains("bien a renover")
+            || norm.contains("a renover entierement")
+            || norm.contains("a renover completement"))
+    {
+        return Some("Travaux à prévoir".to_string());
+    }
+    if norm.contains("a rafraichir") || norm.contains("rafraichissement a prevoir") {
+        return Some("À rafraîchir".to_string());
+    }
+
+    None
+}
+
 /// Extrait la redevance foncière mensuelle BRS (€/mois) depuis le texte d'une annonce :
 /// - Mensuelle directe : "Redevance foncière : 85 €/mois", "Redevance mensuelle OFS : 72,50 €"
 /// - Au m²/mois : "Redevance : 1,85 €/m²/mois" -> multipliée automatiquement par `surface_m2`
@@ -2001,12 +2254,8 @@ pub fn extract_monthly_brs_fee_from_text(raw: &str, surface_m2: f64) -> Option<D
 
 async fn api_ingest_listing(
     State(state): State<AppState>,
-    headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<IngestResponse>, (StatusCode, String)> {
-    let expected = state.storage.get_local_token().map_err(internal_err)?;
-    check_extension_token(&headers, &expected)?;
-
     let mut payload: IngestListingPayload = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("JSON invalide : {}", e)))?;
 
@@ -2081,6 +2330,26 @@ async fn api_ingest_listing(
         {
             payload.heating_type = extract_heating_from_text(desc);
         }
+        if payload
+            .property_condition
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            payload.property_condition = extract_property_condition_from_text(desc);
+        }
+    }
+    if let Some(raw_cond) = payload
+        .property_condition
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload.property_condition = Some(
+            canonicalize_property_condition(raw_cond).unwrap_or_else(|| raw_cond.to_string()),
+        );
+    } else {
+        payload.property_condition = None;
     }
 
     let mut tax_is_estimated = false;
@@ -2131,7 +2400,7 @@ async fn api_ingest_listing(
             let same_as_last = prev
                 .price_history
                 .last()
-                .map_or(false, |e| e.price == payload.price && e.source == payload.source_portal);
+                .is_some_and(|e| e.price == payload.price && e.source == payload.source_portal);
             if !same_as_last {
                 prev.price_history.push(PriceHistoryEntry {
                     price: payload.price,
@@ -2234,6 +2503,9 @@ async fn api_ingest_listing(
                 }
             }
         }
+        if prev.property_condition.is_none() && payload.property_condition.is_some() {
+            prev.property_condition = payload.property_condition.clone();
+        }
         if !prev.has_balcony_or_terrace && payload.has_balcony_or_terrace {
             prev.has_balcony_or_terrace = true;
         }
@@ -2274,11 +2546,10 @@ async fn api_ingest_listing(
             prev.raw_address = payload.raw_address.clone();
             geo_needs_refresh = true;
         }
-        if !prev_is_resolved && payload.coord.is_some() {
-            geo_needs_refresh = true;
-        } else if prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact
-            && payload.coord.is_some()
-            && payload.coord_is_exact
+        if payload.coord.is_some()
+            && (!prev_is_resolved
+                || (prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact
+                    && payload.coord_is_exact))
         {
             geo_needs_refresh = true;
         }
@@ -2312,6 +2583,7 @@ async fn api_ingest_listing(
             floor: prev.floor.clone(),
             construction_year: prev.construction_year,
             heating_type: prev.heating_type.clone(),
+            property_condition: prev.property_condition.clone(),
             has_balcony_or_terrace: prev.has_balcony_or_terrace,
             has_elevator: prev.has_elevator,
             has_parking: prev.has_parking,
@@ -2394,6 +2666,7 @@ async fn api_ingest_listing(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string),
+            property_condition: payload.property_condition.clone(),
             has_balcony_or_terrace: payload.has_balcony_or_terrace,
             has_elevator: payload.has_elevator,
             has_parking: payload.has_parking,
@@ -2485,9 +2758,11 @@ async fn api_reclassify_all_listings(
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
     let stations = state.build_stations_with_cache();
+    let stations_by_id: HashMap<&str, &Station> =
+        stations.iter().map(|s| (s.id.as_str(), s)).collect();
     let listings = state.storage.list_listings().map_err(internal_err)?;
     let total_count = listings.len();
-    let mut updated_count = 0usize;
+    let mut updated_listings: Vec<Listing> = Vec::new();
 
     for mut listing in listings {
         let mut changed = false;
@@ -2605,6 +2880,17 @@ async fn api_reclassify_all_listings(
                     ademe_clues_improved = true;
                 }
             }
+            if listing
+                .property_condition
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                if let Some(cond) = extract_property_condition_from_text(desc) {
+                    listing.property_condition = Some(cond);
+                    changed = true;
+                }
+            }
         }
 
         // Recalcule la validation "1 chambre minimum" (permet de valider les 2 chambres / T3 existants)
@@ -2631,6 +2917,7 @@ async fn api_reclassify_all_listings(
             floor: listing.floor.clone(),
             construction_year: listing.construction_year,
             heating_type: listing.heating_type.clone(),
+            property_condition: listing.property_condition.clone(),
             has_balcony_or_terrace: listing.has_balcony_or_terrace,
             has_elevator: listing.has_elevator,
             has_parking: listing.has_parking,
@@ -2686,8 +2973,8 @@ async fn api_reclassify_all_listings(
             changed = true;
         }
 
-        if listing.geo.coord.is_some() {
-            if refresh_geo_nearest_station(
+        if listing.geo.coord.is_some()
+            && refresh_geo_nearest_station(
                 &state.http,
                 &mut listing.geo,
                 &stations,
@@ -2695,16 +2982,14 @@ async fn api_reclassify_all_listings(
                 profile.max_walk_minutes,
             )
             .await
-            {
-                changed = true;
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
+        {
+            changed = true;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
 
         if changed {
-            updated_count += 1;
             if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
-                if let Some(st) = stations.iter().find(|s| s.id == st_id) {
+                if let Some(st) = stations_by_id.get(st_id) {
                     listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
                     listing.dvf_diff_pct = compute_dvf_diff_pct(
                         listing.price,
@@ -2717,8 +3002,16 @@ async fn api_reclassify_all_listings(
             listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
             listing.financing = Some(plan);
             listing.updated_at = Utc::now();
-            state.storage.upsert_listing(&listing).map_err(internal_err)?;
+            updated_listings.push(listing);
         }
+    }
+
+    let updated_count = updated_listings.len();
+    if !updated_listings.is_empty() {
+        state
+            .storage
+            .upsert_listings_batch(&updated_listings)
+            .map_err(internal_err)?;
     }
 
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
@@ -2766,6 +3059,8 @@ struct PatchListingRequest {
     annual_energy_cost_max: Option<Option<Decimal>>,
     price: Option<Decimal>,
     property_type: Option<maxence_immo_domain::PropertyType>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    property_condition: Option<Option<String>>,
     title: Option<String>,
     commune: Option<String>,
     postal_code: Option<String>,
@@ -2816,6 +3111,19 @@ async fn api_patch_listing(
     }
     if let Some(pt) = req.property_type {
         listing.property_type = pt;
+    }
+    if let Some(opt_cond) = req.property_condition {
+        listing.property_condition = opt_cond.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(
+                    canonicalize_property_condition(trimmed)
+                        .unwrap_or_else(|| trimmed.to_string()),
+                )
+            }
+        });
     }
     if let Some(t) = req.title.filter(|s| !s.trim().is_empty()) {
         listing.title = t.trim().to_string();
@@ -2911,6 +3219,7 @@ async fn api_resolve_listing_address(
         floor: listing.floor.clone(),
         construction_year: listing.construction_year,
         heating_type: listing.heating_type.clone(),
+        property_condition: listing.property_condition.clone(),
         has_balcony_or_terrace: listing.has_balcony_or_terrace,
         has_elevator: listing.has_elevator,
         has_parking: listing.has_parking,
@@ -3049,6 +3358,7 @@ async fn api_import_backup(
     Json(bundle): Json<BackupBundle>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
     state.storage.import_backup(&bundle).map_err(internal_err)?;
+    state.invalidate_stations_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
     state.emit_event("backup_restored", serde_json::json!({}));
     api_bootstrap(State(state)).await
@@ -3245,7 +3555,7 @@ struct UpdateInstallResponse {
 
 pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     let clean = raw.trim().trim_start_matches('v').trim_start_matches('V');
-    let core = clean.split('-').next().unwrap_or(clean);
+    let core = clean.split(['-', '+']).next().unwrap_or(clean);
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
@@ -3468,6 +3778,24 @@ async fn api_check_update(State(state): State<AppState>) -> Json<UpdateCheckResp
 async fn api_install_update(
     State(state): State<AppState>,
 ) -> Result<Json<UpdateInstallResponse>, (StatusCode, String)> {
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "Une mise à jour est déjà en cours de téléchargement.".to_string(),
+        ));
+    }
+    struct UpdateGuard(Arc<AtomicBool>);
+    impl Drop for UpdateGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = UpdateGuard(state.update_in_progress.clone());
+
     let release = fetch_latest_github_release(&state.http)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
@@ -3509,14 +3837,14 @@ async fn api_install_update(
     let backup_path = match state.storage.export_backup() {
         Ok(bundle) => {
             let backups_dir = state.data_dir.join("backups");
-            let _ = std::fs::create_dir_all(&backups_dir);
+            let _ = tokio::fs::create_dir_all(&backups_dir).await;
             let file_name = format!(
                 "auto-before-update-{}.json",
                 Utc::now().format("%Y%m%d-%H%M%S")
             );
             let target = backups_dir.join(file_name);
             if let Ok(json_str) = serde_json::to_string_pretty(&bundle) {
-                if std::fs::write(&target, json_str).is_ok() {
+                if tokio::fs::write(&target, json_str).await.is_ok() {
                     Some(target.to_string_lossy().to_string())
                 } else {
                     None
@@ -3528,16 +3856,11 @@ async fn api_install_update(
         Err(_) => None,
     };
 
-    // 2. Téléchargement de l'installeur officiel depuis GitHub Releases (timeout 180s)
-    let dl_client = Client::builder()
-        .timeout(Duration::from_secs(180))
-        .connect_timeout(Duration::from_secs(15))
-        .user_agent(format!("Maxence-Immo/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(internal_err)?;
-
-    let resp = dl_client
+    // 2. Téléchargement de l'installeur officiel depuis GitHub Releases (timeout 180s sur le client partagé)
+    let resp = state
+        .http
         .get(&installer.browser_download_url)
+        .timeout(Duration::from_secs(180))
         .send()
         .await
         .map_err(|e| {
@@ -3586,7 +3909,7 @@ async fn api_install_update(
     );
     let target_exe = std::env::temp_dir().join(unique_name);
 
-    std::fs::write(&target_exe, &bytes).map_err(|e| {
+    tokio::fs::write(&target_exe, &bytes).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Impossible d'écrire l'installeur temporaire : {}", e),
@@ -3664,8 +3987,7 @@ fn strip_html_to_normalized_text(html: &str) -> String {
     let decoded = out
         .replace("&nbsp;", " ")
         .replace("&#160;", " ")
-        .replace('\u{00A0}', " ")
-        .replace('\u{202F}', " ")
+        .replace(['\u{00A0}', '\u{202F}'], " ")
         .replace("&rsquo;", "'")
         .replace("&#039;", "'")
         .replace("&eacute;", "é")
@@ -3882,6 +4204,7 @@ async fn api_sync_baremes(
 
     if live_official_json_ok || live_bdf_ok {
         state.storage.save_baremes(&baremes).map_err(internal_err)?;
+        state.invalidate_calc_cache();
         state.recalculate_all_listings().map_err(internal_err)?;
         state.emit_event("baremes_synced", serde_json::json!({ "live_bdf_ok": live_bdf_ok }));
     } else if sources.is_empty() {
@@ -3942,10 +4265,23 @@ fn write_extension_files_to_dir(target_dir: &FsPath, files: &[(String, Vec<u8>)]
     let mut written = 0usize;
     for (rel_path, content) in files {
         let clean = rel_path.trim_start_matches('/');
-        if clean.is_empty() || clean.contains("..") || clean.starts_with('\\') {
+        if clean.is_empty() || clean.contains('\\') {
             continue;
         }
-        let dest = target_dir.join(clean);
+        let rel = FsPath::new(clean);
+        let mut has_normal = false;
+        let all_normal = rel.components().all(|c| {
+            if matches!(c, Component::Normal(_)) {
+                has_normal = true;
+                true
+            } else {
+                false
+            }
+        });
+        if !has_normal || !all_normal {
+            continue;
+        }
+        let dest = target_dir.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -4285,7 +4621,7 @@ async fn api_extension_sync(
             let all_files_present = EXTENSION_FILES
                 .iter()
                 .all(|rel| target_dir.join(rel).exists());
-            let disk_is_newer_or_equal = current_disk.as_deref().map_or(false, |dv| {
+            let disk_is_newer_or_equal = current_disk.as_deref().is_some_and(|dv| {
                 match (parse_semver_tuple(dv), parse_semver_tuple(&embedded_ver)) {
                     (Some(d), Some(e)) => d >= e,
                     _ => dv == embedded_ver,
@@ -4315,6 +4651,7 @@ async fn api_extension_sync(
         }
     };
 
+    state.refresh_installed_ext_version();
     state.emit_event(
         "extension_synced",
         serde_json::json!({ "source": source_used, "files_written": files_written }),
@@ -4469,14 +4806,17 @@ async fn serve_crawl_launch_page(
         jobs.get(&job_id).cloned()
     };
 
-    let local_token = state.storage.get_local_token().unwrap_or_default();
-    let (portal_lbl, target_url, safe_job_id) = match job_opt {
-        Some(j) => (j.portal, j.url, j.id),
-        None => (
-            "Portail".to_string(),
-            String::new(),
-            String::new(),
-        ),
+    // N'expose le jeton local que pour une collecte légitime en attente (pending)
+    let (portal_lbl, target_url, safe_job_id, exposed_token) = match job_opt {
+        Some(j) => {
+            let tok = if j.status == "pending" {
+                state.local_token.clone()
+            } else {
+                String::new()
+            };
+            (j.portal, j.url, j.id, tok)
+        }
+        None => ("Portail".to_string(), String::new(), String::new(), String::new()),
     };
 
     let html = format!(
@@ -4486,6 +4826,7 @@ async fn serve_crawl_launch_page(
   <meta charset="UTF-8" />
   <title>Maxence-Immo — Lancement de la collecte assistée</title>
   <style>
+    :root {{ color-scheme: light dark; }}
     body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#f6f5f0; color:#132338; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; padding:24px; }}
     .card {{ max-width:520px; width:100%; background:#fff; border:1.5px solid #132338; border-radius:14px; padding:26px 28px; box-shadow:0 16px 40px rgba(16,30,48,0.12); }}
     .kicker {{ display:inline-block; background:#101e30; color:#dfb675; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; padding:3px 10px; border-radius:99px; }}
@@ -4493,7 +4834,17 @@ async fn serve_crawl_launch_page(
     p {{ margin:0 0 12px; font-size:13.5px; color:#4a5b70; line-height:1.5; }}
     .fallback {{ display:none; margin-top:16px; padding:14px; background:#fdf9f0; border:1px solid rgba(223,182,117,0.7); border-radius:10px; font-size:12.5px; color:#132338; }}
     .btn {{ display:inline-block; margin-top:10px; padding:9px 15px; border-radius:8px; background:#132338; color:#fff; text-decoration:none; font-weight:600; font-size:13px; border:none; cursor:pointer; }}
+    .btn-ghost {{ background:#fff; color:#132338; border:1px solid #132338; margin-left:6px; }}
     code {{ font-family:ui-monospace,Consolas,monospace; background:#eeece5; padding:1px 5px; border-radius:4px; }}
+    @media (prefers-color-scheme: dark) {{
+      body {{ background:#0d131c; color:#e6ecf5; }}
+      .card {{ background:#141d2b; border-color:#2a3a52; box-shadow:0 16px 40px rgba(0,0,0,0.45); }}
+      p {{ color:#a7b6c9; }}
+      .fallback {{ background:#1f1c14; border-color:rgba(223,182,117,0.45); color:#e6ecf5; }}
+      .btn {{ background:#dfb675; color:#101e30; }}
+      .btn-ghost {{ background:transparent; color:#e6ecf5; border-color:#3a4f6d; }}
+      code {{ background:#1d283a; color:#f1d39f; }}
+    }}
   </style>
 </head>
 <body>
@@ -4518,11 +4869,11 @@ async fn serve_crawl_launch_page(
 </html>"#,
         ver = env!("CARGO_PKG_VERSION"),
         job_id = html_escape_minimal(&safe_job_id),
-        local_token = html_escape_minimal(&local_token),
+        local_token = html_escape_minimal(&exposed_token),
         portal = html_escape_minimal(&portal_lbl),
         manual_link = if !target_url.is_empty() {
             format!(
-                r#" <a class="btn" style="background:#fff;color:#132338;border:1px solid #132338;margin-left:6px;" href="{}">Ouvrir la recherche manuellement ↗</a>"#,
+                r#" <a class="btn btn-ghost" href="{}">Ouvrir la recherche manuellement ↗</a>"#,
                 html_escape_minimal(&target_url)
             )
         } else {
@@ -4533,6 +4884,10 @@ async fn serve_crawl_launch_page(
     Html(html)
 }
 
+fn is_crawl_active_status(status: &str) -> bool {
+    matches!(status, "pending" | "running" | "paused" | "paused_captcha")
+}
+
 async fn api_crawl_start(
     State(state): State<AppState>,
     Json(req): Json<CrawlStartRequest>,
@@ -4540,7 +4895,6 @@ async fn api_crawl_start(
     let clean_url = validate_portal_url(&req.url)
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
-    let now = Utc::now().to_rfc3339();
     let job_id = Uuid::new_v4().to_string();
     // 0 = illimité (capture toutes les annonces possibles sur chaque page)
     let max_listings = req.max_listings.unwrap_or(0);
@@ -4551,36 +4905,52 @@ async fn api_crawl_start(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Portail".to_string());
 
-    let job = CrawlJob {
-        id: job_id.clone(),
-        portal: portal.clone(),
-        url: clean_url,
-        max_listings,
-        max_pages,
-        close_when_done: req.close_when_done.unwrap_or(true),
-        skip_known: req.skip_known.unwrap_or(true),
-        status: "pending".to_string(),
-        captured_count: 0,
-        merged_count: 0,
-        skipped_count: 0,
-        pages_done: 0,
-        current_page: 1,
-        current_action: format!("Ouverture de la fenêtre dédiée {}…", portal),
-        created_at: now.clone(),
-        updated_at: now,
-    };
-
-    {
+    let job = {
         let mut jobs = state.crawl_jobs.write().await;
-        // Arrête toute collecte précédente encore en attente/cours
+        // 1. Arrête d'abord toute collecte précédente encore en attente/cours AVANT d'horodater le nouveau job
+        let stop_ts = Utc::now().to_rfc3339();
         for prev in jobs.values_mut() {
-            if prev.status == "pending" || prev.status == "running" || prev.status == "paused" || prev.status == "paused_captcha" {
+            if is_crawl_active_status(&prev.status) {
                 prev.status = "stopped".to_string();
-                prev.updated_at = Utc::now().to_rfc3339();
+                prev.updated_at = stop_ts.clone();
             }
         }
-        jobs.insert(job_id.clone(), job.clone());
-    }
+        // Purge les vieux jobs terminés au-delà de 20 pour borner la mémoire
+        if jobs.len() > 20 {
+            let mut finished: Vec<(String, String)> = jobs
+                .iter()
+                .filter(|(_, j)| !is_crawl_active_status(&j.status))
+                .map(|(k, j)| (k.clone(), j.updated_at.clone()))
+                .collect();
+            finished.sort_by(|a, b| a.1.cmp(&b.1));
+            let to_remove = jobs.len().saturating_sub(20);
+            for (k, _) in finished.into_iter().take(to_remove) {
+                jobs.remove(&k);
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let new_job = CrawlJob {
+            id: job_id.clone(),
+            portal: portal.clone(),
+            url: clean_url,
+            max_listings,
+            max_pages,
+            close_when_done: req.close_when_done.unwrap_or(true),
+            skip_known: req.skip_known.unwrap_or(true),
+            status: "pending".to_string(),
+            captured_count: 0,
+            merged_count: 0,
+            skipped_count: 0,
+            pages_done: 0,
+            current_page: 1,
+            current_action: format!("Ouverture de la fenêtre dédiée {}…", portal),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        jobs.insert(job_id.clone(), new_job.clone());
+        new_job
+    };
 
     state.emit_event("crawl_status", serde_json::to_value(&job).unwrap_or_default());
 
@@ -4596,6 +4966,15 @@ async fn api_crawl_start(
 
 async fn api_crawl_active(State(state): State<AppState>) -> Json<Option<CrawlJob>> {
     let jobs = state.crawl_jobs.read().await;
+    // Priorité absolue aux collectes actives (pending/running/paused) sur les collectes terminées
+    let latest_active = jobs
+        .values()
+        .filter(|j| is_crawl_active_status(&j.status))
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .cloned();
+    if latest_active.is_some() {
+        return Json(latest_active);
+    }
     let latest = jobs
         .values()
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
@@ -4613,22 +4992,13 @@ async fn api_crawl_get(
     }
     .ok_or_else(|| (StatusCode::NOT_FOUND, "Collecte introuvable.".to_string()))?;
 
-    let local_token = state.storage.get_local_token().map_err(internal_err)?;
+    let local_token = state.local_token.clone();
     let known_urls: Vec<String> = state
         .storage
-        .list_listings()
+        .list_known_urls()
         .unwrap_or_default()
         .into_iter()
-        .flat_map(|l| {
-            let mut urls = Vec::new();
-            if let Some(u) = l.url {
-                urls.push(canonicalize_listing_url(&u));
-            }
-            for alt in l.alternate_urls {
-                urls.push(canonicalize_listing_url(&alt));
-            }
-            urls
-        })
+        .map(|u| canonicalize_listing_url(&u))
         .collect();
 
     Ok(Json(CrawlJobDetailResponse {
@@ -4727,7 +5097,15 @@ async fn api_sse_events(
     let rx = state.events_tx.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
         Ok(data) => Some(Ok(Event::default().data(data))),
-        Err(_) => None,
+        Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+            let resync = serde_json::json!({
+                "kind": "resync_required",
+                "payload": { "skipped": skipped },
+                "ts": Utc::now().to_rfc3339()
+            })
+            .to_string();
+            Some(Ok(Event::default().data(resync)))
+        }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -5101,6 +5479,42 @@ mod tests {
         assert_eq!(
             extract_monthly_brs_fee_from_text("Redevance foncière annuelle : 1 080 € / an.", 50.0),
             Some(Decimal::new(9000, 2))
+        );
+    }
+
+    #[test]
+    fn extracts_property_condition_from_seloger_and_rejects_false_positives() {
+        let seloger_perf_block = "Performance énergétique\nDPE\nD\nGES\nC\nAnnée de construction\n1970\nType de chauffage\nChauffage central\nÉtat\nRénovation nécessaire";
+        assert_eq!(
+            extract_property_condition_from_text(seloger_perf_block),
+            Some("Rénovation nécessaire".to_string())
+        );
+
+        assert_eq!(
+            extract_property_condition_from_text("État général : Travaux à prévoir"),
+            Some("Travaux à prévoir".to_string())
+        );
+        assert_eq!(
+            extract_property_condition_from_text("État du bien : À rafraîchir"),
+            Some("À rafraîchir".to_string())
+        );
+        assert_eq!(
+            extract_property_condition_from_text("État : Très bon état"),
+            Some("Très bon état".to_string())
+        );
+
+        // Faux positifs légaux à ignorer impérativement
+        assert_eq!(
+            extract_property_condition_from_text("État des risques et pollutions disponible sur Géorisques."),
+            None
+        );
+        assert_eq!(
+            extract_property_condition_from_text("Vente en État futur d'achèvement (VEFA)."),
+            None
+        );
+        assert_eq!(
+            extract_property_condition_from_text("Appartement lumineux sans travaux à prévoir, proche RER A."),
+            None
         );
     }
 }

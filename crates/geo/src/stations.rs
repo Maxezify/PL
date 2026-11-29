@@ -25,7 +25,7 @@ struct RawStation {
 /// Référentiel complet des 53 gares de l'Est & Sud-Est parisien :
 /// RER A Est (hors Paris intra-muros) + Grand Paris Express (M15 Sud, M15 Est jusqu'à Rosny, M16 Chelles)
 /// + Métros Ligne 1 (dès Porte de Vincennes), Ligne 8 (hors Paris), Ligne 9 (dès Porte de Montreuil)
-/// et Ligne 11 (de Porte des Lilas jusqu'à Rosny – Bois-Perrier).
+///   et Ligne 11 (de Porte des Lilas jusqu'à Rosny – Bois-Perrier).
 ///
 /// Coordonnées WGS84 exactes issues des jeux Open Data officiels Île-de-France Mobilités (IDFM) :
 /// - `projets_arrets_idf` pour les futures gares du Grand Paris Express (M15 Sud, M15 Est, M16) ;

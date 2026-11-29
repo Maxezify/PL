@@ -373,6 +373,7 @@ async function waitForTabComplete(tabId, timeoutMs = 18000) {
       if (done) return;
       done = true;
       chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
       clearTimeout(to);
       resolve(ok);
     };
@@ -381,8 +382,14 @@ async function waitForTabComplete(tabId, timeoutMs = 18000) {
         finish(true);
       }
     };
+    const onRemoved = (id) => {
+      if (id === tabId) {
+        finish(false);
+      }
+    };
     const to = setTimeout(() => finish(true), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
   });
 }
 
@@ -434,9 +441,13 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
     }
   }
 
-  // Arrêter toute collecte précédente proprement
+  // Arrêter toute collecte précédente proprement et fermer son ancienne fenêtre dédiée si encore ouverte
   if (activeCrawl && activeCrawl.job.id !== jobId) {
+    const prevWinId = activeCrawl.windowId;
     activeCrawl.stopRequested = true;
+    if (prevWinId && !activeCrawl.windowClosed) {
+      chrome.windows.remove(prevWinId).catch(() => {});
+    }
   }
 
   // Ouvrir une fenêtre dédiée pour ne pas perturber les onglets personnels de l'utilisateur
@@ -682,7 +693,13 @@ async function runCrawlLoop(ctx) {
           });
         }
       } catch (_) {
-        // Onglet fermé ou page inaccessible — on continue proprement
+        // Onglet fermé ou page inaccessible — on comptabilise proprement et on continue
+        if (!ctx.stopRequested && !ctx.windowClosed) {
+          await reportCrawlStatus(ctx, {
+            skipped_count: (ctx.job.skipped_count || 0) + 1,
+            current_action: 'Fiche inaccessible ou fermée — passage à la suivante…',
+          });
+        }
       } finally {
         if (detailTab?.id) {
           chrome.tabs.remove(detailTab.id).catch(() => {});

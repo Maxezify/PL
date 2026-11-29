@@ -105,6 +105,20 @@
     return match ? match.name : h.replace(/^www\./, '');
   }
 
+  function isKnownPortalHost(hostname = typeof window !== 'undefined' ? window.location.hostname : '') {
+    const h = String(hostname || '').toLowerCase();
+    return KNOWN_PORTALS.some((p) => h.includes(p.host));
+  }
+
+  function escHtml(raw) {
+    return String(raw ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function canonicalizeListingUrl(rawUrl) {
     try {
       const u = new URL(rawUrl);
@@ -256,6 +270,7 @@
       heating_mode: null,
       heating_energy: null,
       heating_type: null,
+      property_condition: null,
       monthly_copro_charges: null,
       annual_property_tax: null,
       energy_min: null,
@@ -267,6 +282,49 @@
       image_url: null,
       rejected_non_residential: false,
     };
+  }
+
+  function canonicalizePropertyCondition(raw) {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/^[:\-–•.\s]+|[:\-–•.,;\s]+$/g, '');
+    if (!cleaned || cleaned.length > 64) return null;
+    const low = cleaned
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (/risques|pollution|georisques|hypothec|descriptif|futur|parasit|lieux|civil/.test(low)) {
+      return null;
+    }
+    if (/renovation\s+(?:necessaire|complete|totale|integrale)/.test(low)) {
+      return 'Rénovation nécessaire';
+    }
+    if (/a\s+renover|travaux\s+a\s+prevoir|gros\s+travaux|a\s+refaire|renovation\s+(?:a\s+prevoir|lourde)|travaux\s+de\s+renovation/.test(low)) {
+      return 'Travaux à prévoir';
+    }
+    if (/mauvais\s+etat|vetuste|delabre/.test(low)) {
+      return 'Mauvais état';
+    }
+    if (/a\s+rafraichir|rafraichissement|petits\s+travaux|travaux\s+legers/.test(low)) {
+      return 'À rafraîchir';
+    }
+    if (/etat\s+moyen|etat\s+correct|^moyen$/.test(low)) {
+      return 'État moyen';
+    }
+    if (/refait\s+a\s+neuf|entierement\s+renove|renove\s+a\s+neuf|^renove$/.test(low)) {
+      return 'Refait à neuf';
+    }
+    if (/tres\s+bon|excellent|comme\s+neuf/.test(low)) {
+      return 'Très bon état';
+    }
+    if (/bon\s+etat|^bon$/.test(low)) {
+      return 'Bon état';
+    }
+    if (/^(?:neuf|etat\s+neuf)$/.test(low)) {
+      return 'Neuf';
+    }
+    return null;
   }
 
   function detectHeatingMode(raw) {
@@ -436,6 +494,27 @@
       /(?:type|mode|syst[èe]me|[ée]nergie)\s+de\s+chauffage|^chauffage$/i.test(kl)
     ) {
       mergeHeatingTextIntoStructured(out, `${allLabels} ${v}`);
+      return;
+    }
+    if (
+      k === 'global_condition' ||
+      k === 'condition' ||
+      k === 'property_condition' ||
+      /^[ée]tat(?:\s+(?:du\s+bien|g[ée]n[ée]ral|int[ée]rieur))?$/i.test(kl)
+    ) {
+      const lbcCondMap = {
+        '1': 'Neuf',
+        '2': 'Très bon état',
+        '3': 'Bon état',
+        '4': 'À rafraîchir',
+        '5': 'Travaux à prévoir',
+      };
+      const canon =
+        canonicalizePropertyCondition(vl || allLabels) ||
+        canonicalizePropertyCondition(v) ||
+        lbcCondMap[v] ||
+        null;
+      if (canon) out.property_condition = canon;
       return;
     }
     if (k === 'energy_rate' || /^classe\s+[ée]nergie$|^dpe$/i.test(kl)) {
@@ -706,6 +785,7 @@
           'heating_mode',
           'heating_energy',
           'heating_type',
+          'property_condition',
         ]) {
           if ((lbcNext[field] === null || lbcNext[field] === undefined || lbcNext[field] === '') && lbcDom[field] !== null && lbcDom[field] !== undefined && lbcDom[field] !== '') {
             lbcNext[field] = lbcDom[field];
@@ -918,6 +998,34 @@
         if (/chauffage/i.test(factLabel) && !/eau\s+chaude/i.test(factLabel)) {
           mergeHeatingTextIntoStructured(out, valStr);
         }
+        if (!out.property_condition && /^[ée]tat(?:\s+(?:du\s+bien|g[ée]n[ée]ral|int[ée]rieur))?$/i.test(factLabel)) {
+          const canon = canonicalizePropertyCondition(valStr);
+          if (canon) out.property_condition = canon;
+        }
+      }
+
+      if (!out.property_condition) {
+        for (const cField of [
+          node.propertyCondition,
+          node.buildingCondition,
+          node.generalCondition,
+          node.interiorCondition,
+          node.stateOfRepair,
+          node.condition,
+          node.etat,
+        ]) {
+          if (cField != null) {
+            const rawCond =
+              typeof cField === 'object'
+                ? cField.label || cField.value || cField.name || cField.text || ''
+                : String(cField);
+            const canon = canonicalizePropertyCondition(rawCond);
+            if (canon) {
+              out.property_condition = canon;
+              break;
+            }
+          }
+        }
       }
 
       for (const val of Object.values(node)) {
@@ -1048,6 +1156,66 @@
     }
 
     return formatHeatingType(mode, energy);
+  }
+
+  /**
+   * Extrait l'état du bien (ex: SeLoger « Performance énergétique → État\nRénovation nécessaire »,
+   * Leboncoin « État général : Travaux à prévoir ») en rejetant les mentions légales
+   * (« État des risques », « État futur d'achèvement », etc.).
+   */
+  function parsePropertyCondition(text, structured = null) {
+    if (structured?.property_condition) {
+      const canon = canonicalizePropertyCondition(structured.property_condition);
+      if (canon) return canon;
+    }
+    const s = String(text || '');
+    const lines = s
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const low = line
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+      // Format multi-lignes SeLoger : "État" puis ligne suivante "Rénovation nécessaire"
+      if (/^(?:etat|etat\s+du\s+bien|etat\s+general|etat\s+interieur)\s*:?$/.test(low)) {
+        if (i + 1 < lines.length) {
+          const canon = canonicalizePropertyCondition(lines[i + 1]);
+          if (canon) return canon;
+        }
+        continue;
+      }
+
+      // Format inline : "État : Rénovation nécessaire", "État général : Travaux à prévoir"
+      const m = line.match(/^[ée]tat(?:\s+(?:du\s+bien|g[ée]n[ée]ral|int[ée]rieur))?\s*[:\-–]\s*(.{2,64})$/i);
+      if (m) {
+        const canon = canonicalizePropertyCondition(m[1]);
+        if (canon) return canon;
+      }
+    }
+
+    // Repli prudent sur la description libre : uniquement mentions explicites de rénovation / travaux
+    const norm = s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (/renovation\s+(?:necessaire|complete\s+a\s+prevoir|totale\s+a\s+prevoir)/.test(norm)) {
+      return 'Rénovation nécessaire';
+    }
+    if (
+      !/\b(?:sans|aucun|pas\s+de)\s+travaux\b/.test(norm) &&
+      /(?:travaux\s+de\s+renovation\s+a\s+prevoir|gros\s+travaux\s+a\s+prevoir|(?:appartement|bien|logement)\s+a\s+renover|a\s+renover\s+(?:entierement|completement))/.test(norm)
+    ) {
+      return 'Travaux à prévoir';
+    }
+    if (/\ba\s+rafraichir\b|rafraichissement\s+a\s+prevoir/.test(norm)) {
+      return 'À rafraîchir';
+    }
+    return null;
   }
 
   const AGENCY_ADDRESS_NOISE =
@@ -1353,6 +1521,75 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  const ENERGY_NUM_PAT = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}|\\d{3,4})';
+  const ENERGY_BILL_PATTERNS = [
+    new RegExp(
+      `estimation\\s+de\\s+la\\s+facture\\s+[ée]nerg[ée]tique\\s*[:\\-]?\\s*entre\\s+${ENERGY_NUM_PAT}\\s*(?:€\\s*)?(?:et|[àa]|-|–)\\s*${ENERGY_NUM_PAT}\\s*€(?:\\s*\\/\\s*an|\\s*par\\s+an)?`,
+      'i'
+    ),
+    new RegExp(
+      `(?:d[ée]penses?\\s+(?:th[ée]oriques?\\s+)?annuelles?\\s+d['’][ée]nergie|montant\\s+estim[ée]\\s+des\\s+d[ée]penses?\\s+annuelles?\\s+d['’][ée]nergie|facture\\s+[ée]nerg[ée]tique|co[ûu]t\\s+annuel\\s+(?:estim[ée]\\s+)?(?:d['’])?[ée]nergie)[\\s\\S]{0,110}?\\bentre\\s+${ENERGY_NUM_PAT}\\s*(?:€\\s*)?(?:et|[àa]|-|–)\\s*${ENERGY_NUM_PAT}\\s*€`,
+      'i'
+    ),
+    new RegExp(
+      `(?:estimation\\s+de\\s+la\\s+facture\\s+[ée]nerg[ée]tique|facture\\s+[ée]nerg[ée]tique)[\\s\\S]{0,60}?\\bde\\s+${ENERGY_NUM_PAT}\\s*(?:€\\s*)?(?:[àa]|et|-|–)\\s*${ENERGY_NUM_PAT}\\s*€`,
+      'i'
+    ),
+  ];
+
+  const COPRO_AMT_PAT = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{2,4}(?:[.,]\\d{1,2})?)';
+  const COPRO_OPT_YEAR = '(?:\\s+(?:en\\s+|pour\\s+)?20[12]\\d)?';
+  const COPRO_DUAL_RE = new RegExp(
+    `charges(?:\\s+annuelles|\\s+courantes)?(?:\\s+de\\s+copropri[ée]t[ée])?${COPRO_OPT_YEAR}[^\\n€]{0,35}?${COPRO_AMT_PAT}\\s*€[^\\n]{0,30}?\\bsoit\\s+(?:env\\.?\\s*|environ\\s*)?${COPRO_AMT_PAT}\\s*€\\s*(?:\\/\\s*mois|par\\s+mois|mensuel)`,
+    'i'
+  );
+  const COPRO_ANNUAL_PATTERNS = [
+    new RegExp(
+      `charges\\s+annuelles\\s+de\\s+copropri[ée]t[ée]${COPRO_OPT_YEAR}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${COPRO_AMT_PAT}\\s*€(?:\\s*\\/\\s*an|\\s*par\\s+an)?`,
+      'i'
+    ),
+    new RegExp(
+      `(?:quote[\\s\\-]part\\s+(?:annuelle\\s+)?(?:moyenne\\s+)?(?:du\\s+budget\\s+pr[ée]visionnel|des\\s+charges(?:\\s+courantes)?)|montant\\s+moyen\\s+annuel\\s+de\\s+la\\s+quote[\\s\\-]part)[^€\\n]{0,65}?${COPRO_AMT_PAT}\\s*€`,
+      'i'
+    ),
+    new RegExp(
+      `charges(?:\\s+courantes)?\\s+de\\s+copropri[ée]t[ée]${COPRO_OPT_YEAR}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${COPRO_AMT_PAT}\\s*€\\s*(?:\\/\\s*an|par\\s+an|annuel(?:les?)?)`,
+      'i'
+    ),
+    new RegExp(
+      `charges(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?\\s*[:\\-]\\s*(?:environ\\s*|env\\.?\\s*)?${COPRO_AMT_PAT}\\s*€\\s*(?:\\/\\s*an|par\\s+an)`,
+      'i'
+    ),
+  ];
+  const COPRO_TRIM_RE = new RegExp(
+    `charges(?:\\s+courantes)?(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${COPRO_OPT_YEAR}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${COPRO_AMT_PAT}\\s*€\\s*(?:\\/\\s*trim(?:estre)?|par\\s+trimestre)`,
+    'i'
+  );
+  const COPRO_MONTHLY_PATTERNS = [
+    new RegExp(
+      `charges\\s+mensuelles(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${COPRO_OPT_YEAR}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${COPRO_AMT_PAT}\\s*€`,
+      'i'
+    ),
+    new RegExp(
+      `charges(?:\\s+courantes)?(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${COPRO_OPT_YEAR}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${COPRO_AMT_PAT}\\s*€\\s*(?:\\/\\s*mois|par\\s+mois|mensuel(?:les?)?)`,
+      'i'
+    ),
+  ];
+  const COPRO_UNQUAL_RE = new RegExp(
+    `charges(?:\\s+courantes)?\\s+de\\s+copropri[ée]t[ée]${COPRO_OPT_YEAR}\\s*[:\\-]\\s*(?:environ\\s*|env\\.?\\s*)?${COPRO_AMT_PAT}\\s*€`,
+    'i'
+  );
+  const PROPERTY_TAX_RE = new RegExp(
+    `taxe\\s+fonci[èe]re(?:\\s+(?:en\\s+|pour\\s+)?20[12]\\d)?\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{3,4}(?:[.,]\\d{1,2})?)\\s*€`,
+    'i'
+  );
+  const BRS_FEE_RE = new RegExp(
+    `(?:redevance(?:\\s+(?:fonci[èe]re|brs|ofs|mensuelle|annuelle|bail\\s+r[ée]el)){0,2}|loyer\\s+(?:foncier|du\\s+terrain))[^€\\n]{0,42}?(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{1,4}(?:[.,]\\d{1,2})?)\\s*€(\\s*(?:\\/\\s*m[²2]|par\\s+m[²2]|au\\s+m[²2]|\\/\\s*an|par\\s+an|annuel(?:le)?|\\/\\s*mois|par\\s+mois|mensuel(?:le)?))?`,
+    'gi'
+  );
+  const FAST_IMMO_SIGNAL_RE =
+    /appartement|maison|studio|duplex|loft|immobilier|immo|pi[èe]ces?|chambres?|m[²2]|vente|achat|programme\s+neuf|vefa|brs|dpe|€|\bT[1-5]\b/i;
+
   /**
    * Extrait la fourchette annuelle estimée de facture énergétique DPE (en €/an) :
    * - SeLoger : "Estimation de la facture énergétique \n entre 590 et 810 \n €/an"
@@ -1371,23 +1608,7 @@
       };
     }
 
-    const numPat = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}|\\d{3,4})';
-    const patterns = [
-      new RegExp(
-        `estimation\\s+de\\s+la\\s+facture\\s+[ée]nerg[ée]tique\\s*[:\\-]?\\s*entre\\s+${numPat}\\s*(?:€\\s*)?(?:et|[àa]|-|–)\\s*${numPat}\\s*€(?:\\s*\\/\\s*an|\\s*par\\s+an)?`,
-        'i'
-      ),
-      new RegExp(
-        `(?:d[ée]penses?\\s+(?:th[ée]oriques?\\s+)?annuelles?\\s+d['’][ée]nergie|montant\\s+estim[ée]\\s+des\\s+d[ée]penses?\\s+annuelles?\\s+d['’][ée]nergie|facture\\s+[ée]nerg[ée]tique|co[ûu]t\\s+annuel\\s+(?:estim[ée]\\s+)?(?:d['’])?[ée]nergie)[\\s\\S]{0,110}?\\bentre\\s+${numPat}\\s*(?:€\\s*)?(?:et|[àa]|-|–)\\s*${numPat}\\s*€`,
-        'i'
-      ),
-      new RegExp(
-        `(?:estimation\\s+de\\s+la\\s+facture\\s+[ée]nerg[ée]tique|facture\\s+[ée]nerg[ée]tique)[\\s\\S]{0,60}?\\bde\\s+${numPat}\\s*(?:€\\s*)?(?:[àa]|et|-|–)\\s*${numPat}\\s*€`,
-        'i'
-      ),
-    ];
-
-    for (const re of patterns) {
+    for (const re of ENERGY_BILL_PATTERNS) {
       const m = text.match(re);
       if (!m) continue;
       const lo = parseFrenchAmount(m[1]);
@@ -1412,40 +1633,15 @@
       if (v && v >= 20 && v <= 900) return String(Math.round(v));
     }
 
-    const amt = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{2,4}(?:[.,]\\d{1,2})?)';
-    const optYear = '(?:\\s+(?:en\\s+|pour\\s+)?20[12]\\d)?';
-
     // 1. Format explicite double : "Charges de copropriété 2025 : 1 455 € soit 121 €/mois"
-    const dualRe = new RegExp(
-      `charges(?:\\s+annuelles|\\s+courantes)?(?:\\s+de\\s+copropri[ée]t[ée])?${optYear}[^\\n€]{0,35}?${amt}\\s*€[^\\n]{0,30}?\\bsoit\\s+(?:env\\.?\\s*|environ\\s*)?${amt}\\s*€\\s*(?:\\/\\s*mois|par\\s+mois|mensuel)`,
-      'i'
-    );
-    const dualM = text.match(dualRe);
+    const dualM = text.match(COPRO_DUAL_RE);
     if (dualM) {
       const mo = parseFrenchAmount(dualM[2]);
       if (mo && mo >= 20 && mo <= 900) return String(Math.round(mo));
     }
 
     // 2. Libellé explicitement annuel (ex. Leboncoin "Charges annuelles de copropriété \n 3 000 € / an")
-    const annualExplicitPatterns = [
-      new RegExp(
-        `charges\\s+annuelles\\s+de\\s+copropri[ée]t[ée]${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€(?:\\s*\\/\\s*an|\\s*par\\s+an)?`,
-        'i'
-      ),
-      new RegExp(
-        `(?:quote[\\s\\-]part\\s+(?:annuelle\\s+)?(?:moyenne\\s+)?(?:du\\s+budget\\s+pr[ée]visionnel|des\\s+charges(?:\\s+courantes)?)|montant\\s+moyen\\s+annuel\\s+de\\s+la\\s+quote[\\s\\-]part)[^€\\n]{0,65}?${amt}\\s*€`,
-        'i'
-      ),
-      new RegExp(
-        `charges(?:\\s+courantes)?\\s+de\\s+copropri[ée]t[ée]${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${amt}\\s*€\\s*(?:\\/\\s*an|par\\s+an|annuel(?:les?)?)`,
-        'i'
-      ),
-      new RegExp(
-        `charges(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?\\s*[:\\-]\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€\\s*(?:\\/\\s*an|par\\s+an)`,
-        'i'
-      ),
-    ];
-    for (const re of annualExplicitPatterns) {
+    for (const re of COPRO_ANNUAL_PATTERNS) {
       const m = text.match(re);
       if (!m) continue;
       const ann = parseFrenchAmount(m[1]);
@@ -1455,28 +1651,14 @@
     }
 
     // 3. Format trimestriel explicite
-    const trimRe = new RegExp(
-      `charges(?:\\s+courantes)?(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€\\s*(?:\\/\\s*trim(?:estre)?|par\\s+trimestre)`,
-      'i'
-    );
-    const trimM = text.match(trimRe);
+    const trimM = text.match(COPRO_TRIM_RE);
     if (trimM) {
       const tr = parseFrenchAmount(trimM[1]);
       if (tr && tr >= 60 && tr <= 2700) return String(Math.round(tr / 3));
     }
 
     // 4. Format mensuel explicite
-    const monthlyPatterns = [
-      new RegExp(
-        `charges\\s+mensuelles(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€`,
-        'i'
-      ),
-      new RegExp(
-        `charges(?:\\s+courantes)?(?:\\s+de\\s+copro(?:pri[ée]t[ée])?)?${optYear}\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${amt}\\s*€\\s*(?:\\/\\s*mois|par\\s+mois|mensuel(?:les?)?)`,
-        'i'
-      ),
-    ];
-    for (const re of monthlyPatterns) {
+    for (const re of COPRO_MONTHLY_PATTERNS) {
       const m = text.match(re);
       if (!m) continue;
       const mo = parseFrenchAmount(m[1]);
@@ -1484,11 +1666,7 @@
     }
 
     // 5. "Charges de copropriété [2025] : 1 455 €" sans unité explicite -> désambiguïsation prudente
-    const unqualRe = new RegExp(
-      `charges(?:\\s+courantes)?\\s+de\\s+copropri[ée]t[ée]${optYear}\\s*[:\\-]\\s*(?:environ\\s*|env\\.?\\s*)?${amt}\\s*€`,
-      'i'
-    );
-    const unqualM = text.match(unqualRe);
+    const unqualM = text.match(COPRO_UNQUAL_RE);
     if (unqualM) {
       const v = parseFrenchAmount(unqualM[1]);
       if (v && v >= 650 && v <= 9000) return String(Math.round(v / 12));
@@ -1509,12 +1687,7 @@
       if (v && v >= 200 && v <= 5500) return String(Math.round(v));
     }
 
-    const amt = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{3,4}(?:[.,]\\d{1,2})?)';
-    const re = new RegExp(
-      `taxe\\s+fonci[èe]re(?:\\s+(?:en\\s+|pour\\s+)?20[12]\\d)?\\s*[:\\-]?\\s*(?:environ\\s*|env\\.?\\s*|d['’]environ\\s*)?${amt}\\s*€`,
-      'i'
-    );
-    const m = text.match(re);
+    const m = text.match(PROPERTY_TAX_RE);
     if (m) {
       const v = parseFrenchAmount(m[1]);
       if (v && v >= 200 && v <= 5500) return String(Math.round(v));
@@ -1550,18 +1723,28 @@
     return null;
   }
 
-  function extractListingFromPage() {
+  function extractListingFromPage(force = false) {
     const rawUrl = window.location.href;
-    const url = canonicalizeListingUrl(rawUrl);
-    const h1 = document.querySelector('h1')?.innerText?.replace(/\s+/g, ' ').trim() || '';
+    const h1 = document.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim() || '';
     const ogTitle = document.querySelector('meta[property="og:title"]')?.content?.trim() || '';
     const rawTitleDom = h1 || ogTitle || document.title || '';
-    const bodyText = stripSimilarAdsSections((document.body?.innerText || '').slice(0, 65000));
+
+    // Sortie rapide (0 reflow) sur les sites non immobiliers afin d'éviter document.body.innerText
+    if (!force && !isKnownPortalHost()) {
+      const quickSignal = `${rawUrl} ${rawTitleDom} ${document.querySelector('meta[name="description"]')?.content || ''}`;
+      if (!FAST_IMMO_SIGNAL_RE.test(quickSignal)) {
+        return null;
+      }
+    }
+
+    const url = canonicalizeListingUrl(rawUrl);
     const ldObjects = parseJsonLd();
 
     if (isSearchOrIndexPage(rawUrl, rawTitleDom, ldObjects)) {
       return null;
     }
+
+    const bodyText = stripSimilarAdsSections((document.body?.innerText || '').slice(0, 65000));
 
     const structured = extractFromNextData(rawUrl);
     if (structured.rejected_non_residential) {
@@ -1617,6 +1800,7 @@
     const floor = structured.floor || parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
     const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${analysisText}`);
     const heating_type = parseHeatingFromText(`${rawTitle}\n${analysisText}`, structured);
+    const property_condition = parsePropertyCondition(`${rawTitle}\n${analysisText}`, structured);
     const dpe = parseDpeInfo(analysisText, structured);
 
     let coord = structured.coord;
@@ -1660,7 +1844,7 @@
     const elevatorFromText = detectFeatureInText(
       analysisText,
       /\b(?:avec\s+ascenseur|ascenseur\s*[:\n]\s*oui|desservi\s+par\s+(?:un\s+)?ascenseur|immeuble\s+avec\s+ascenseur)\b/i,
-      /ascenseur\s*[:\n]\s*(?:non|aucun|0)\b|\b(?:sans|pas\s+d['’]|ni)\s*ascenseur\b/i
+      /ascenseur\s*[:\n]\s*(?:non|aucun|0)\b|\b(?:sans|pas\s+d['’]|ni)\s+ascenseur\b/i
     );
     const parkingFromText = detectFeatureInText(
       analysisText,
@@ -1710,6 +1894,7 @@
       floor,
       construction_year,
       heating_type,
+      property_condition,
       has_balcony_or_terrace,
       has_elevator,
       has_parking,
@@ -1731,12 +1916,8 @@
    */
   function parseBrsFee(text, surfaceM2) {
     const s = String(text || '');
-    const amtPat = '(\\d{1,2}[\\s\\u00A0\\u202F]\\d{3}(?:[.,]\\d{1,2})?|\\d{1,4}(?:[.,]\\d{1,2})?)';
-    const re = new RegExp(
-      `(?:redevance(?:\\s+(?:fonci[èe]re|brs|ofs|mensuelle|annuelle|bail\\s+r[ée]el)){0,2}|loyer\\s+(?:foncier|du\\s+terrain))[^€\\n]{0,42}?${amtPat}\\s*€(\\s*(?:\\/\\s*m[²2]|par\\s+m[²2]|au\\s+m[²2]|\\/\\s*an|par\\s+an|annuel(?:le)?|\\\/\\s*mois|par\\s+mois|mensuel(?:le)?))?`,
-      'gi'
-    );
-    for (const m of s.matchAll(re)) {
+    BRS_FEE_RE.lastIndex = 0;
+    for (const m of s.matchAll(BRS_FEE_RE)) {
       const fullMatch = (m[0] || '').toLowerCase();
       const val = parseFrenchAmount(m[1]);
       if (!val || val <= 0) continue;
@@ -1788,6 +1969,27 @@
     }
   }
 
+  function buildCaptureKey(payload) {
+    return [
+      payload.url,
+      payload.price,
+      payload.surface_m2,
+      payload.property_type,
+      payload.postal_code,
+      payload.raw_address || '',
+      payload.construction_year || '',
+      payload.heating_type || '',
+      payload.property_condition || '',
+      payload.dpe_letter || '',
+      payload.dpe_kwh ?? '',
+      payload.monthly_copro_charges || '',
+      payload.annual_property_tax || '',
+      payload.monthly_brs_fee || '',
+      payload.annual_energy_cost_min || '',
+      payload.annual_energy_cost_max || '',
+    ].join('|');
+  }
+
   function showFloatingBadge(result, errorMsg = null) {
     const existing = document.getElementById('maxence-immo-toast-host');
     if (existing) existing.remove();
@@ -1806,12 +2008,12 @@
         </style>
         <div class="box">
           <div class="top"><span>Maxence-Immo</span><button id="x">✕</button></div>
-          <div>${errorMsg}</div>
+          <div>${escHtml(errorMsg)}</div>
         </div>
       `;
     } else {
       const l = result.listing;
-      const score = l.score.total;
+      const score = Number(l.score?.total ?? 0);
       const color = score >= 76 ? '#2EC27E' : score >= 55 ? '#E5A50A' : '#E05252';
       const typeLabel =
         {
@@ -1819,12 +2021,12 @@
           neuf_vefa: 'Neuf VEFA',
           neuf_tva55: 'Neuf TVA 5,5 %',
           neuf_brs: 'BRS',
-        }[l.property_type] || l.property_type;
+        }[l.property_type] || String(l.property_type || '');
       const walk =
-        l.geo.walk_minutes != null
-          ? `${l.geo.walk_minutes.toFixed(0)} min → ${l.geo.nearest_station_name}`
-          : l.geo.confidence === 'multiple_candidates'
-            ? `${l.geo.ademe_candidates.length} candidats ADEME`
+        l.geo?.walk_minutes != null
+          ? `${l.geo.walk_minutes.toFixed(0)} min → ${l.geo.nearest_station_name || ''}`
+          : l.geo?.confidence === 'multiple_candidates'
+            ? `${(l.geo.ademe_candidates || []).length} candidats ADEME`
             : 'Adresse à confirmer';
       const monthly = l.financing ? `${Math.round(Number(l.financing.monthly_credit_with_insurance))} €/m` : '—';
       shadow.innerHTML = `
@@ -1838,11 +2040,11 @@
         </style>
         <div class="box">
           <div class="top">
-            <span class="brand">MAXENCE-IMMO · ${typeLabel.toUpperCase()}</span>
-            <div><span class="score">${score}/100</span><button id="x">✕</button></div>
+            <span class="brand">MAXENCE-IMMO · ${escHtml(typeLabel.toUpperCase())}</span>
+            <div><span class="score">${escHtml(score)}/100</span><button id="x">✕</button></div>
           </div>
-          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${l.title}</div>
-          <div class="meta">${walk} · LBP ${monthly}</div>
+          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(l.title)}</div>
+          <div class="meta">${escHtml(walk)} · LBP ${escHtml(monthly)}</div>
         </div>
       `;
     }
@@ -1854,15 +2056,17 @@
 
   let lastCapturedHasAddress = false;
   let scrollTimer = null;
+  let hrefPollInterval = null;
+  let lastEnabledSyncTs = 0;
 
   function scanAndCapture(force = false) {
     if (!enabled && !force) return;
-    const payload = extractListingFromPage();
+    const payload = extractListingFromPage(force);
     if (!payload) {
       if (force) showFloatingBadge(null, 'Aucune annonce individuelle détectée sur cette page.');
       return;
     }
-    const key = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}|${payload.construction_year || ''}|${payload.heating_type || ''}`;
+    const key = buildCaptureKey(payload);
     if (!force && key === lastCapturedKey) return;
     lastCapturedKey = key;
     lastCapturedHasAddress = Boolean(payload.raw_address);
@@ -1895,8 +2099,21 @@
     retryTimer = setTimeout(() => scanAndCapture(false), 2600);
   }
 
+  function syncPassiveWatchers() {
+    if (enabled && isKnownPortalHost()) {
+      if (!hrefPollInterval) {
+        hrefPollInterval = setInterval(checkHrefChange, 900);
+      }
+    } else if (hrefPollInterval) {
+      clearInterval(hrefPollInterval);
+      hrefPollInterval = null;
+    }
+  }
+
   if (typeof globalThis !== 'undefined' && globalThis.__MAXENCE_TEST_EXPORT__) {
     globalThis.__MAXENCE_TEST_EXPORT__ = {
+      escHtml,
+      isKnownPortalHost,
       canonicalizeListingUrl,
       extractLeboncoinFromNextData,
       extractFromNextData,
@@ -1914,15 +2131,16 @@
       parseHeatingFromText,
       formatHeatingType,
       buildNextPageUrl,
+      buildCaptureKey,
     };
     return;
   }
 
-  // Si la section "Quartier" (adresse exacte) se charge paresseusement au scroll sur SeLoger, on enrichit automatiquement
+  // Si la section "Quartier" (adresse exacte) se charge paresseusement au scroll sur un portail immo, on enrichit automatiquement
   window.addEventListener(
     'scroll',
     () => {
-      if (!enabled || lastCapturedHasAddress) return;
+      if (!enabled || lastCapturedHasAddress || !isKnownPortalHost()) return;
       clearTimeout(scrollTimer);
       scrollTimer = setTimeout(() => scanAndCapture(false), 700);
     },
@@ -1932,6 +2150,7 @@
   // Écoute des changements d'état ON/OFF et des déclenchements manuels depuis le popup
   chrome.storage.local.get(['enabled'], (res) => {
     enabled = Boolean(res.enabled);
+    syncPassiveWatchers();
     if (enabled) scheduleScan();
   });
 
@@ -2046,7 +2265,7 @@
       const items = Array.from(nav.querySelectorAll('a, button'));
       for (const el of items) {
         if (isControlDisabled(el)) continue;
-        const txt = (el.innerText || el.textContent || '').trim();
+        const txt = (el.textContent || '').trim();
         const href = el.tagName === 'A' ? el.href || '' : '';
         if (
           txt === String(nextNum) ||
@@ -2060,7 +2279,7 @@
     const candidates = Array.from(document.querySelectorAll('a, button'));
     for (const el of candidates) {
       if (isControlDisabled(el)) continue;
-      const txt = (el.innerText || el.textContent || '').trim();
+      const txt = (el.textContent || '').trim();
       if (/^(suivant|page\s+suivante|›|»|→|next)$/i.test(txt)) {
         const anchor = el.tagName === 'A' ? el : el.closest('a');
         return { el, href: anchor?.href || null };
@@ -2099,13 +2318,13 @@
 
       const container =
         a.closest('article, [data-testid*="card" i], [data-qa-id="aditem_container"], [class*="ClassifiedCard" i], [class*="Card" i], li') || a;
-      // Repérer l'élément qui affiche le prix sur la carte (pour le surligner au moment du clic)
+      // Repérer l'élément qui affiche le prix sur la carte (textContent évite les reflows sur chaque nœud)
       let priceEl = a;
       let priceText = '';
       const priceNodes = container.querySelectorAll('span, div, p, strong, a');
       for (const node of priceNodes) {
         if (node.children.length > 2) continue;
-        const t = (node.innerText || '').trim();
+        const t = (node.textContent || '').trim();
         if (/^[1-9]\d{1,2}(?:[\s\u00A0\u202F.]\d{3})+\s*€$/.test(t)) {
           priceEl = node;
           priceText = t;
@@ -2181,10 +2400,10 @@
       </style>
       <div class="hud">
         <div class="top">
-          <span class="kicker">${label}</span>
-          <span class="count">${capStr} · ${pageStr}</span>
+          <span class="kicker">${escHtml(label)}</span>
+          <span class="count">${escHtml(capStr)} · ${escHtml(pageStr)}</span>
         </div>
-        <div class="msg">${hud.current_action || ''}</div>
+        <div class="msg">${escHtml(hud.current_action || '')}</div>
         <div class="btns">
           ${
             isPaused
@@ -2263,20 +2482,20 @@
       return { captcha: true, captured: false };
     }
 
-    let payload = extractListingFromPage();
+    let payload = extractListingFromPage(true);
     if (!payload) {
       // Seconde tentative après hydratation React/Next tardive (SeLoger / Bien'ici / Leboncoin)
       await new Promise((r) => setTimeout(r, 1500));
       if (detectCaptchaOnPage()) {
         return { captcha: true, captured: false };
       }
-      payload = extractListingFromPage();
+      payload = extractListingFromPage(true);
     }
     if (!payload) {
       return { captcha: false, captured: false, reason: 'Annonce incomplète ou non exploitable' };
     }
 
-    lastCapturedKey = `${payload.url}|${payload.price}|${payload.surface_m2}|${payload.property_type}|${payload.postal_code}|${payload.raw_address || ''}|${payload.construction_year || ''}|${payload.heating_type || ''}`;
+    lastCapturedKey = buildCaptureKey(payload);
     lastCapturedHasAddress = Boolean(payload.raw_address);
 
     return new Promise((resolve) => {
@@ -2304,10 +2523,18 @@
   }
 
   function applyEnabledChange(nextEnabled, immediate = false) {
-    enabled = Boolean(nextEnabled);
+    const nextBool = Boolean(nextEnabled);
+    const now = Date.now();
+    // Déduplique le double déclenchement ENABLED_CHANGED + storage.onChanged (< 300ms)
+    if (nextBool === enabled && now - lastEnabledSyncTs < 350) {
+      return;
+    }
+    lastEnabledSyncTs = now;
+    enabled = nextBool;
     clearTimeout(timer);
     clearTimeout(retryTimer);
     clearTimeout(scrollTimer);
+    syncPassiveWatchers();
     if (!enabled) {
       document.getElementById('maxence-immo-toast-host')?.remove();
       return;
@@ -2435,7 +2662,7 @@
     }
   });
 
-  // Détection SPA réelle (fonctionne en Isolated World MV3 sur Leboncoin / SeLoger / Bien'ici)
+  // Détection SPA réelle (active uniquement quand la capture est ON sur un portail immo ; 0 CPU en veille)
   let lastObservedHref = window.location.href;
   function checkHrefChange() {
     if (window.location.href !== lastObservedHref) {
@@ -2444,7 +2671,6 @@
       if (enabled) scheduleScan();
     }
   }
-  setInterval(checkHrefChange, 700);
   window.addEventListener('popstate', checkHrefChange);
   window.addEventListener('hashchange', checkHrefChange);
 })();

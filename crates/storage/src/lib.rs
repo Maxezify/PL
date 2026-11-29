@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use maxence_immo_domain::{
     BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem, Listing,
@@ -6,11 +6,66 @@ use maxence_immo_domain::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 pub struct Storage {
     conn: Mutex<Connection>,
+}
+
+fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA foreign_keys = ON;
+         PRAGMA cache_size = -16000;
+         PRAGMA temp_store = MEMORY;",
+    )?;
+    Ok(())
+}
+
+fn sync_listing_urls_tx(tx: &rusqlite::Transaction<'_>, listing: &Listing) -> Result<()> {
+    let mut del_stmt = tx.prepare_cached("DELETE FROM listing_urls WHERE listing_id = ?1")?;
+    del_stmt.execute(params![listing.id])?;
+    let mut ins_stmt = tx.prepare_cached(
+        "INSERT OR REPLACE INTO listing_urls (url, listing_id) VALUES (?1, ?2)",
+    )?;
+    if let Some(u) = listing.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ins_stmt.execute(params![u, listing.id])?;
+    }
+    for alt in &listing.alternate_urls {
+        let u = alt.trim();
+        if !u.is_empty() {
+            ins_stmt.execute(params![u, listing.id])?;
+        }
+    }
+    Ok(())
+}
+
+fn upsert_listing_in_tx(tx: &rusqlite::Transaction<'_>, listing: &Listing) -> Result<()> {
+    let json = serde_json::to_string(listing)?;
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO listings (id, fingerprint, url, postal_code, payload_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+           fingerprint = excluded.fingerprint,
+           url = excluded.url,
+           postal_code = excluded.postal_code,
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at",
+    )?;
+    stmt.execute(params![
+        listing.id,
+        listing.fingerprint,
+        listing.url,
+        listing.postal_code.trim(),
+        json,
+        listing.created_at.to_rfc3339(),
+        listing.updated_at.to_rfc3339()
+    ])?;
+    sync_listing_urls_tx(tx, listing)?;
+    Ok(())
 }
 
 impl Storage {
@@ -21,7 +76,7 @@ impl Storage {
             }
         }
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        configure_connection(&conn)?;
         let storage = Self {
             conn: Mutex::new(conn),
         };
@@ -32,6 +87,7 @@ impl Storage {
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;")?;
         let storage = Self {
             conn: Mutex::new(conn),
         };
@@ -40,8 +96,14 @@ impl Storage {
         Ok(storage)
     }
 
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow!("Verrou SQLite corrompu après une panique interne"))
+    }
+
     fn init_schema(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn()?;
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS kv_store (
@@ -54,12 +116,16 @@ impl Storage {
                 id TEXT PRIMARY KEY,
                 fingerprint TEXT NOT NULL,
                 url TEXT,
+                postal_code TEXT NOT NULL DEFAULT '',
                 payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_listings_fingerprint ON listings(fingerprint);
-            CREATE INDEX IF NOT EXISTS idx_listings_url ON listings(url);
+
+            CREATE TABLE IF NOT EXISTS listing_urls (
+                url TEXT PRIMARY KEY,
+                listing_id TEXT NOT NULL REFERENCES listings(id) ON DELETE CASCADE
+            );
 
             CREATE TABLE IF NOT EXISTS station_isochrones (
                 station_id TEXT PRIMARY KEY,
@@ -75,6 +141,65 @@ impl Storage {
             );
             "#,
         )?;
+
+        // Migration douce pour les bases existantes créées avant v0.3.0 (ajout colonne postal_code)
+        let has_postal_col: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(listings)")?;
+            let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for name in cols.flatten() {
+                if name == "postal_code" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_postal_col {
+            conn.execute(
+                "ALTER TABLE listings ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            let _ = conn.execute(
+                "UPDATE listings SET postal_code = TRIM(COALESCE(json_extract(payload_json, '$.postal_code'), '')) WHERE postal_code = ''",
+                [],
+            );
+        }
+
+        conn.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_listings_fingerprint ON listings(fingerprint);
+            CREATE INDEX IF NOT EXISTS idx_listings_url ON listings(url);
+            CREATE INDEX IF NOT EXISTS idx_listings_postal_code ON listings(postal_code);
+            CREATE INDEX IF NOT EXISTS idx_listings_updated_at ON listings(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_listing_urls_listing_id ON listing_urls(listing_id);
+            "#,
+        )?;
+
+        // Backfill de la table normalisée `listing_urls` si des annonces préexistaient avant v0.3.0
+        let listings_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM listings", [], |r| r.get(0))?;
+        let urls_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM listing_urls", [], |r| r.get(0))?;
+        if listings_count > 0 && urls_count == 0 {
+            let payloads: Vec<String> = {
+                let mut stmt = conn.prepare("SELECT payload_json FROM listings")?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                rows.filter_map(|r| r.ok()).collect()
+            };
+            let tx = conn.transaction()?;
+            for raw in payloads {
+                if let Ok(item) = serde_json::from_str::<Listing>(&raw) {
+                    let _ = sync_listing_urls_tx(&tx, &item);
+                    let _ = tx.execute(
+                        "UPDATE listings SET postal_code = ?1 WHERE id = ?2 AND postal_code = ''",
+                        params![item.postal_code.trim(), item.id],
+                    );
+                }
+            }
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -92,23 +217,29 @@ impl Storage {
             let token = format!("MI-{}", Uuid::new_v4().simple().to_string()[..16].to_uppercase());
             self.set_kv("local_token", &token)?;
         }
-        if self.list_checklist()?.is_empty() {
-            for (idx, item) in default_lbp_checklist().into_iter().enumerate() {
-                self.upsert_checklist_item(&item, idx as i64)?;
+        let mut conn = self.lock_conn()?;
+        let checklist_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM checklist", [], |r| r.get(0))?;
+        if checklist_count == 0 {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO checklist (id, sort_order, payload_json) VALUES (?1, ?2, ?3)",
+                )?;
+                for (idx, item) in default_lbp_checklist().into_iter().enumerate() {
+                    let json = serde_json::to_string(&item)?;
+                    stmt.execute(params![item.id, idx as i64, json])?;
+                }
             }
+            tx.commit()?;
         }
         Ok(())
     }
 
     fn get_kv<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let conn = self.conn.lock().unwrap();
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value_json FROM kv_store WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached("SELECT value_json FROM kv_store WHERE key = ?1")?;
+        let raw: Option<String> = stmt.query_row(params![key], |row| row.get(0)).optional()?;
         match raw {
             Some(s) => Ok(Some(serde_json::from_str(&s)?)),
             None => Ok(None),
@@ -116,14 +247,14 @@ impl Storage {
     }
 
     fn set_kv<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let json = serde_json::to_string(value)?;
         let now = Utc::now().to_rfc3339();
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO kv_store (key, value_json, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            params![key, json, now],
         )?;
+        stmt.execute(params![key, json, now])?;
         Ok(())
     }
 
@@ -157,9 +288,28 @@ impl Storage {
         self.set_kv("weights", weights)
     }
 
+    pub fn count_listings(&self) -> Result<usize> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM listings")?;
+        let n: i64 = stmt.query_row([], |row| row.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
+    pub fn list_known_urls(&self) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached("SELECT url FROM listing_urls")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn list_listings(&self) -> Result<Vec<Listing>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT payload_json FROM listings ORDER BY updated_at DESC")?;
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT payload_json FROM listings ORDER BY updated_at DESC")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
@@ -173,14 +323,9 @@ impl Storage {
     }
 
     pub fn get_listing(&self, id: &str) -> Result<Option<Listing>> {
-        let conn = self.conn.lock().unwrap();
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT payload_json FROM listings WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached("SELECT payload_json FROM listings WHERE id = ?1")?;
+        let raw: Option<String> = stmt.query_row(params![id], |row| row.get(0)).optional()?;
         match raw {
             Some(s) => Ok(Some(serde_json::from_str(&s)?)),
             None => Ok(None),
@@ -192,25 +337,28 @@ impl Storage {
         if trimmed.is_empty() {
             return Ok(None);
         }
-        let conn = self.conn.lock().unwrap();
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT payload_json FROM listings WHERE url = ?1 LIMIT 1",
-                params![trimmed],
-                |row| row.get(0),
-            )
+        let conn = self.lock_conn()?;
+        // Recherche indexée O(log N) sur l'URL principale ET les URLs alternatives fusionnées
+        let mut stmt = conn.prepare_cached(
+            "SELECT l.payload_json FROM listing_urls u
+             JOIN listings l ON l.id = u.listing_id
+             WHERE u.url = ?1 LIMIT 1",
+        )?;
+        let raw: Option<String> = stmt
+            .query_row(params![trimmed], |row| row.get(0))
             .optional()?;
         if let Some(s) = raw {
             return Ok(Some(serde_json::from_str(&s)?));
         }
-        drop(conn);
-        // Vérifie aussi les URLs alternatives enregistrées sur les doublons fusionnés
-        for item in self.list_listings()? {
-            if item.alternate_urls.iter().any(|u| u.trim() == trimmed) {
-                return Ok(Some(item));
-            }
+        let mut fallback =
+            conn.prepare_cached("SELECT payload_json FROM listings WHERE url = ?1 LIMIT 1")?;
+        let raw2: Option<String> = fallback
+            .query_row(params![trimmed], |row| row.get(0))
+            .optional()?;
+        match raw2 {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
         }
-        Ok(None)
     }
 
     pub fn list_listings_by_postal_code(&self, postal_code: &str) -> Result<Vec<Listing>> {
@@ -218,11 +366,19 @@ impl Storage {
         if cp.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .list_listings()?
-            .into_iter()
-            .filter(|l| l.postal_code.trim() == cp)
-            .collect())
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT payload_json FROM listings WHERE postal_code = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![cp], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let s = r?;
+            if let Ok(item) = serde_json::from_str::<Listing>(&s) {
+                out.push(item);
+            }
+        }
+        Ok(out)
     }
 
     pub fn find_listing_by_url_or_fingerprint(
@@ -235,13 +391,11 @@ impl Storage {
                 return Ok(Some(found));
             }
         }
-        let conn = self.conn.lock().unwrap();
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT payload_json FROM listings WHERE fingerprint = ?1 LIMIT 1",
-                params![fingerprint],
-                |row| row.get(0),
-            )
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT payload_json FROM listings WHERE fingerprint = ?1 LIMIT 1")?;
+        let raw: Option<String> = stmt
+            .query_row(params![fingerprint], |row| row.get(0))
             .optional()?;
         match raw {
             Some(s) => Ok(Some(serde_json::from_str(&s)?)),
@@ -250,37 +404,37 @@ impl Storage {
     }
 
     pub fn upsert_listing(&self, listing: &Listing) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let json = serde_json::to_string(listing)?;
-        conn.execute(
-            "INSERT INTO listings (id, fingerprint, url, payload_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET
-               fingerprint = excluded.fingerprint,
-               url = excluded.url,
-               payload_json = excluded.payload_json,
-               updated_at = excluded.updated_at",
-            params![
-                listing.id,
-                listing.fingerprint,
-                listing.url,
-                json,
-                listing.created_at.to_rfc3339(),
-                listing.updated_at.to_rfc3339()
-            ],
-        )?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        upsert_listing_in_tx(&tx, listing)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Met à jour un lot d'annonces dans une unique transaction SQLite (zéro fsync par ligne).
+    pub fn upsert_listings_batch(&self, listings: &[Listing]) -> Result<()> {
+        if listings.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        for listing in listings {
+            upsert_listing_in_tx(&tx, listing)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn delete_listing(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute("DELETE FROM listings WHERE id = ?1", params![id])?;
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached("DELETE FROM listings WHERE id = ?1")?;
+        let n = stmt.execute(params![id])?;
         Ok(n > 0)
     }
 
     pub fn list_cached_isochrones(&self) -> Result<Vec<CachedStationIsochrone>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare_cached(
             "SELECT station_id, geojson_text, source, updated_at FROM station_isochrones",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -310,28 +464,29 @@ impl Storage {
     }
 
     pub fn upsert_cached_isochrone(&self, item: &CachedStationIsochrone) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let gj_str = serde_json::to_string(&item.isochrone_10m_geojson)?;
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO station_isochrones (station_id, geojson_text, source, updated_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(station_id) DO UPDATE SET
                geojson_text = excluded.geojson_text,
                source = excluded.source,
                updated_at = excluded.updated_at",
-            params![
-                item.station_id,
-                gj_str,
-                item.source,
-                item.updated_at.to_rfc3339()
-            ],
         )?;
+        stmt.execute(params![
+            item.station_id,
+            gj_str,
+            item.source,
+            item.updated_at.to_rfc3339()
+        ])?;
         Ok(())
     }
 
     pub fn list_checklist(&self) -> Result<Vec<ChecklistItem>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT payload_json FROM checklist ORDER BY sort_order ASC")?;
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT payload_json FROM checklist ORDER BY sort_order ASC")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
@@ -345,41 +500,118 @@ impl Storage {
     }
 
     pub fn upsert_checklist_item(&self, item: &ChecklistItem, sort_order: i64) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let json = serde_json::to_string(item)?;
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO checklist (id, sort_order, payload_json) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json",
-            params![item.id, sort_order, json],
         )?;
+        stmt.execute(params![item.id, sort_order, json])?;
         Ok(())
     }
 
-    pub fn update_checklist_item(&self, id: &str, completed: bool, note: String) -> Result<Option<ChecklistItem>> {
-        let items = self.list_checklist()?;
-        for (idx, mut item) in items.into_iter().enumerate() {
-            if item.id == id {
-                item.completed = completed;
-                item.note = note;
-                self.upsert_checklist_item(&item, idx as i64)?;
-                return Ok(Some(item));
-            }
-        }
-        Ok(None)
+    pub fn update_checklist_item(
+        &self,
+        id: &str,
+        completed: bool,
+        note: String,
+    ) -> Result<Option<ChecklistItem>> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = {
+            let mut stmt = conn.prepare_cached("SELECT payload_json FROM checklist WHERE id = ?1")?;
+            stmt.query_row(params![id], |row| row.get(0)).optional()?
+        };
+        let Some(s) = raw else {
+            return Ok(None);
+        };
+        let mut item: ChecklistItem = serde_json::from_str(&s)?;
+        item.completed = completed;
+        item.note = note;
+        let json = serde_json::to_string(&item)?;
+        let mut upd =
+            conn.prepare_cached("UPDATE checklist SET payload_json = ?1 WHERE id = ?2")?;
+        upd.execute(params![json, id])?;
+        Ok(Some(item))
     }
 
-    /// Exporte l'intégralité des données utilisateur dans un fichier JSON portable et versionné.
+    /// Exporte l'intégralité des données utilisateur dans un instantané transactionnel cohérent.
     pub fn export_backup(&self) -> Result<BackupBundle> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().context("Ouverture transaction export backup")?;
+
+        let read_kv = |tx: &rusqlite::Transaction<'_>, k: &str| -> Result<Option<String>> {
+            let mut stmt = tx.prepare_cached("SELECT value_json FROM kv_store WHERE key = ?1")?;
+            Ok(stmt.query_row(params![k], |r| r.get(0)).optional()?)
+        };
+
+        let profile: BorrowerProfile = read_kv(&tx, "profile")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let baremes: Baremes2026 = read_kv(&tx, "baremes")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let weights: ScoringWeights = read_kv(&tx, "weights")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let listings = {
+            let mut stmt =
+                tx.prepare_cached("SELECT payload_json FROM listings ORDER BY updated_at DESC")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|s| serde_json::from_str::<Listing>(&s).ok())
+                .collect()
+        };
+
+        let checklist = {
+            let mut stmt =
+                tx.prepare_cached("SELECT payload_json FROM checklist ORDER BY sort_order ASC")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|s| serde_json::from_str::<ChecklistItem>(&s).ok())
+                .collect()
+        };
+
+        let cached_isochrones = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT station_id, geojson_text, source, updated_at FROM station_isochrones",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                let (station_id, gj_str, source, ts) = r?;
+                if let Ok(gj) = serde_json::from_str(&gj_str) {
+                    let updated_at = chrono::DateTime::parse_from_rfc3339(&ts)
+                        .map(|d| d.with_timezone(&Utc))
+                        .unwrap_or_else(|_| Utc::now());
+                    out.push(CachedStationIsochrone {
+                        station_id,
+                        isochrone_10m_geojson: gj,
+                        source,
+                        updated_at,
+                    });
+                }
+            }
+            out
+        };
+
         Ok(BackupBundle {
             schema_version: 1,
             app_name: "Maxence-Immo".to_string(),
             exported_at: Utc::now(),
-            profile: self.get_profile()?,
-            baremes: self.get_baremes()?,
-            weights: self.get_weights()?,
-            listings: self.list_listings()?,
-            checklist: self.list_checklist()?,
-            cached_isochrones: self.list_cached_isochrones()?,
+            profile,
+            baremes,
+            weights,
+            listings,
+            checklist,
+            cached_isochrones,
         })
     }
 
@@ -390,38 +622,24 @@ impl Storage {
             "Version de sauvegarde non supportée : {}",
             bundle.schema_version
         );
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction().context("Ouverture transaction import backup")?;
         let now = Utc::now().to_rfc3339();
 
-        let set_kv_tx = |tx: &rusqlite::Transaction, k: &str, val: &str| -> Result<()> {
-            tx.execute(
+        {
+            let mut kv_stmt = tx.prepare_cached(
                 "INSERT INTO kv_store (key, value_json, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-                params![k, val, now],
             )?;
-            Ok(())
-        };
+            kv_stmt.execute(params!["profile", serde_json::to_string(&bundle.profile)?, now])?;
+            kv_stmt.execute(params!["baremes", serde_json::to_string(&bundle.baremes)?, now])?;
+            kv_stmt.execute(params!["weights", serde_json::to_string(&bundle.weights)?, now])?;
+        }
 
-        set_kv_tx(&tx, "profile", &serde_json::to_string(&bundle.profile)?)?;
-        set_kv_tx(&tx, "baremes", &serde_json::to_string(&bundle.baremes)?)?;
-        set_kv_tx(&tx, "weights", &serde_json::to_string(&bundle.weights)?)?;
-
+        tx.execute("DELETE FROM listing_urls", [])?;
         tx.execute("DELETE FROM listings", [])?;
         for listing in &bundle.listings {
-            let json = serde_json::to_string(listing)?;
-            tx.execute(
-                "INSERT INTO listings (id, fingerprint, url, payload_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    listing.id,
-                    listing.fingerprint,
-                    listing.url,
-                    json,
-                    listing.created_at.to_rfc3339(),
-                    listing.updated_at.to_rfc3339()
-                ],
-            )?;
+            upsert_listing_in_tx(&tx, listing)?;
         }
 
         tx.execute("DELETE FROM checklist", [])?;
@@ -430,27 +648,31 @@ impl Storage {
         } else {
             bundle.checklist.clone()
         };
-        for (idx, item) in checklist_to_store.iter().enumerate() {
-            let json = serde_json::to_string(item)?;
-            tx.execute(
+        {
+            let mut chk_stmt = tx.prepare_cached(
                 "INSERT INTO checklist (id, sort_order, payload_json) VALUES (?1, ?2, ?3)",
-                params![item.id, idx as i64, json],
             )?;
+            for (idx, item) in checklist_to_store.iter().enumerate() {
+                let json = serde_json::to_string(item)?;
+                chk_stmt.execute(params![item.id, idx as i64, json])?;
+            }
         }
 
         tx.execute("DELETE FROM station_isochrones", [])?;
-        for iso in &bundle.cached_isochrones {
-            let gj_str = serde_json::to_string(&iso.isochrone_10m_geojson)?;
-            tx.execute(
+        {
+            let mut iso_stmt = tx.prepare_cached(
                 "INSERT INTO station_isochrones (station_id, geojson_text, source, updated_at)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![
+            )?;
+            for iso in &bundle.cached_isochrones {
+                let gj_str = serde_json::to_string(&iso.isochrone_10m_geojson)?;
+                iso_stmt.execute(params![
                     iso.station_id,
                     gj_str,
                     iso.source,
                     iso.updated_at.to_rfc3339()
-                ],
-            )?;
+                ])?;
+            }
         }
 
         tx.commit()?;

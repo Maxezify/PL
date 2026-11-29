@@ -40,23 +40,24 @@ function isNewerVersion(candidate, current) {
   return false;
 }
 
+function setHintState(text, tone = '') {
+  hint.textContent = text;
+  hint.className = tone ? `switch-hint ${tone}` : 'switch-hint';
+}
+
 function renderToggle(isOn, tokenVal = tokenInput.value) {
   toggle.checked = Boolean(isOn);
   const cleanTok = String(tokenVal || '').replace(/\s+/g, '');
   if (isOn) {
     if (!cleanTok) {
-      hint.textContent = 'Activée — enregistrez votre jeton local ci-dessous !';
-      hint.style.color = '#B45309';
+      setHintState('Activée — enregistrez votre jeton local ci-dessous !', 'warn');
     } else if (serverState.connected && !serverState.tokenValid) {
-      hint.textContent = 'Activée — mais jeton refusé par Maxence-Immo !';
-      hint.style.color = '#C62828';
+      setHintState('Activée — mais jeton refusé par Maxence-Immo !', 'err');
     } else {
-      hint.textContent = 'Activée — capture automatique des annonces';
-      hint.style.color = '#18794E';
+      setHintState('Activée — capture automatique des annonces', 'ok');
     }
   } else {
-    hint.textContent = 'Désactivée (aucune lecture)';
-    hint.style.color = '';
+    setHintState('Désactivée (aucune lecture)');
   }
 }
 
@@ -120,35 +121,40 @@ function renderLastCapture(lc) {
   lastContent.innerHTML = `<strong>${escHtml(lc.title)}</strong><br>Score <strong>${escHtml(lc.score)}/100</strong> · ${walk}`;
 }
 
+function checkHealthNow() {
+  chrome.runtime.sendMessage({ type: 'CHECK_HEALTH' }, (resp) => {
+    if (chrome.runtime.lastError) {
+      renderServerHealth(null, 'Service extension indisponible');
+      return;
+    }
+    if (resp?.ok) {
+      renderServerHealth(resp.data);
+    } else {
+      renderServerHealth(null, 'App Windows Maxence-Immo fermée');
+    }
+  });
+}
+
+// Charger le stockage AVANT CHECK_HEALTH pour éviter une condition de course sur tokenInput / toggle
 chrome.storage.local.get(['enabled', 'localToken', 'lastCapture'], (res) => {
   if (res.localToken) tokenInput.value = res.localToken;
   renderToggle(Boolean(res.enabled), res.localToken || '');
   renderLastCapture(res.lastCapture);
-});
-
-chrome.runtime.sendMessage({ type: 'CHECK_HEALTH' }, (resp) => {
-  if (chrome.runtime.lastError) {
-    renderServerHealth(null, 'Service extension indisponible');
-    return;
-  }
-  if (resp?.ok) {
-    renderServerHealth(resp.data);
-  } else {
-    renderServerHealth(null, 'App Windows Maxence-Immo fermée');
-  }
+  checkHealthNow();
 });
 
 let toggleBusy = false;
 function applyEnabledState(nextState) {
   if (toggleBusy) return;
   toggleBusy = true;
+  const previous = !Boolean(nextState);
   const desired = Boolean(nextState);
   renderToggle(desired);
   chrome.runtime.sendMessage({ type: 'SET_ENABLED', enabled: desired }, (resp) => {
     toggleBusy = false;
     if (chrome.runtime.lastError || !resp?.ok) {
-      hint.textContent = 'Erreur activation — rechargez l’extension (↻)';
-      hint.style.color = '#C62828';
+      toggle.checked = previous;
+      setHintState('Erreur activation — rechargez l’extension (↻)', 'err');
       return;
     }
     renderToggle(resp.enabled);
@@ -200,8 +206,7 @@ btnCaptureNow.addEventListener('click', () => {
     btnCaptureNow.disabled = false;
     if (chrome.runtime.lastError || !resp?.ok) {
       btnCaptureNow.textContent = 'Capturer cette page maintenant';
-      hint.textContent = resp?.reason || 'Page non capturable.';
-      hint.style.color = '#B45309';
+      setHintState(resp?.reason || 'Page non capturable.', 'warn');
       return;
     }
     window.close();

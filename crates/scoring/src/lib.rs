@@ -279,10 +279,7 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
 
     let kwh_exact = match (existing.dpe_kwh, incoming.dpe_kwh) {
         (Some(ka), Some(kb)) => {
-            if (ka - kb).abs() > 3.0 {
-                return false;
-            }
-            true
+            (ka - kb).abs() <= 3.0
         }
         _ => false,
     };
@@ -453,7 +450,7 @@ pub fn rank_stations_for_profile(
 
         let acc_ancien = buyable_ancien >= min_m2;
         let acc_neuf = buyable_neuf >= min_m2;
-        let acc_brs = buyable_brs.map_or(false, |m| m >= min_m2);
+        let acc_brs = buyable_brs.is_some_and(|m| m >= min_m2);
 
         let best_m2 = buyable_ancien
             .max(buyable_neuf)
@@ -484,9 +481,7 @@ pub fn rank_stations_for_profile(
             33.0
         } else if st.has_rer_a {
             29.0
-        } else if has_metro_est {
-            28.0
-        } else if st.horizon == StationHorizon::Automne2027 && st.has_existing_rail_today {
+        } else if has_metro_est || (st.horizon == StationHorizon::Automne2027 && st.has_existing_rail_today) {
             28.0
         } else if st.horizon == StationHorizon::Automne2027 {
             24.0
@@ -594,8 +589,48 @@ pub fn rank_stations_for_profile(
         });
     }
 
-    out.sort_by(|a, b| b.score.cmp(&a.score));
+    out.sort_by_key(|a| std::cmp::Reverse(a.score));
     out
+}
+
+/// Classe l'état général du bien (section Performance énergétique / Critères) :
+/// - `2` : Rénovation nécessaire / À rénover / Travaux à prévoir (malus fort)
+/// - `1` : À rafraîchir / État moyen (malus modéré)
+/// - `0` : Bon état / Très bon état / Refait à neuf / Neutre
+pub fn property_condition_penalty_level(raw: &str) -> u8 {
+    let low = raw
+        .trim()
+        .to_lowercase()
+        .replace(['é', 'è', 'ê', 'ë'], "e")
+        .replace(['à', 'â'], "a")
+        .replace(['î', 'ï'], "i")
+        .replace('ô', "o")
+        .replace(['ù', 'û'], "u");
+    if low.is_empty() {
+        return 0;
+    }
+    if low.contains("renovation necessaire")
+        || low.contains("a renover")
+        || low.contains("travaux a prevoir")
+        || low.contains("gros travaux")
+        || low.contains("renovation complete")
+        || low.contains("renovation lourde")
+        || low.contains("rehabilitation")
+        || low.contains("mauvais etat")
+        || low.contains("a refaire")
+        || low.contains("travaux importants")
+    {
+        return 2;
+    }
+    if low.contains("a rafraichir")
+        || low.contains("rafraichissement")
+        || low.contains("etat moyen")
+        || low.contains("travaux legers")
+        || low.contains("petits travaux")
+    {
+        return 1;
+    }
+    0
 }
 
 /// Mode B : Calcule le score /100 transparent d'une annonce immobilière + questions téléphoniques ciblées.
@@ -824,10 +859,54 @@ pub fn score_listing(
             ));
         }
     }
+    let mut condition_risk_malus = 0.0;
+    if let Some(cond) = listing
+        .property_condition
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match property_condition_penalty_level(cond) {
+            2 => {
+                quality_raw -= 24.0;
+                condition_risk_malus = 10.0;
+                warnings.push(format!(
+                    "État du bien (« {} ») : malus rénovation — prévoir un budget travaux (souvent 600 à 1 200 €/m²) en plus de votre apport.",
+                    cond
+                ));
+                phone_questions.push(
+                    "Quel est le détail et le chiffrage estimé des travaux de rénovation nécessaires (électricité, plomberie, fenêtres, cuisine/SDB) ?".to_string(),
+                );
+            }
+            1 => {
+                quality_raw -= 10.0;
+                warnings.push(format!(
+                    "État du bien (« {} ») : prévoir une enveloppe rafraîchissement (peintures, sols, cuisine/SDB).",
+                    cond
+                ));
+                phone_questions.push(
+                    "Quels postes de rafraîchissement sont à prévoir dans le logement ?".to_string(),
+                );
+            }
+            _ => {
+                let low = cond.to_lowercase();
+                if low.contains("refait")
+                    || low.contains("très bon")
+                    || low.contains("tres bon")
+                    || low.contains("excellent")
+                    || low.contains("rénové")
+                    || low.contains("renove")
+                {
+                    quality_raw += 4.0;
+                    strengths.push(format!("État du bien : {}", cond));
+                }
+            }
+        }
+    }
     let quality_raw = quality_raw.clamp(0.0, 100.0);
 
     // 5. Score Risques & Certitude (0..100)
-    let mut risk_raw: f64 = 90.0;
+    let mut risk_raw: f64 = 90.0 - condition_risk_malus;
     if listing.geo.georisques_flood_alert {
         risk_raw -= 35.0;
         warnings.push("Vigilance PPRI inondation (Marne/Seine) détectée sur le secteur.".to_string());
@@ -867,7 +946,7 @@ pub fn score_listing(
 
     let total = weighted.round().clamp(0.0, 100.0) as u8;
 
-    let verdict = if total >= 80 && plan.map_or(true, |p| p.financeable) {
+    let verdict = if total >= 80 && plan.is_none_or(|p| p.financeable) {
         "Excellente piste — à contacter en priorité".to_string()
     } else if total >= 65 {
         "Bonne piste — quelques points à vérifier au téléphone".to_string()
@@ -908,6 +987,7 @@ mod tests {
     use maxence_immo_domain::{GeoResolution, ListingStatus, PropertyType};
     use rust_decimal_macros::dec;
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_listing(
         portal: &str,
         pt: PropertyType,
@@ -944,6 +1024,7 @@ mod tests {
             floor: floor.map(String::from),
             construction_year: None,
             heating_type: None,
+            property_condition: None,
             has_balcony_or_terrace: false,
             has_elevator: None,
             has_parking: false,
@@ -997,6 +1078,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_payload(
         portal: &str,
         pt: PropertyType,
@@ -1030,6 +1112,7 @@ mod tests {
             floor: floor.map(String::from),
             construction_year: None,
             heating_type: None,
+            property_condition: None,
             has_balcony_or_terrace: false,
             has_elevator: None,
             has_parking: false,
@@ -1181,5 +1264,71 @@ mod tests {
         zero_beds.rooms = Some(1);
         zero_beds.bedrooms = Some(0);
         assert!(!evaluate_one_bedroom(&zero_beds).0);
+    }
+
+    #[test]
+    fn renovation_needed_condition_applies_malus_and_warning() {
+        assert_eq!(property_condition_penalty_level("Rénovation nécessaire"), 2);
+        assert_eq!(property_condition_penalty_level("Travaux à prévoir"), 2);
+        assert_eq!(property_condition_penalty_level("À rafraîchir"), 1);
+        assert_eq!(property_condition_penalty_level("Bon état"), 0);
+        assert_eq!(property_condition_penalty_level("Refait à neuf"), 0);
+
+        let profile = BorrowerProfile::default();
+        let weights = ScoringWeights::default();
+
+        let base = sample_listing(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(200000),
+            42.0,
+            Some("D"),
+            Some(210.0),
+            Some("2e"),
+            Some("10 Rue de l'Université"),
+        );
+        let base_score = score_listing(&base, None, &profile, &weights);
+
+        let mut reno = base.clone();
+        reno.property_condition = Some("Rénovation nécessaire".to_string());
+        let reno_score = score_listing(&reno, None, &profile, &weights);
+
+        assert!(
+            reno_score.quality_score + 20 <= base_score.quality_score,
+            "quality_score should drop by ~24 pts (base={}, reno={})",
+            base_score.quality_score,
+            reno_score.quality_score
+        );
+        assert!(
+            reno_score.risk_score + 10 == base_score.risk_score,
+            "risk_score should drop by 10 pts (base={}, reno={})",
+            base_score.risk_score,
+            reno_score.risk_score
+        );
+        assert!(reno_score.total < base_score.total);
+        assert!(
+            reno_score
+                .warnings
+                .iter()
+                .any(|w| w.contains("Rénovation nécessaire") && w.contains("malus rénovation"))
+        );
+        assert!(
+            reno_score
+                .phone_questions
+                .iter()
+                .any(|q| q.contains("travaux de rénovation"))
+        );
+
+        let mut refresh = base.clone();
+        refresh.property_condition = Some("À rafraîchir".to_string());
+        let refresh_score = score_listing(&refresh, None, &profile, &weights);
+        assert!(refresh_score.quality_score < base_score.quality_score);
+        assert!(refresh_score.quality_score > reno_score.quality_score);
+
+        let mut good = base;
+        good.property_condition = Some("Bon état".to_string());
+        let good_score = score_listing(&good, None, &profile, &weights);
+        assert_eq!(good_score.quality_score, base_score.quality_score);
+        assert_eq!(good_score.risk_score, base_score.risk_score);
     }
 }

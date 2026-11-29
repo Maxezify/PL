@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_arguments)]
+
 pub mod dossier;
 
 use maxence_immo_domain::{
@@ -305,16 +307,19 @@ pub fn monthly_payment_constant(
     round2(Decimal::from_f64_retain(p * factor).unwrap_or(Decimal::ZERO))
 }
 
-/// Résout le TAEG réglementaire (Code de la consommation) par Newton-Raphson.
+/// Résout le TAEG réglementaire (Code de la consommation) par Newton-Raphson borné + dichotomie.
 /// Equation: C - F0 = sum_{k=1..n} F_k / (1 + taeg)^(k/12)
 pub fn compute_taeg_pct(
     total_borrowed: Decimal,
     upfront_fees: Decimal,
     monthly_cashflows: &[Decimal],
 ) -> Decimal {
-    let net_disbursed = (total_borrowed - upfront_fees).to_f64().unwrap_or(0.0);
-    if net_disbursed <= 0.0 || monthly_cashflows.is_empty() {
+    if total_borrowed <= Decimal::ZERO || monthly_cashflows.is_empty() {
         return Decimal::ZERO;
+    }
+    let net_disbursed = (total_borrowed - upfront_fees).to_f64().unwrap_or(0.0);
+    if net_disbursed <= 0.0 {
+        return dec!(99.99);
     }
     let flows: Vec<f64> = monthly_cashflows
         .iter()
@@ -325,37 +330,58 @@ pub fn compute_taeg_pct(
         return Decimal::ZERO;
     }
 
-    // Newton-Raphson sur taux mensuel équivalent m = (1 + taeg)^(1/12) - 1
-    let mut m: f64 = 0.003;
-    for _ in 0..80 {
+    let eval = |m: f64| -> (f64, f64) {
+        let inv = 1.0 / (1.0 + m);
+        let mut disc = inv;
         let mut f = -net_disbursed;
         let mut df = 0.0;
-        let one_plus_m = 1.0 + m;
-        let mut pow = one_plus_m;
         for (idx, &cf) in flows.iter().enumerate() {
-            let k = (idx + 1) as f64;
-            f += cf / pow;
-            df -= k * cf / (pow * one_plus_m);
-            pow *= one_plus_m;
+            f += cf * disc;
+            df -= ((idx + 1) as f64) * cf * disc * inv;
+            disc *= inv;
         }
-        if df.abs() < 1e-12 {
+        (f, df)
+    };
+
+    let mut lo: f64 = 0.0;
+    let mut hi: f64 = 0.5;
+    while eval(hi).0 > 0.0 && hi < 2.0 {
+        hi *= 2.0;
+    }
+    let mut m: f64 = 0.003_f64.clamp(lo, hi);
+
+    for _ in 0..80 {
+        let (f, df) = eval(m);
+        if f.abs() < 1e-8 {
             break;
         }
-        let step = f / df;
-        m -= step;
-        if m <= -0.9 {
-            m = 0.0001;
+        if f > 0.0 {
+            lo = m;
+        } else {
+            hi = m;
         }
-        if step.abs() < 1e-10 {
+        let next = if df.abs() > 1e-12 {
+            let cand = m - f / df;
+            if cand > lo && cand < hi && cand.is_finite() {
+                cand
+            } else {
+                0.5 * (lo + hi)
+            }
+        } else {
+            0.5 * (lo + hi)
+        };
+        if (next - m).abs() < 1e-10 {
+            m = next;
             break;
         }
+        m = next;
     }
 
     let taeg = ((1.0 + m).powf(12.0) - 1.0) * 100.0;
     if !taeg.is_finite() || taeg < 0.0 {
-        Decimal::ZERO
+        dec!(99.99)
     } else {
-        round2(Decimal::from_f64_retain(taeg).unwrap_or(Decimal::ZERO))
+        round2(Decimal::from_f64_retain(taeg.min(99.99)).unwrap_or(dec!(99.99)))
     }
 }
 
@@ -468,7 +494,11 @@ fn simulate_smoothed_schedule(
         let p_al = if action_logement_amount > Decimal::ZERO && m <= al_months && crd_al > Decimal::ZERO {
             let int_al = round2(crd_al * i_al);
             total_interest_al += int_al;
-            let pay = al_monthly.min(crd_al + int_al);
+            let pay = if m == al_months {
+                crd_al + int_al
+            } else {
+                al_monthly.min(crd_al + int_al)
+            };
             let amort = (pay - int_al).max(Decimal::ZERO);
             crd_al = (crd_al - amort).max(Decimal::ZERO);
             pay
@@ -500,7 +530,7 @@ fn simulate_smoothed_schedule(
         monthly_cashflows.push(month_credit);
 
         // Agrégation par paliers
-        let step_key_same = steps.last().map_or(false, |last| {
+        let step_key_same = steps.last().is_some_and(|last| {
             (last.principal_loan_payment - round2(p_main)).abs() < dec!(1)
                 && (last.ptz_payment - round2(p_ptz)).abs() < dec!(1)
                 && (last.action_logement_payment - round2(p_al)).abs() < dec!(1)
@@ -527,7 +557,7 @@ fn simulate_smoothed_schedule(
             let rem = round2(crd_main.max(Decimal::ZERO) + crd_ptz + crd_al);
             let cum_int = round2(total_interest_main + total_interest_al);
             yearly_amortization.push(YearlyAmortizationPoint {
-                year: (m + 11) / 12,
+                year: m.div_ceil(12),
                 remaining_principal: rem,
                 cumulative_interest: cum_int,
                 cumulative_principal_paid: round2((total_borrowed - rem).max(Decimal::ZERO)),
@@ -670,7 +700,11 @@ fn simulate_smoothed_fast(
         let p_al = if action_logement_amount > Decimal::ZERO && m <= al_months && crd_al > Decimal::ZERO
         {
             let int_al = round2(crd_al * i_al);
-            let pay = al_monthly.min(crd_al + int_al);
+            let pay = if m == al_months {
+                crd_al + int_al
+            } else {
+                al_monthly.min(crd_al + int_al)
+            };
             let amort = (pay - int_al).max(Decimal::ZERO);
             crd_al = (crd_al - amort).max(Decimal::ZERO);
             pay
@@ -700,7 +734,114 @@ fn simulate_smoothed_fast(
         }
     }
 
-    (crd_main + crd_ptz, infeasible)
+    (crd_main + crd_ptz + crd_al, infeasible)
+}
+
+/// Résout sans aucune allocation heap le capital maximal du Prêt Principal LBP amortissable
+/// dans le plafond mensuel, et indique si les prêts aidés (PTZ + AL) respectent eux-mêmes le plafond.
+fn solve_max_principal_amount(
+    annual_rate_pct: Decimal,
+    duration_months: u16,
+    ptz: &PtzResult,
+    ptz_effective: Decimal,
+    action_logement_amount: Decimal,
+    action_logement_rate_pct: Decimal,
+    insurance_rate_pct: Decimal,
+    max_monthly_credit: Decimal,
+) -> (Decimal, bool) {
+    if max_monthly_credit <= Decimal::ZERO || duration_months == 0 {
+        return (
+            Decimal::ZERO,
+            ptz_effective <= Decimal::ZERO && action_logement_amount <= Decimal::ZERO,
+        );
+    }
+
+    // Raccourci quasi-analytique pour l'Ancien (prêt unique sans PTZ ni Action Logement) :
+    // on encadre l'estimation analytique ± 500 € et on affine en 12 itérations exactes.
+    if ptz_effective <= Decimal::ZERO && action_logement_amount <= Decimal::ZERO {
+        let unit_pmt = monthly_payment_constant(dec!(1000), annual_rate_pct, duration_months)
+            + (dec!(1000) * (insurance_rate_pct / dec!(100)) / dec!(12));
+        if unit_pmt > Decimal::ZERO {
+            let est = round2((max_monthly_credit / unit_pmt) * dec!(1000));
+            let mut lo = (est - dec!(500)).max(Decimal::ZERO);
+            let mut hi = est + dec!(500);
+            let (hi_rem, hi_inf) = simulate_smoothed_fast(
+                hi,
+                annual_rate_pct,
+                duration_months,
+                ptz,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                action_logement_rate_pct,
+                insurance_rate_pct,
+                max_monthly_credit,
+            );
+            if hi_rem <= Decimal::ZERO && !hi_inf {
+                lo = hi;
+                hi = dec!(1_500_000).max(max_monthly_credit * Decimal::from(duration_months));
+            }
+            for _ in 0..14 {
+                let mid = (lo + hi) / dec!(2);
+                let (rem_crd, neg_amort) = simulate_smoothed_fast(
+                    mid,
+                    annual_rate_pct,
+                    duration_months,
+                    ptz,
+                    Decimal::ZERO,
+                    Decimal::ZERO,
+                    action_logement_rate_pct,
+                    insurance_rate_pct,
+                    max_monthly_credit,
+                );
+                if rem_crd <= Decimal::ZERO && !neg_amort {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return (round2(lo), true);
+        }
+    }
+
+    // Vérification rapide à capital principal nul : si PTZ + AL dépassent déjà le plafond, inutile de chercher
+    let (zero_rem, zero_inf) = simulate_smoothed_fast(
+        Decimal::ZERO,
+        annual_rate_pct,
+        duration_months,
+        ptz,
+        ptz_effective,
+        action_logement_amount,
+        action_logement_rate_pct,
+        insurance_rate_pct,
+        max_monthly_credit,
+    );
+    if zero_rem > Decimal::ZERO || zero_inf {
+        return (Decimal::ZERO, false);
+    }
+
+    let mut lo = Decimal::ZERO;
+    let mut hi = dec!(1_500_000).max(max_monthly_credit * Decimal::from(duration_months));
+    for _ in 0..26 {
+        let mid = (lo + hi) / dec!(2);
+        let (rem_crd, neg_amort) = simulate_smoothed_fast(
+            mid,
+            annual_rate_pct,
+            duration_months,
+            ptz,
+            ptz_effective,
+            action_logement_amount,
+            action_logement_rate_pct,
+            insurance_rate_pct,
+            max_monthly_credit,
+        );
+        if rem_crd <= Decimal::ZERO && !neg_amort {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+
+    (round2(lo), true)
 }
 
 /// Résout par dichotomie le capital maximal du Prêt Principal LBP amortissable dans le plafond mensuel.
@@ -731,30 +872,19 @@ fn solve_max_principal_loan(
         .1;
     }
 
-    let mut lo = Decimal::ZERO;
-    let mut hi = dec!(1_500_000);
-    for _ in 0..26 {
-        let mid = (lo + hi) / dec!(2);
-        let (rem_crd, neg_amort) = simulate_smoothed_fast(
-            mid,
-            annual_rate_pct,
-            duration_months,
-            ptz,
-            ptz_effective,
-            action_logement_amount,
-            action_logement_rate_pct,
-            insurance_rate_pct,
-            max_monthly_credit,
-        );
-        if rem_crd <= Decimal::ZERO && !neg_amort {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
+    let (principal, _) = solve_max_principal_amount(
+        annual_rate_pct,
+        duration_months,
+        ptz,
+        ptz_effective,
+        action_logement_amount,
+        action_logement_rate_pct,
+        insurance_rate_pct,
+        max_monthly_credit,
+    );
 
-    let (_, best) = simulate_smoothed_schedule(
-        round2(lo),
+    simulate_smoothed_schedule(
+        principal,
         annual_rate_pct,
         duration_months,
         ptz,
@@ -764,8 +894,8 @@ fn solve_max_principal_loan(
         insurance_rate_pct,
         brs_monthly_fee,
         max_monthly_credit,
-    );
-    best
+    )
+    .1
 }
 
 /// Résout par dichotomie la mensualité cible minimale qui amortit exactement un capital principal donné.
@@ -780,8 +910,25 @@ fn solve_monthly_for_principal(
     insurance_rate_pct: Decimal,
     brs_monthly_fee: Decimal,
 ) -> SmoothedSchedule {
+    let total_cap = principal_loan + ptz_effective + action_logement_amount;
+    if total_cap <= Decimal::ZERO {
+        return simulate_smoothed_schedule(
+            Decimal::ZERO,
+            annual_rate_pct,
+            duration_months,
+            ptz,
+            Decimal::ZERO,
+            Decimal::ZERO,
+            action_logement_rate_pct,
+            insurance_rate_pct,
+            brs_monthly_fee,
+            Decimal::ZERO,
+        )
+        .1;
+    }
+
     let mut lo = Decimal::ZERO;
-    let mut hi = dec!(25000);
+    let mut hi = dec!(25000).max(total_cap / dec!(12) + dec!(5000));
     for _ in 0..26 {
         let mid = (lo + hi) / dec!(2);
         let (rem_crd, neg_amort) = simulate_smoothed_fast(
@@ -944,12 +1091,13 @@ pub fn estimate_owner_charges_for_kind(
 
 struct SolvedEnvelopeCap {
     max_purchase_price: Decimal,
-    sched: SmoothedSchedule,
+    sched: Option<SmoothedSchedule>,
     ptz_final: PtzResult,
     ptz_eff: Decimal,
     al_amount: Decimal,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_envelope_for_monthly_cap(
     profile: &BorrowerProfile,
     baremes: &Baremes2026,
@@ -959,10 +1107,12 @@ fn solve_envelope_for_monthly_cap(
     down_payment: Decimal,
     estimated_brs_fee: Decimal,
     max_monthly_credit: Decimal,
+    build_schedule: bool,
 ) -> SolvedEnvelopeCap {
     let mut lo_p = Decimal::ZERO;
-    let mut hi_p = dec!(1_500_000);
-    let mut best_sched = None;
+    let mut hi_p =
+        dec!(1_500_000).max(down_payment + max_monthly_credit * Decimal::from(duration_months));
+    let mut best_principal = Decimal::ZERO;
     let mut best_ptz = None;
     let mut best_ptz_eff = Decimal::ZERO;
     let mut best_al = Decimal::ZERO;
@@ -972,18 +1122,22 @@ fn solve_envelope_for_monthly_cap(
 
     for _ in 0..24 {
         let mid_p = round2((lo_p + hi_p) / dec!(2));
-        let notary = compute_notary_fees_for_kind(mid_p, kind, profile.is_first_time_buyer, baremes);
+        let notary =
+            compute_notary_fees_for_kind(mid_p, kind, profile.is_first_time_buyer, baremes);
         let ptz = compute_ptz_2026(profile, mid_p, kind);
         let mut al = if is_neuf && profile.private_sector_action_logement {
-            baremes.action_logement_max_eur.min(round2(mid_p * dec!(0.30)))
+            baremes
+                .action_logement_max_eur
+                .min(round2(mid_p * dec!(0.30)))
         } else {
             Decimal::ZERO
         };
 
         // Si Action Logement seul dépasse le plafond mensuel, on réduit AL pour respecter HCSF 35%
         if al > Decimal::ZERO && max_monthly_credit > Decimal::ZERO {
-            let al_pmt_unit = monthly_payment_constant(dec!(1000), baremes.action_logement_rate_pct, al_months)
-                + round2(dec!(1000) * ins_rate_monthly);
+            let al_pmt_unit =
+                monthly_payment_constant(dec!(1000), baremes.action_logement_rate_pct, al_months)
+                    + round2(dec!(1000) * ins_rate_monthly);
             if al_pmt_unit > Decimal::ZERO {
                 let max_al_by_cap = round2((max_monthly_credit / al_pmt_unit) * dec!(1000));
                 al = al.min(max_al_by_cap.max(Decimal::ZERO));
@@ -1008,7 +1162,7 @@ fn solve_envelope_for_monthly_cap(
             Decimal::ZERO
         };
 
-        let sched = solve_max_principal_loan(
+        let (principal_1, feasible_1) = solve_max_principal_amount(
             profile.lbp_nominal_rate_pct,
             duration_months,
             &ptz,
@@ -1016,13 +1170,13 @@ fn solve_envelope_for_monthly_cap(
             al,
             baremes.action_logement_rate_pct,
             profile.insurance_rate_pct,
-            estimated_brs_fee,
             max_monthly_credit,
         );
-        let other_loans = sched.principal_loan_amount + al;
-        ptz_candidate = ptz_candidate.min(other_loans);
-        let mut sched_final = if ptz_candidate != (if ptz.eligible { ptz.max_amount } else { Decimal::ZERO }) {
-            solve_max_principal_loan(
+        let other_loans = principal_1 + al;
+        let ptz_capped = ptz_candidate.min(other_loans);
+        let (mut principal_final, mut feasible_final) = if ptz_capped != ptz_candidate {
+            ptz_candidate = ptz_capped;
+            solve_max_principal_amount(
                 profile.lbp_nominal_rate_pct,
                 duration_months,
                 &ptz,
@@ -1030,19 +1184,18 @@ fn solve_envelope_for_monthly_cap(
                 al,
                 baremes.action_logement_rate_pct,
                 profile.insurance_rate_pct,
-                estimated_brs_fee,
                 max_monthly_credit,
             )
         } else {
-            sched
+            (principal_1, feasible_1)
         };
 
         // Sécurité absolue HCSF : si PTZ + AL dépassent encore le plafond, on retire AL/PTZ excédentaire
         let mut ptz_eff = ptz_candidate;
-        if sched_final.max_monthly_credit > max_monthly_credit + dec!(0.50) {
+        if !feasible_final {
             ptz_eff = Decimal::ZERO;
             al = Decimal::ZERO;
-            sched_final = solve_max_principal_loan(
+            let (p_fallback, ok_fallback) = solve_max_principal_amount(
                 profile.lbp_nominal_rate_pct,
                 duration_months,
                 &ptz,
@@ -1050,24 +1203,25 @@ fn solve_envelope_for_monthly_cap(
                 Decimal::ZERO,
                 baremes.action_logement_rate_pct,
                 profile.insurance_rate_pct,
-                estimated_brs_fee,
                 max_monthly_credit,
             );
+            principal_final = p_fallback;
+            feasible_final = ok_fallback;
         }
 
         let guar = compute_guarantee(
-            sched_final.principal_loan_amount,
+            principal_final,
             profile.age_bracket,
             profile.guarantee_type,
             is_neuf,
         );
         let total_needs = mid_p + notary.total + guar.upfront + profile.lbp_dossier_fees;
-        let total_resources = sched_final.total_borrowed + down_payment;
-        let cap_respected = sched_final.max_monthly_credit <= max_monthly_credit + dec!(0.50);
+        let total_borrowed = round2(principal_final + ptz_eff + al);
+        let total_resources = total_borrowed + down_payment;
 
-        if total_needs <= total_resources && cap_respected {
+        if total_needs <= total_resources && feasible_final {
             lo_p = mid_p;
-            best_sched = Some(sched_final);
+            best_principal = principal_final;
             best_ptz = Some(ptz);
             best_ptz_eff = ptz_eff;
             best_al = al;
@@ -1078,19 +1232,40 @@ fn solve_envelope_for_monthly_cap(
 
     let max_purchase_price = round2(lo_p);
     let ptz_final = best_ptz.unwrap_or_else(|| compute_ptz_2026(profile, max_purchase_price, kind));
-    let sched = best_sched.unwrap_or_else(|| {
-        solve_max_principal_loan(
-            profile.lbp_nominal_rate_pct,
-            duration_months,
-            &ptz_final,
-            Decimal::ZERO,
-            Decimal::ZERO,
-            baremes.action_logement_rate_pct,
-            profile.insurance_rate_pct,
-            estimated_brs_fee,
-            max_monthly_credit,
-        )
-    });
+    let sched = if build_schedule {
+        if best_principal > Decimal::ZERO || best_ptz_eff > Decimal::ZERO || best_al > Decimal::ZERO
+        {
+            Some(
+                simulate_smoothed_schedule(
+                    best_principal,
+                    profile.lbp_nominal_rate_pct,
+                    duration_months,
+                    &ptz_final,
+                    best_ptz_eff,
+                    best_al,
+                    baremes.action_logement_rate_pct,
+                    profile.insurance_rate_pct,
+                    estimated_brs_fee,
+                    max_monthly_credit,
+                )
+                .1,
+            )
+        } else {
+            Some(solve_max_principal_loan(
+                profile.lbp_nominal_rate_pct,
+                duration_months,
+                &ptz_final,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                baremes.action_logement_rate_pct,
+                profile.insurance_rate_pct,
+                estimated_brs_fee,
+                max_monthly_credit,
+            ))
+        }
+    } else {
+        None
+    };
 
     SolvedEnvelopeCap {
         max_purchase_price,
@@ -1216,6 +1391,7 @@ fn compute_envelope_inner(
         down_payment,
         estimated_brs_fee,
         max_monthly_credit,
+        true,
     );
 
     let bank_max_purchase_price = if bank_monthly_cap > max_monthly_credit {
@@ -1228,6 +1404,7 @@ fn compute_envelope_inner(
             down_payment,
             estimated_brs_fee,
             bank_monthly_cap,
+            false,
         )
         .max_purchase_price
     } else {
@@ -1242,7 +1419,19 @@ fn compute_envelope_inner(
         baremes,
     );
     let ptz_final = solved.ptz_final;
-    let sched = solved.sched;
+    let sched = solved.sched.unwrap_or_else(|| {
+        solve_max_principal_loan(
+            profile.lbp_nominal_rate_pct,
+            duration_months,
+            &ptz_final,
+            Decimal::ZERO,
+            Decimal::ZERO,
+            baremes.action_logement_rate_pct,
+            profile.insurance_rate_pct,
+            estimated_brs_fee,
+            max_monthly_credit,
+        )
+    });
     let best_ptz_eff = solved.ptz_eff;
     let best_al = solved.al_amount;
 
@@ -1440,11 +1629,10 @@ pub fn compute_property_plan(
     let down_payment_available = (profile.total_savings - profile.safety_cushion).max(Decimal::ZERO);
 
     // Estimation itérative courte pour couplage garantie ↔ capital emprunté
-    let mut guar_upfront = dec!(2200);
     let mut principal_loan = Decimal::ZERO;
     let mut ptz_eff = Decimal::ZERO;
     let mut al_amount = Decimal::ZERO;
-    let mut guar = compute_guarantee(dec!(200000), profile.age_bracket, profile.guarantee_type, is_neuf);
+    let mut guar = compute_guarantee(Decimal::ZERO, profile.age_bracket, profile.guarantee_type, is_neuf);
 
     let ptz = compute_ptz_2026(profile, listing.price, kind);
     let al_raw = if is_neuf && profile.private_sector_action_logement {
@@ -1453,20 +1641,30 @@ pub fn compute_property_plan(
         Decimal::ZERO
     };
 
-    for _ in 0..5 {
-        let project_cost = listing.price + notary.total + guar_upfront + profile.lbp_dossier_fees;
-        let total_borrowed = (project_cost - down_payment_available).max(Decimal::ZERO);
-        let ptz_target = if ptz.eligible {
-            ptz.max_amount.min(round2(total_borrowed / dec!(2)))
-        } else {
-            Decimal::ZERO
-        };
-        al_amount = al_raw.min((total_borrowed - ptz_target).max(Decimal::ZERO));
-        principal_loan = (total_borrowed - ptz_target - al_amount).max(Decimal::ZERO);
-        ptz_eff = ptz_target.min(principal_loan + al_amount);
-        principal_loan = (total_borrowed - ptz_eff - al_amount).max(Decimal::ZERO);
-        guar = compute_guarantee(principal_loan, profile.age_bracket, profile.guarantee_type, is_neuf);
-        guar_upfront = guar.upfront;
+    // Si l'apport couvre intégralement le bien + notaire + dossier, aucun emprunt ni garantie
+    if down_payment_available < listing.price + notary.total + profile.lbp_dossier_fees {
+        let mut guar_upfront = dec!(2200);
+        for _ in 0..5 {
+            let project_cost =
+                listing.price + notary.total + guar_upfront + profile.lbp_dossier_fees;
+            let total_borrowed = (project_cost - down_payment_available).max(Decimal::ZERO);
+            let ptz_target = if ptz.eligible {
+                ptz.max_amount.min(round2(total_borrowed / dec!(2)))
+            } else {
+                Decimal::ZERO
+            };
+            al_amount = al_raw.min((total_borrowed - ptz_target).max(Decimal::ZERO));
+            principal_loan = (total_borrowed - ptz_target - al_amount).max(Decimal::ZERO);
+            ptz_eff = ptz_target.min(principal_loan + al_amount);
+            principal_loan = (total_borrowed - ptz_eff - al_amount).max(Decimal::ZERO);
+            guar = compute_guarantee(
+                principal_loan,
+                profile.age_bracket,
+                profile.guarantee_type,
+                is_neuf,
+            );
+            guar_upfront = guar.upfront;
+        }
     }
 
     let total_project_cost =
@@ -1726,6 +1924,7 @@ pub fn compute_property_plan(
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
@@ -1906,6 +2105,7 @@ mod tests {
             floor: None,
             construction_year: Some(2027),
             heating_type: None,
+            property_condition: None,
             has_balcony_or_terrace: true,
             has_elevator: Some(true),
             has_parking: false,

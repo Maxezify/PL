@@ -1,8 +1,44 @@
 (() => {
+  const DEFAULT_MAP_POINT_TYPES = {
+    interchange: true,
+    rera: true,
+    m1: true,
+    m8: true,
+    m9: true,
+    m11: true,
+    gpe: true,
+    listings: true,
+    isochrones: true,
+  };
+
+  function loadSavedPointTypes() {
+    try {
+      const raw = localStorage.getItem('maxence_map_point_types');
+      if (!raw) return { ...DEFAULT_MAP_POINT_TYPES };
+      const parsed = JSON.parse(raw);
+      const merged = { ...DEFAULT_MAP_POINT_TYPES };
+      for (const k of Object.keys(DEFAULT_MAP_POINT_TYPES)) {
+        if (typeof parsed[k] === 'boolean') merged[k] = parsed[k];
+      }
+      return merged;
+    } catch (_) {
+      return { ...DEFAULT_MAP_POINT_TYPES };
+    }
+  }
+
+  function savePointTypes(pt) {
+    try {
+      localStorage.setItem('maxence_map_point_types', JSON.stringify(pt));
+    } catch (_) {}
+  }
+
   const state = {
     data: null,
+    theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     activeView: 'overview',
+    dirtyViews: new Set(['overview', 'map', 'search', 'listings', 'finance', 'backup']),
     mapFilter: 'all',
+    mapPointTypes: loadSavedPointTypes(),
     mapIsoSelectedOnly: false,
     mapShowLabels: null,
     mapStationSearch: '',
@@ -10,6 +46,7 @@
     listingsFilter: 'all',
     listingsSearch: '',
     selectedListingId: null,
+    lastDetailRenderKey: null,
     selectedEnvelopeKind: 'neuf_vefa',
     searchMode: 'all',
     searchNegoPct: 5,
@@ -21,10 +58,21 @@
     lastUpdateInfo: null,
     extStatus: null,
     map: null,
-    mapLayers: { isochrones: null, stations: null, labels: null, listings: null, route: null },
+    mapTileLayers: null,
+    mapActiveBase: null,
+    mapLayers: { isochrones: null, stations: null, selectionRing: null, labels: null, listings: null, route: null },
+    stationMarkersById: new Map(),
+    isoLayersById: new Map(),
     pendingBackup: null,
     taxCache: {},
     taxInFlight: {},
+    bootstrapSeq: 0,
+    bootstrapTimer: null,
+    pendingBootstrapOpts: null,
+    sseSource: null,
+    sseReconnectTimer: null,
+    sseReconnectDelay: 1200,
+    listingsSearchTimer: null,
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -47,7 +95,8 @@
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;');
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
   }
 
   function scoreClass(score) {
@@ -164,6 +213,46 @@
 
   function closeDossierModal() {
     $('#dossier-modal').classList.add('hidden');
+    const frame = $('#dossier-preview-frame');
+    if (frame) frame.src = 'about:blank';
+  }
+
+  function applyTheme(nextTheme, { persist = false } = {}) {
+    const t = nextTheme === 'dark' ? 'dark' : 'light';
+    state.theme = t;
+    document.documentElement.dataset.theme = t;
+    if (persist) {
+      try {
+        localStorage.setItem('maxence_theme', t);
+      } catch (_) {}
+    }
+    const icon = $('#theme-icon');
+    const lbl = $('#theme-label');
+    const pill = $('#theme-pill-indicator');
+    if (icon) icon.textContent = t === 'dark' ? '☀' : '☾';
+    if (lbl) lbl.textContent = t === 'dark' ? 'Mode clair' : 'Mode sombre';
+    if (pill) pill.textContent = t === 'dark' ? 'ON' : 'OFF';
+    syncMapThemeLayer();
+  }
+
+  function toggleTheme() {
+    applyTheme(state.theme === 'dark' ? 'light' : 'dark', { persist: true });
+  }
+
+  function syncMapThemeLayer() {
+    if (!state.map || !state.mapTileLayers) return;
+    const { planIgn, darkCarto, orthoIgn } = state.mapTileLayers;
+    // Respecter le choix Satellite IGN s'il est actif ; sinon adapter automatiquement le fond plan au thème
+    if (state.map.hasLayer(orthoIgn)) return;
+    if (state.theme === 'dark') {
+      if (state.map.hasLayer(planIgn)) state.map.removeLayer(planIgn);
+      if (!state.map.hasLayer(darkCarto)) darkCarto.addTo(state.map);
+      state.mapActiveBase = 'dark';
+    } else {
+      if (state.map.hasLayer(darkCarto)) state.map.removeLayer(darkCarto);
+      if (!state.map.hasLayer(planIgn)) planIgn.addTo(state.map);
+      state.mapActiveBase = 'light';
+    }
   }
 
   async function downloadActiveDossierHtml() {
@@ -325,8 +414,47 @@
   }
 
   async function loadBootstrap(opts = {}) {
-    state.data = await api('/api/bootstrap');
+    if (state.bootstrapTimer) {
+      clearTimeout(state.bootstrapTimer);
+      state.bootstrapTimer = null;
+      state.pendingBootstrapOpts = null;
+    }
+    const seq = ++state.bootstrapSeq;
+    const data = await api('/api/bootstrap');
+    if (seq !== state.bootstrapSeq) return;
+    state.data = data;
     renderAll(opts);
+  }
+
+  function scheduleBootstrapRefresh(opts = { preserveForms: true }, delayMs = 450) {
+    state.pendingBootstrapOpts = opts;
+    if (state.bootstrapTimer) clearTimeout(state.bootstrapTimer);
+    state.bootstrapTimer = setTimeout(() => {
+      state.bootstrapTimer = null;
+      const nextOpts = state.pendingBootstrapOpts || { preserveForms: true };
+      state.pendingBootstrapOpts = null;
+      loadBootstrap(nextOpts).catch(() => {});
+    }, delayMs);
+  }
+
+  function flushViewIfDirty(viewName, opts = {}) {
+    if (!state.data) return;
+    const isDirty = state.dirtyViews.has(viewName);
+    if (!isDirty && viewName !== 'map') return;
+    state.dirtyViews.delete(viewName);
+    if (viewName === 'overview') {
+      renderOverview();
+    } else if (viewName === 'search') {
+      renderSearchView();
+    } else if (viewName === 'listings') {
+      renderListings(opts);
+    } else if (viewName === 'finance') {
+      renderFinance(opts);
+    } else if (viewName === 'backup') {
+      renderBaremesForm(opts);
+    } else if (viewName === 'map' && state.map) {
+      renderMap();
+    }
   }
 
   function switchView(viewName) {
@@ -337,12 +465,13 @@
       ensureMapInitialized();
       setTimeout(() => {
         if (state.map) state.map.invalidateSize();
+        state.dirtyViews.delete('map');
         renderMap();
       }, 60);
-    } else if (viewName === 'search') {
-      renderSearchView();
     } else if (viewName === 'extension') {
       loadExtensionStatus(true);
+    } else {
+      flushViewIfDirty(viewName, { preserveForms: true });
     }
   }
 
@@ -360,14 +489,11 @@
     $('#local-endpoint-display').textContent = `http://127.0.0.1:${d.port}`;
     $('#iso-status-text').textContent = `${d.ign_isochrones_cached_count}/${d.station_opportunities.length} isochrones IGN en cache`;
 
-    renderOverview();
-    renderSearchView();
-    renderListings(opts);
-    renderFinance(opts);
-    renderBaremesForm(opts);
-    if (state.activeView === 'map' && state.map) {
-      renderMap();
+    // Marquer toutes les vues comme à rafraîchir et ne rendre immédiatement que la vue active (0 gaspillage DOM)
+    for (const v of ['overview', 'map', 'search', 'listings', 'finance', 'backup']) {
+      state.dirtyViews.add(v);
     }
+    flushViewIfDirty(state.activeView, opts);
   }
 
   /* ==================== VUE 1 : OVERVIEW ==================== */
@@ -498,7 +624,20 @@
 
   /* ==================== VUE 2 : CARTE 53 GARES ==================== */
   function ensureMapInitialized() {
-    if (state.map || typeof L === 'undefined') return;
+    if (state.map) return;
+    const container = $('#leaflet-map');
+    if (typeof L === 'undefined') {
+      if (container && !container.querySelector('.map-offline-fallback')) {
+        container.innerHTML = `
+          <div class="map-offline-fallback">
+            <strong>Carte interactive indisponible hors-ligne</strong>
+            <p style="margin:0;max-width:360px;font-size:12.5px;">La bibliothèque cartographique Leaflet n'a pas pu être chargée. Vérifiez votre connexion Internet puis rechargez la page. Vous pouvez tout de même parcourir les 53 gares dans le panneau de droite.</p>
+          </div>
+        `;
+      }
+      return;
+    }
+
     state.map = L.map('leaflet-map', { zoomControl: true }).setView([48.842, 2.525], 12);
 
     // Panes dédiés à z-index strict : les isochrones ne peuvent JAMAIS bloquer un clic sur une gare
@@ -527,6 +666,15 @@
       }
     );
 
+    const darkCarto = L.tileLayer(
+      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      {
+        attribution: '&copy; OpenStreetMap contributors &copy; CARTO Dark Matter',
+        subdomains: 'abcd',
+        maxZoom: 19,
+      }
+    );
+
     const orthoIgn = L.tileLayer(
       'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',
       {
@@ -540,11 +688,20 @@
       maxZoom: 19,
     });
 
-    planIgn.addTo(state.map);
+    state.mapTileLayers = { planIgn, darkCarto, orthoIgn, osm };
+    if (state.theme === 'dark') {
+      darkCarto.addTo(state.map);
+      state.mapActiveBase = 'dark';
+    } else {
+      planIgn.addTo(state.map);
+      state.mapActiveBase = 'light';
+    }
+
     L.control
       .layers(
         {
           'Plan IGN (Officiel FR)': planIgn,
+          'Plan Sombre (CartoDB)': darkCarto,
           'Satellite IGN': orthoIgn,
           OpenStreetMap: osm,
         },
@@ -556,6 +713,7 @@
     state.mapLayers.isochrones = L.layerGroup().addTo(state.map);
     state.mapLayers.labels = L.layerGroup().addTo(state.map);
     state.mapLayers.stations = L.layerGroup().addTo(state.map);
+    state.mapLayers.selectionRing = L.layerGroup().addTo(state.map);
     state.mapLayers.listings = L.layerGroup().addTo(state.map);
     state.mapLayers.route = L.layerGroup().addTo(state.map);
 
@@ -563,7 +721,7 @@
     // sélectionne la gare mathématiquement la plus proche en pixels écran (rayon 20 px)
     state.map.on('click', (ev) => {
       if (!state.data || !state.map) return;
-      const ops = filterStations(state.data.station_opportunities);
+      const ops = getVisibleStations(state.data.station_opportunities);
       if (!ops.length) return;
       const clickPt = state.map.latLngToContainerPoint(ev.latlng);
       let bestOp = null;
@@ -577,18 +735,27 @@
         }
       }
       if (bestOp) {
-        state.selectedStationId = bestOp.station.id;
-        renderMap();
+        selectStationOnMap(bestOp.station.id);
       }
     });
 
     // Affiche automatiquement les noms des gares dès qu'on zoome (zoom >= 13)
     state.map.on('zoomend', () => {
       if (state.data && state.mapShowLabels === null) {
-        renderMapLabels(filterStations(state.data.station_opportunities));
+        renderMapLabels(getVisibleStations(state.data.station_opportunities));
         syncMapToggleButtons();
       }
     });
+  }
+
+  function stationPointType(st) {
+    if (st.is_interchange_rer_a_gpe) return 'interchange';
+    if (st.has_rer_a) return 'rera';
+    if (st.lines.includes('M11')) return 'm11';
+    if (st.lines.includes('M1')) return 'm1';
+    if (st.lines.includes('M8')) return 'm8';
+    if (st.lines.includes('M9')) return 'm9';
+    return 'gpe';
   }
 
   function filterStations(list) {
@@ -618,6 +785,35 @@
       default:
         return list;
     }
+  }
+
+  function getVisibleStations(list) {
+    return filterStations(list).filter((o) => Boolean(state.mapPointTypes[stationPointType(o.station)]));
+  }
+
+  function syncMapPointFilterUI() {
+    const baseOps = state.data ? filterStations(state.data.station_opportunities) : [];
+    const counts = { interchange: 0, rera: 0, m1: 0, m8: 0, m9: 0, m11: 0, gpe: 0, listings: 0 };
+    for (const op of baseOps) {
+      const k = stationPointType(op.station);
+      if (counts[k] !== undefined) counts[k] += 1;
+    }
+    if (state.data) {
+      counts.listings = state.data.listings.filter((l) => Boolean(l.geo?.coord)).length;
+    }
+
+    $$('#map-point-filters input[data-point-type]').forEach((cb) => {
+      const key = cb.dataset.pointType;
+      const checked = Boolean(state.mapPointTypes[key]);
+      cb.checked = checked;
+      cb.closest('.point-type-check')?.classList.toggle('checked', checked);
+    });
+    $$('#map-point-filters [data-pt-count]').forEach((el) => {
+      const key = el.dataset.ptCount;
+      if (counts[key] !== undefined) {
+        el.textContent = `(${counts[key]})`;
+      }
+    });
   }
 
   function stationAccentColor(st) {
@@ -683,7 +879,7 @@
 
   function fitMapToFilteredStations() {
     if (!state.map || !state.data) return;
-    const ops = filterStations(state.data.station_opportunities);
+    const ops = getVisibleStations(state.data.station_opportunities);
     if (!ops.length) return;
     if (ops.length === 1) {
       state.map.setView([ops[0].station.coord.lat, ops[0].station.coord.lon], 14);
@@ -693,33 +889,119 @@
     state.map.fitBounds(bounds, { padding: [46, 46], maxZoom: 14 });
   }
 
+  function updateMapSelectionInPlace() {
+    if (!state.data) return;
+    const ops = getVisibleStations(state.data.station_opportunities);
+    if (state.map && state.mapLayers.selectionRing) {
+      state.mapLayers.selectionRing.clearLayers();
+      const selColor = state.theme === 'dark' ? '#dfb675' : '#101e30';
+
+      for (const [id, entry] of state.stationMarkersById.entries()) {
+        const isSel = id === state.selectedStationId;
+        const baseR = isSel ? 10 : entry.isInterchange ? 8.5 : 7.5;
+        entry.baseRadius = baseR;
+        entry.marker.setRadius(baseR);
+        entry.marker.setStyle({
+          color: isSel ? selColor : '#ffffff',
+          weight: isSel ? 3 : 2.2,
+        });
+        if (isSel) {
+          entry.marker.bringToFront();
+          L.circleMarker([entry.lat, entry.lon], {
+            pane: 'selectedStationPane',
+            interactive: false,
+            radius: 17,
+            color: '#dfb675',
+            weight: 2.4,
+            dashArray: '4 3',
+            fillColor: entry.color,
+            fillOpacity: 0.14,
+          }).addTo(state.mapLayers.selectionRing);
+        }
+      }
+
+      const showIso = Boolean(state.mapPointTypes.isochrones);
+      for (const [id, entry] of state.isoLayersById.entries()) {
+        const isSel = id === state.selectedStationId;
+        const hiddenByMode = !showIso || (state.mapIsoSelectedOnly && state.selectedStationId && !isSel);
+        entry.layer.setStyle({
+          color: entry.color,
+          weight: isSel ? 2.5 : 1,
+          opacity: hiddenByMode ? 0 : isSel ? 0.92 : state.mapIsoSelectedOnly ? 0.25 : 0.36,
+          fillColor: entry.color,
+          fillOpacity: hiddenByMode ? 0 : isSel ? 0.2 : state.mapIsoSelectedOnly ? 0.04 : 0.06,
+        });
+      }
+
+      renderMapLabels(ops);
+    }
+
+    if (state.selectedStationId) {
+      const found = state.data.station_opportunities.find((o) => o.station.id === state.selectedStationId);
+      if (found) renderStationInspector(found);
+      else renderStationInspectorEmpty(ops);
+    } else {
+      renderStationInspectorEmpty(ops);
+    }
+  }
+
+  function selectStationOnMap(stationId) {
+    state.selectedStationId = stationId;
+    if (state.stationMarkersById.size > 0) {
+      updateMapSelectionInPlace();
+    } else {
+      renderMap();
+    }
+  }
+
   function renderMap() {
-    if (!state.map || !state.data) return;
-    const ops = filterStations(state.data.station_opportunities);
+    if (!state.data) return;
+    syncMapPointFilterUI();
+    const ops = getVisibleStations(state.data.station_opportunities);
+
+    if (!state.map) {
+      if (state.selectedStationId) {
+        const found = state.data.station_opportunities.find((o) => o.station.id === state.selectedStationId);
+        if (found) renderStationInspector(found);
+      } else {
+        renderStationInspectorEmpty(ops);
+      }
+      return;
+    }
+
     state.mapLayers.isochrones.clearLayers();
     state.mapLayers.stations.clearLayers();
+    state.mapLayers.selectionRing.clearLayers();
     state.mapLayers.listings.clearLayers();
+    state.stationMarkersById.clear();
+    state.isoLayersById.clear();
     syncMapToggleButtons();
 
+    const showIso = Boolean(state.mapPointTypes.isochrones);
+    const selColor = state.theme === 'dark' ? '#dfb675' : '#101e30';
+
     // 1. Isochrones dans le pane dédié (non interactifs : ne bloquent JAMAIS un clic)
-    ops.forEach((op) => {
-      const st = op.station;
-      const isSelected = state.selectedStationId === st.id;
-      if (!st.isochrone_10m_geojson) return;
-      if (state.mapIsoSelectedOnly && state.selectedStationId && !isSelected) return;
-      const color = stationAccentColor(st);
-      L.geoJSON(st.isochrone_10m_geojson, {
-        pane: 'isochronePane',
-        interactive: false,
-        style: {
-          color,
-          weight: isSelected ? 2.5 : 1,
-          opacity: isSelected ? 0.92 : state.mapIsoSelectedOnly ? 0.25 : 0.36,
-          fillColor: color,
-          fillOpacity: isSelected ? 0.2 : state.mapIsoSelectedOnly ? 0.04 : 0.06,
-        },
-      }).addTo(state.mapLayers.isochrones);
-    });
+    if (showIso) {
+      ops.forEach((op) => {
+        const st = op.station;
+        const isSelected = state.selectedStationId === st.id;
+        if (!st.isochrone_10m_geojson) return;
+        const hiddenByMode = state.mapIsoSelectedOnly && state.selectedStationId && !isSelected;
+        const color = stationAccentColor(st);
+        const layer = L.geoJSON(st.isochrone_10m_geojson, {
+          pane: 'isochronePane',
+          interactive: false,
+          style: {
+            color,
+            weight: isSelected ? 2.5 : 1,
+            opacity: hiddenByMode ? 0 : isSelected ? 0.92 : state.mapIsoSelectedOnly ? 0.25 : 0.36,
+            fillColor: color,
+            fillOpacity: hiddenByMode ? 0 : isSelected ? 0.2 : state.mapIsoSelectedOnly ? 0.04 : 0.06,
+          },
+        }).addTo(state.mapLayers.isochrones);
+        state.isoLayersById.set(st.id, { layer, color });
+      });
+    }
 
     // 2. Points de gares au-dessus de tous les isochrones (zIndex 620 / 650)
     ops.forEach((op) => {
@@ -738,32 +1020,41 @@
           dashArray: '4 3',
           fillColor: color,
           fillOpacity: 0.14,
-        }).addTo(state.mapLayers.stations);
+        }).addTo(state.mapLayers.selectionRing);
       }
 
       const marker = L.circleMarker([st.coord.lat, st.coord.lon], {
         pane: isSelected ? 'selectedStationPane' : 'stationPane',
         radius: baseRadius,
-        color: isSelected ? '#101e30' : '#ffffff',
+        color: isSelected ? selColor : '#ffffff',
         weight: isSelected ? 3 : 2.2,
         fillColor: color,
         fillOpacity: 0.98,
       });
+      const entry = {
+        marker,
+        baseRadius,
+        isInterchange: Boolean(st.is_interchange_rer_a_gpe),
+        color,
+        lat: st.coord.lat,
+        lon: st.coord.lon,
+      };
+      state.stationMarkersById.set(st.id, entry);
+
       marker.bindTooltip(
         `<strong>${esc(st.name)}</strong><br>${esc(st.lines.join(' · '))} · Score ${op.score}/100<br>${fmtEur(st.median_t2_price_per_m2)}/m²`,
         { direction: 'top', offset: [0, -8] }
       );
       marker.on('mouseover', () => {
-        marker.setRadius(baseRadius + 2.5);
+        marker.setRadius(entry.baseRadius + 2.5);
         marker.bringToFront();
       });
       marker.on('mouseout', () => {
-        marker.setRadius(baseRadius);
+        marker.setRadius(entry.baseRadius);
       });
       marker.on('click', (ev) => {
         L.DomEvent.stopPropagation(ev);
-        state.selectedStationId = st.id;
-        renderMap();
+        selectStationOnMap(st.id);
       });
       marker.addTo(state.mapLayers.stations);
     });
@@ -771,32 +1062,35 @@
     // 3. Étiquettes lisibles non bloquantes
     renderMapLabels(ops);
 
-    // 4. Annonces localisées sur la carte
-    state.data.listings.forEach((l) => {
-      if (!l.geo.coord) return;
-      const m = L.circleMarker([l.geo.coord.lat, l.geo.coord.lon], {
-        pane: 'listingPane',
-        radius: 6.5,
-        color: '#ffffff',
-        weight: 2,
-        fillColor: '#18794e',
-        fillOpacity: 0.96,
+    // 4. Annonces localisées sur la carte (si la case Annonces est cochée)
+    if (state.mapPointTypes.listings) {
+      state.data.listings.forEach((l) => {
+        if (!l.geo?.coord) return;
+        const m = L.circleMarker([l.geo.coord.lat, l.geo.coord.lon], {
+          pane: 'listingPane',
+          radius: 6.5,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: '#18794e',
+          fillOpacity: 0.96,
+        });
+        m.bindTooltip(
+          `<strong>${esc(l.title)}</strong><br>${fmtEur(l.price)} · ${l.surface_m2} m² · Score ${l.score.total}/100`
+        );
+        m.on('click', (ev) => {
+          L.DomEvent.stopPropagation(ev);
+          state.selectedListingId = l.id;
+          switchView('listings');
+          renderListings();
+        });
+        m.addTo(state.mapLayers.listings);
       });
-      m.bindTooltip(
-        `<strong>${esc(l.title)}</strong><br>${fmtEur(l.price)} · ${l.surface_m2} m² · Score ${l.score.total}/100`
-      );
-      m.on('click', (ev) => {
-        L.DomEvent.stopPropagation(ev);
-        state.selectedListingId = l.id;
-        switchView('listings');
-        renderListings();
-      });
-      m.addTo(state.mapLayers.listings);
-    });
+    }
 
     if (state.selectedStationId) {
       const found = state.data.station_opportunities.find((o) => o.station.id === state.selectedStationId);
       if (found) renderStationInspector(found);
+      else renderStationInspectorEmpty(ops);
     } else {
       renderStationInspectorEmpty(ops);
     }
@@ -806,16 +1100,21 @@
     if (!state.data) return;
     const op = state.data.station_opportunities.find((o) => o.station.id === stationId);
     if (!op) return;
+    state.selectedStationId = stationId;
     if (state.map) {
+      state.map.invalidateSize();
       state.map.setView([op.station.coord.lat, op.station.coord.lon], Math.max(state.map.getZoom(), zoomLevel));
-      renderMap();
+      if (state.stationMarkersById.has(stationId)) {
+        updateMapSelectionInPlace();
+      } else {
+        renderMap();
+      }
     } else {
       renderStationInspector(op);
     }
   }
 
-  function renderStationInspectorEmpty(ops) {
-    const box = $('#station-inspector');
+  function renderStationInspectorListRows(ops) {
     const q = (state.mapStationSearch || '').trim().toLowerCase();
     const visibleOps = q
       ? ops.filter((op) =>
@@ -825,48 +1124,28 @@
         )
       : ops;
 
-    box.innerHTML = `
-      <div class="inspector-empty">
-        <h3>Gares filtrées (${visibleOps.length}/${ops.length})</h3>
-        <p>Cliquez directement sur n'importe quel point de la carte (y compris sur M11) ou choisissez une gare dans la liste ci-dessous.</p>
-        <input type="search" id="map-station-search" class="inspector-search-input" placeholder="Filtrer par nom de gare, ville, ligne (ex : M11, Lilas)…" value="${esc(state.mapStationSearch)}" />
-        <div class="mini-station-list">
-          ${
-            visibleOps.length
-              ? visibleOps
-                  .map(
-                    (op) => `
-                    <div class="ranked-row" data-pick-station="${esc(op.station.id)}">
-                      <div class="score-chip ${scoreClass(op.score)}" style="width:34px;height:34px;font-size:13px;">${op.score}</div>
-                      <div class="row-main">
-                        <div class="row-title">${esc(op.station.name)}</div>
-                        <div class="row-meta">${esc(op.station.lines.join(' · '))} · ${op.buyable_m2_ancien} m² anc.</div>
-                      </div>
-                      <div class="row-right"><div class="row-figure" style="font-size:12px;">${fmtEur(op.station.median_t2_price_per_m2)}/m²</div></div>
-                    </div>`
-                  )
-                  .join('')
-              : `<p style="font-size:12px;color:var(--ink-muted);margin:8px 0;">Aucune gare ne correspond à « ${esc(state.mapStationSearch)} ».</p>`
-          }
-        </div>
-      </div>
-    `;
+    const countEl = $('#map-station-count');
+    if (countEl) countEl.textContent = `Gares affichées (${visibleOps.length}/${ops.length})`;
 
-    const searchInput = $('#map-station-search');
-    if (searchInput) {
-      searchInput.addEventListener('input', (e) => {
-        state.mapStationSearch = e.target.value;
-        const pos = e.target.selectionStart ?? e.target.value.length;
-        renderStationInspectorEmpty(ops);
-        const nextInput = $('#map-station-search');
-        if (nextInput) {
-          nextInput.focus();
-          nextInput.setSelectionRange(pos, pos);
-        }
-      });
-    }
+    const listEl = $('#map-station-results');
+    if (!listEl) return;
+    listEl.innerHTML = visibleOps.length
+      ? visibleOps
+          .map(
+            (op) => `
+            <div class="ranked-row" data-pick-station="${esc(op.station.id)}">
+              <div class="score-chip ${scoreClass(op.score)}" style="width:34px;height:34px;font-size:13px;">${op.score}</div>
+              <div class="row-main">
+                <div class="row-title">${esc(op.station.name)}</div>
+                <div class="row-meta">${esc(op.station.lines.join(' · '))} · ${op.buyable_m2_ancien} m² anc.</div>
+              </div>
+              <div class="row-right"><div class="row-figure" style="font-size:12px;">${fmtEur(op.station.median_t2_price_per_m2)}/m²</div></div>
+            </div>`
+          )
+          .join('')
+      : `<p style="font-size:12px;color:var(--ink-muted);margin:8px 0;">Aucune gare ne correspond aux filtres actifs.</p>`;
 
-    $$('[data-pick-station]').forEach((el) =>
+    listEl.querySelectorAll('[data-pick-station]').forEach((el) =>
       el.addEventListener('click', () => {
         state.selectedStationId = el.dataset.pickStation;
         focusStation(state.selectedStationId, 14);
@@ -874,9 +1153,33 @@
     );
   }
 
+  function renderStationInspectorEmpty(ops) {
+    const box = $('#station-inspector');
+    let searchInput = $('#map-station-search');
+    if (!searchInput) {
+      box.innerHTML = `
+        <div class="inspector-empty">
+          <h3 id="map-station-count">Gares affichées (${ops.length}/${ops.length})</h3>
+          <p>Cliquez directement sur n'importe quel point de la carte, cochez/décochez les types de points ci-dessus, ou choisissez une gare ci-dessous.</p>
+          <input type="search" id="map-station-search" class="inspector-search-input" placeholder="Filtrer par nom de gare, ville, ligne (ex : M11, Lilas)…" value="${esc(state.mapStationSearch)}" />
+          <div class="mini-station-list" id="map-station-results"></div>
+        </div>
+      `;
+      searchInput = $('#map-station-search');
+      if (searchInput) {
+        searchInput.addEventListener('input', (e) => {
+          state.mapStationSearch = e.target.value;
+          const latestOps = state.data ? getVisibleStations(state.data.station_opportunities) : [];
+          renderStationInspectorListRows(latestOps);
+        });
+      }
+    }
+    renderStationInspectorListRows(ops);
+  }
+
   function renderStationInspector(op) {
     const st = op.station;
-    const filteredOps = state.data ? filterStations(state.data.station_opportunities) : [op];
+    const filteredOps = state.data ? getVisibleStations(state.data.station_opportunities) : [op];
     const currentIdx = filteredOps.findIndex((o) => o.station.id === st.id);
     const prevOp = currentIdx > 0 ? filteredOps[currentIdx - 1] : null;
     const nextOp = currentIdx >= 0 && currentIdx < filteredOps.length - 1 ? filteredOps[currentIdx + 1] : null;
@@ -1445,6 +1748,45 @@
     );
   }
 
+  function conditionPenaltyLevel(raw) {
+    const low = String(raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!low) return 0;
+    if (
+      /renovation\s+(?:necessaire|complete|totale|integrale|a\s+prevoir|lourde)|a\s+renover|travaux\s+a\s+prevoir|gros\s+travaux|mauvais\s+etat|vetuste|a\s+refaire/.test(
+        low
+      )
+    ) {
+      return 2;
+    }
+    if (/a\s+rafraichir|rafraichissement|etat\s+moyen|petits\s+travaux|travaux\s+legers/.test(low)) {
+      return 1;
+    }
+    return 0;
+  }
+
+  function conditionBadge(cond, { compact = false } = {}) {
+    const txt = String(cond || '').trim();
+    if (!txt) return '';
+    const lvl = conditionPenaltyLevel(txt);
+    if (lvl === 2) {
+      return `<span class="tag tag-danger" title="Malus rénovation appliqué au score Qualité (-24 pts) et Risques (-10 pts)">⚠ ${compact ? esc(txt) : `État : ${esc(txt)} (malus)`}</span>`;
+    }
+    if (lvl === 1) {
+      return `<span class="tag tag-warn" title="Malus rafraîchissement appliqué au score Qualité (-10 pts)">${compact ? esc(txt) : `État : ${esc(txt)}`}</span>`;
+    }
+    const low = txt
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (/refait|tres\s+bon|excellent|renove|neuf/.test(low)) {
+      return `<span class="tag tag-ok">${compact ? esc(txt) : `État : ${esc(txt)}`}</span>`;
+    }
+    return `<span class="tag tag-neutral">${compact ? esc(txt) : `État : ${esc(txt)}`}</span>`;
+  }
+
   function renderListings({ preserveForms = false } = {}) {
     if (!state.data) return;
     let items = state.data.listings;
@@ -1460,6 +1802,7 @@
 
     const listEl = $('#listings-list');
     if (!items.length) {
+      state.lastDetailRenderKey = null;
       listEl.innerHTML = `
         <div class="panel empty-state">
           <h3>Aucune annonce dans cette vue</h3>
@@ -1483,11 +1826,15 @@
       .map((l) => {
         const selected = l.id === state.selectedListingId;
         const walk =
-          l.geo.walk_minutes != null
+          l.geo?.walk_minutes != null
             ? `${l.geo.walk_minutes.toFixed(0)} min · ${l.geo.nearest_station_name || ''}`
             : 'Distance à confirmer';
         const priceDrop =
-          l.price_history.length > 1 && Number(l.price) < Number(l.price_history[0].price);
+          (l.price_history || []).length > 1 && Number(l.price) < Number(l.price_history[0].price);
+        const condMalusTag =
+          l.property_condition && conditionPenaltyLevel(l.property_condition) > 0
+            ? conditionBadge(l.property_condition, { compact: true })
+            : '';
         return `
           <div class="listing-item ${selected ? 'selected' : ''}" data-select-listing="${esc(l.id)}">
             <div style="display:flex;gap:11px;align-items:center;">
@@ -1502,6 +1849,7 @@
                 <div class="row-meta" style="margin-top:4px;">
                   ${confidenceBadge(l.geo.confidence)}
                   <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
+                  ${condMalusTag}
                   ${priceDrop ? `<span class="tag tag-ok">Baisse de prix</span>` : ''}
                 </div>
                 <div style="font-size:11.5px;color:var(--ink-muted);margin-top:4px;">${esc(walk)}</div>
@@ -1521,9 +1869,14 @@
 
     const active = items.find((l) => l.id === state.selectedListingId);
     if (active) {
+      const detailKey = `${active.id}|${active.updated_at || ''}|${active.price}|${active.status}|${active.property_condition || ''}`;
       if (preserveForms && (isEditingForm('#patch-listing-form') || isEditingForm('#resolve-address-form'))) {
         return;
       }
+      if (state.lastDetailRenderKey === detailKey && $('#patch-listing-form')) {
+        return;
+      }
+      state.lastDetailRenderKey = detailKey;
       renderListingDetail(active);
     }
   }
@@ -1589,6 +1942,7 @@
             ${l.dpe_letter ? `<span class="tag tag-neutral">DPE ${esc(l.dpe_letter)}${l.dpe_kwh ? ` (${l.dpe_kwh} kWh)` : ''}</span>` : ''}
             ${l.construction_year ? `<span class="tag tag-neutral">Construit en ${esc(l.construction_year)}</span>` : ''}
             ${l.heating_type ? `<span class="tag tag-neutral">Chauffage : ${esc(l.heating_type)}</span>` : ''}
+            ${l.property_condition ? conditionBadge(l.property_condition) : ''}
           </div>
           <h2>${esc(l.title)}</h2>
           <div style="font-size:13px;color:var(--ink-secondary);">
@@ -1734,25 +2088,50 @@
           </label>
           <label class="field">
             <span>Charges copro (€ / mois)</span>
-            <input type="number" step="0.01" min="0" name="monthly_copro_charges" value="${l.monthly_copro_charges ?? ''}" placeholder="Ex : 150.50" />
+            <input type="number" step="0.01" min="0" name="monthly_copro_charges" value="${esc(l.monthly_copro_charges ?? '')}" placeholder="Ex : 150.50" />
           </label>
           <label class="field">
             <span>Taxe foncière (€ / an)</span>
             <div class="tax-input-row">
-              <input type="number" step="0.01" min="0" name="annual_property_tax" value="${l.annual_property_tax ?? ''}" placeholder="Ex : 950.00" />
+              <input type="number" step="0.01" min="0" name="annual_property_tax" value="${esc(l.annual_property_tax ?? '')}" placeholder="Ex : 950.00" />
               <button type="button" class="btn btn-secondary btn-sm" id="btn-estimate-listing-tax" title="Estimer automatiquement via les taux officiels DGFiP de la commune">Estimer (DGFiP)</button>
             </div>
           </label>
           <label class="field">
             <span>Facture énergie DPE (€ / an min–max)</span>
             <div style="display:flex;gap:6px;">
-              <input type="number" step="0.01" min="0" name="annual_energy_cost_min" value="${l.annual_energy_cost_min ?? ''}" placeholder="Min (ex: 590)" style="flex:1;min-width:0;" />
-              <input type="number" step="0.01" min="0" name="annual_energy_cost_max" value="${l.annual_energy_cost_max ?? ''}" placeholder="Max (ex: 810)" style="flex:1;min-width:0;" />
+              <input type="number" step="0.01" min="0" name="annual_energy_cost_min" value="${esc(l.annual_energy_cost_min ?? '')}" placeholder="Min (ex: 590)" style="flex:1;min-width:0;" />
+              <input type="number" step="0.01" min="0" name="annual_energy_cost_max" value="${esc(l.annual_energy_cost_max ?? '')}" placeholder="Max (ex: 810)" style="flex:1;min-width:0;" />
             </div>
           </label>
           <label class="field">
             <span>Redevance BRS (€ / mois)</span>
-            <input type="number" step="0.01" min="0" name="monthly_brs_fee" value="${l.monthly_brs_fee ?? ''}" placeholder="Si BRS (ex : 65.00)" />
+            <input type="number" step="0.01" min="0" name="monthly_brs_fee" value="${esc(l.monthly_brs_fee ?? '')}" placeholder="Si BRS (ex : 65.00)" />
+          </label>
+          <label class="field">
+            <span>État du bien (Performance énergétique)</span>
+            <select name="property_condition">
+              ${(() => {
+                const cur = String(l.property_condition || '').trim();
+                const presets = [
+                  ['', 'Non renseigné'],
+                  ['Rénovation nécessaire', '⚠ Rénovation nécessaire (malus)'],
+                  ['Travaux à prévoir', '⚠ Travaux à prévoir (malus)'],
+                  ['Mauvais état', '⚠ Mauvais état (malus)'],
+                  ['À rafraîchir', 'À rafraîchir (malus léger)'],
+                  ['État moyen', 'État moyen (malus léger)'],
+                  ['Bon état', 'Bon état'],
+                  ['Très bon état', 'Très bon état'],
+                  ['Refait à neuf', 'Refait à neuf'],
+                  ['Neuf', 'Neuf'],
+                ];
+                const hasCustom = cur && !presets.some(([val]) => val === cur);
+                if (hasCustom) presets.splice(1, 0, [cur, cur]);
+                return presets
+                  .map(([val, lbl]) => `<option value="${esc(val)}" ${cur === val ? 'selected' : ''}>${esc(lbl)}</option>`)
+                  .join('');
+              })()}
+            </select>
           </label>
           <label class="field">
             <span>Commune / Code postal</span>
@@ -1883,11 +2262,13 @@
       const brsFee = String(fd.get('monthly_brs_fee') || '').trim();
       const enMin = String(fd.get('annual_energy_cost_min') || '').trim();
       const enMax = String(fd.get('annual_energy_cost_max') || '').trim();
+      const propCond = String(fd.get('property_condition') || '').trim();
       try {
         await api(`/api/listings/${encodeURIComponent(l.id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
             property_type: fd.get('property_type'),
+            property_condition: propCond || null,
             status: fd.get('status'),
             user_notes: fd.get('user_notes'),
             monthly_copro_charges: copro ? decStr(copro) : null,
@@ -2031,17 +2412,17 @@
 
       $('#amort-chart-box').innerHTML = `
         <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block;">
-          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#d8d5cc" />
-          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#d8d5cc" />
-          <path d="${crdPath}" fill="none" stroke="#132338" stroke-width="2.4" />
-          <path d="${intPath}" fill="none" stroke="#c45d3a" stroke-width="2" stroke-dasharray="4 3" />
-          <text x="${padL}" y="${h - 8}" font-size="10" fill="#768597">An 1</text>
-          <text x="${w - padR - 28}" y="${h - 8}" font-size="10" fill="#768597">An ${pts[pts.length - 1].year}</text>
-          <text x="4" y="${padT + 8}" font-size="9.5" fill="#768597" font-family="JetBrains Mono">${Math.round(maxVal / 1000)} k€</text>
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="var(--chart-axis)" />
+          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="var(--chart-axis)" />
+          <path d="${crdPath}" fill="none" stroke="var(--chart-crd)" stroke-width="2.4" />
+          <path d="${intPath}" fill="none" stroke="var(--chart-int)" stroke-width="2" stroke-dasharray="4 3" />
+          <text x="${padL}" y="${h - 8}" font-size="10" fill="var(--chart-label)">An 1</text>
+          <text x="${w - padR - 28}" y="${h - 8}" font-size="10" fill="var(--chart-label)">An ${pts[pts.length - 1].year}</text>
+          <text x="4" y="${padT + 8}" font-size="9.5" fill="var(--chart-label)" font-family="JetBrains Mono">${Math.round(maxVal / 1000)} k€</text>
         </svg>
         <div style="display:flex;gap:14px;font-size:11.5px;color:var(--ink-secondary);margin-top:4px;">
-          <span><strong style="color:#132338">━━</strong> Capital restant dû</span>
-          <span><strong style="color:#c45d3a">┄┄</strong> Intérêts cumulés (${fmtEur(env.total_credit_cost)} coût total)</span>
+          <span><strong style="color:var(--chart-crd)">━━</strong> Capital restant dû</span>
+          <span><strong style="color:var(--chart-int)">┄┄</strong> Intérêts cumulés (${fmtEur(env.total_credit_cost)} coût total)</span>
         </div>
       `;
     } else {
@@ -2341,6 +2722,8 @@
     btnPause.classList.toggle('hidden', isPaused || isDone);
     btnStop.classList.toggle('hidden', isDone);
     btnView.classList.toggle('hidden', !isDone && capCount === 0);
+    const btnDismiss = $('#btn-crawl-dismiss');
+    if (btnDismiss) btnDismiss.classList.toggle('hidden', !isDone);
   }
 
   async function startAssistedCrawl(url, portalLabel = 'Portail') {
@@ -2396,14 +2779,36 @@
 
   /* ==================== SSE TEMPS RÉEL (EXTENSION WEB CHROME → APP WINDOWS) ==================== */
   function connectSse() {
+    if (state.sseSource) {
+      try {
+        state.sseSource.close();
+      } catch (_) {}
+      state.sseSource = null;
+    }
+    if (state.sseReconnectTimer) {
+      clearTimeout(state.sseReconnectTimer);
+      state.sseReconnectTimer = null;
+    }
+
     const es = new EventSource('/api/events');
+    state.sseSource = es;
+
     es.onopen = () => {
+      state.sseReconnectDelay = 1200;
       $('#sse-dot').className = 'status-dot ok';
     };
     es.onerror = () => {
       $('#sse-dot').className = 'status-dot warn';
+      if (es.readyState === EventSource.CLOSED && !state.sseReconnectTimer) {
+        const delay = state.sseReconnectDelay;
+        state.sseReconnectDelay = Math.min(15000, Math.round(state.sseReconnectDelay * 1.6));
+        state.sseReconnectTimer = setTimeout(() => {
+          state.sseReconnectTimer = null;
+          connectSse();
+        }, delay);
+      }
     };
-    es.onmessage = async (ev) => {
+    es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.kind === 'listing_ingested') {
@@ -2414,7 +2819,9 @@
               : `Nouvelle annonce capturée (${p.score}/100) : ${p.title}`,
             'ok'
           );
-          await loadBootstrap({ preserveForms: true });
+          scheduleBootstrapRefresh({ preserveForms: true }, 450);
+        } else if (msg.kind === 'resync_required') {
+          scheduleBootstrapRefresh({ preserveForms: true }, 250);
         } else if (msg.kind === 'crawl_status') {
           const incoming = msg.payload;
           if (
@@ -2431,7 +2838,7 @@
             toast('Vérification humaine détectée : complétez-la dans Chrome puis cliquez sur « Reprendre ».', 'info');
           } else if (incoming.status === 'completed' && prevStatus !== 'completed') {
             toast(incoming.current_action || 'Collecte assistée terminée !', 'ok');
-            await loadBootstrap({ preserveForms: true });
+            scheduleBootstrapRefresh({ preserveForms: true }, 200);
           }
         } else if (msg.kind === 'isochrone_progress') {
           const p = msg.payload;
@@ -2447,9 +2854,9 @@
             syncBtn.textContent = 'Synchroniser isochrones IGN';
           }
           toast(`Synchronisation terminée : ${msg.payload.ign_ok}/${msg.payload.total} isochrones réels IGN en cache !`, 'ok');
-          await loadBootstrap({ preserveForms: true });
+          scheduleBootstrapRefresh({ preserveForms: true }, 200);
         } else if (msg.kind === 'backup_restored') {
-          await loadBootstrap();
+          scheduleBootstrapRefresh({}, 150);
         }
       } catch (_) {}
     };
@@ -2461,6 +2868,19 @@
 
   /* ==================== EVENTS & INIT ==================== */
   function bindEvents() {
+    $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
+    if (window.matchMedia) {
+      const darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
+      const onSystemThemeChange = (ev) => {
+        try {
+          if (!localStorage.getItem('maxence_theme')) {
+            applyTheme(ev.matches ? 'dark' : 'light', { persist: false });
+          }
+        } catch (_) {}
+      };
+      if (darkMedia.addEventListener) darkMedia.addEventListener('change', onSystemThemeChange);
+    }
+
     $$('.nav-item').forEach((btn) =>
       btn.addEventListener('click', () => switchView(btn.dataset.view))
     );
@@ -2481,14 +2901,52 @@
       })
     );
 
+    // Cases à cocher / décocher par type de point sur la carte
+    $$('#map-point-filters input[data-point-type]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const key = cb.dataset.pointType;
+        state.mapPointTypes[key] = Boolean(cb.checked);
+        savePointTypes(state.mapPointTypes);
+        // Si la gare sélectionnée vient d'être masquée, on revient à la liste des gares visibles
+        if (state.selectedStationId && state.data) {
+          const stillVisible = getVisibleStations(state.data.station_opportunities).some(
+            (o) => o.station.id === state.selectedStationId
+          );
+          if (!stillVisible) state.selectedStationId = null;
+        }
+        renderMap();
+      });
+    });
+
+    $('#btn-map-points-all')?.addEventListener('click', () => {
+      for (const k of Object.keys(DEFAULT_MAP_POINT_TYPES)) state.mapPointTypes[k] = true;
+      savePointTypes(state.mapPointTypes);
+      renderMap();
+    });
+
+    $('#btn-map-points-none')?.addEventListener('click', () => {
+      for (const k of Object.keys(DEFAULT_MAP_POINT_TYPES)) state.mapPointTypes[k] = false;
+      savePointTypes(state.mapPointTypes);
+      state.selectedStationId = null;
+      renderMap();
+    });
+
     $('#btn-toggle-iso-mode')?.addEventListener('click', () => {
       state.mapIsoSelectedOnly = !state.mapIsoSelectedOnly;
-      renderMap();
+      syncMapToggleButtons();
+      if (state.stationMarkersById.size > 0) {
+        updateMapSelectionInPlace();
+      } else {
+        renderMap();
+      }
     });
 
     $('#btn-toggle-map-labels')?.addEventListener('click', () => {
       state.mapShowLabels = !shouldShowMapLabels();
-      renderMap();
+      syncMapToggleButtons();
+      if (state.data && state.map) {
+        renderMapLabels(getVisibleStations(state.data.station_opportunities));
+      }
     });
 
     $('#btn-sync-isochrones').addEventListener('click', async () => {
@@ -2499,6 +2957,8 @@
         const res = await api('/api/stations/sync-isochrones', { method: 'POST' });
         const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 53);
         if (res && res.started === false) {
+          btn.disabled = false;
+          btn.textContent = 'Synchroniser isochrones IGN';
           toast('Une synchronisation IGN est déjà en cours…', 'info');
           return;
         }
@@ -2585,6 +3045,9 @@
     $('#btn-crawl-pause')?.addEventListener('click', () => controlActiveCrawl('pause'));
     $('#btn-crawl-resume')?.addEventListener('click', () => controlActiveCrawl('resume'));
     $('#btn-crawl-stop')?.addEventListener('click', () => controlActiveCrawl('stop'));
+    $('#btn-crawl-dismiss')?.addEventListener('click', () => {
+      $('#crawl-live-banner')?.classList.add('hidden');
+    });
 
     $('#btn-hero-open-seloger-top').addEventListener('click', () => {
       if (!state.data) return;
@@ -2604,7 +3067,8 @@
     );
     $('#listings-search').addEventListener('input', (e) => {
       state.listingsSearch = e.target.value;
-      renderListings();
+      clearTimeout(state.listingsSearchTimer);
+      state.listingsSearchTimer = setTimeout(() => renderListings(), 180);
     });
 
     $('#amort-envelope-select').addEventListener('change', (e) => {
@@ -2870,9 +3334,12 @@
     });
   }
 
+  applyTheme(state.theme, { persist: false });
+  syncMapPointFilterUI();
   bindEvents();
   loadBootstrap()
     .then(() => {
+      syncMapPointFilterUI();
       connectSse();
       loadExtensionStatus(false);
       api('/api/crawl/active')
