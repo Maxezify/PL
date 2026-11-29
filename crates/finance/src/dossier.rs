@@ -92,6 +92,15 @@ pub fn render_feasibility_dossier_html(
                 fmt_eur(l.initial_monthly_payment)
             ));
         }
+        let brs_note = if plan.monthly_brs_fee > Decimal::ZERO {
+            format!(
+                "Redevance BRS {} {} · ",
+                fmt_eur(plan.monthly_brs_fee),
+                if plan.brs_fee_is_estimated { "(est.)" } else { "(annonce)" }
+            )
+        } else {
+            String::new()
+        };
         let energy_note = match (listing.annual_energy_cost_min, listing.annual_energy_cost_max, plan.monthly_energy_cost) {
             (Some(lo), Some(hi), Some(mo)) => format!(
                 " · Facture énergie DPE : {}–{}/an (~{}/mois, total énergie incl. : {}/mois)",
@@ -107,21 +116,69 @@ pub fn render_feasibility_dossier_html(
             ),
             _ => String::new(),
         };
+        let mut neuf_parts = Vec::new();
+        if let Some(ref d) = listing.delivery_date {
+            if !d.trim().is_empty() {
+                neuf_parts.push(format!("Livraison : {}", esc(d)));
+            }
+        }
+        if let Some(ref st) = listing.construction_stage {
+            if !st.trim().is_empty() {
+                neuf_parts.push(format!("Avancement : {}", esc(st)));
+            }
+        }
+        if !listing.eligibility_tags.is_empty() {
+            neuf_parts.push(format!(
+                "Éligibilité : {}",
+                listing.eligibility_tags.iter().map(|t| esc(t)).collect::<Vec<_>>().join(" · ")
+            ));
+        }
+        let neuf_line = if !neuf_parts.is_empty() {
+            format!(
+                "<p style='font-size:12px;color:#18794e;margin:-6px 0 10px;'><strong>Programme neuf :</strong> {}</p>",
+                neuf_parts.join(" · ")
+            )
+        } else {
+            String::new()
+        };
+        let principal_taeg_note = if plan.principal_taeg_pct > Decimal::ZERO
+            && (plan.principal_taeg_pct - plan.taeg_pct).abs() >= rust_decimal_macros::dec!(0.05)
+        {
+            format!(" (Prêt LBP seul : {:.2} %)", plan.principal_taeg_pct)
+        } else {
+            String::new()
+        };
+        let warnings_html = if !plan.warnings.is_empty() {
+            let items: String = plan
+                .warnings
+                .iter()
+                .map(|w| format!("<li>{}</li>", esc(w)))
+                .collect();
+            format!(
+                "<div style='background:#fdf5ef;border-left:3px solid #b54723;padding:8px 12px;border-radius:4px;margin:10px 0;font-size:12px;'><strong>Points d'attention financement :</strong><ul style='margin:4px 0 0;padding-left:18px;'>{}</ul></div>",
+                items
+            )
+        } else {
+            String::new()
+        };
         format!(
             "<section class='block'>
                 <h2>Plan de financement dédié au bien ciblé</h2>
                 <p><strong>{}</strong> — {} ({}) · {:.1} m² · DPE {} · {}</p>
+                {}
                 <div class='kpi-grid'>
                     <div class='kpi'><span>Prix du bien</span><strong>{}</strong></div>
                     <div class='kpi'><span>Frais de notaire</span><strong>{}</strong></div>
                     <div class='kpi'><span>Garantie ({})</span><strong>{}</strong></div>
                     <div class='kpi'><span>Coût total opération</span><strong>{}</strong></div>
-                    <div class='kpi'><span>Mensualité crédit</span><strong>{} / mois</strong></div>
+                    <div class='kpi'><span>Mensualité crédit{}</span><strong>{} / mois</strong></div>
                     <div class='kpi'><span>Charges propriétaire</span><strong>{} / mois</strong></div>
                     <div class='kpi'><span>Coût mensuel TOUT COMPRIS</span><strong>{} / mois</strong></div>
                     <div class='kpi'><span>HCSF / Effort réel</span><strong>{:.1} % / {:.1} %</strong></div>
                 </div>
-                <p style='font-size:12px;color:#526275;margin:-8px 0 12px;'>Détail charges propriétaire mensuelles : Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{:+.0} €/mois</strong>{}.</p>
+                <p style='font-size:12px;color:#526275;margin:-8px 0 6px;'>Détail charges mensuelles : {}Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{:+.0} €/mois</strong>{}.</p>
+                <p style='font-size:12px;color:#526275;margin:0 0 12px;'>TAEG global estimé : <strong>{:.2} %</strong>{} ({}) · Économie délégation Loi Lemoine : <strong>{}</strong> ({}/mois).</p>
+                {}
                 <table>
                     <thead><tr><th>Ligne de financement</th><th class='num'>Capital</th><th class='num'>Taux</th><th class='num'>Durée</th><th class='num'>Échéance init.</th></tr></thead>
                     <tbody>{}</tbody>
@@ -137,16 +194,19 @@ pub fn render_feasibility_dossier_html(
                 .resolved_address
                 .as_deref()
                 .unwrap_or("Adresse à confirmer")),
+            neuf_line,
             fmt_eur(plan.purchase_price),
             fmt_eur(plan.notary_fees),
             esc(&plan.guarantee_label),
             fmt_eur(plan.guarantee_upfront),
             fmt_eur(plan.total_project_cost),
+            if plan.monthly_brs_fee > Decimal::ZERO { " + BRS" } else { "" },
             fmt_eur(plan.monthly_credit_with_insurance + plan.monthly_brs_fee),
             fmt_eur(plan.total_owner_charges_monthly),
             fmt_eur(plan.total_monthly_housing_cost),
             plan.debt_ratio_pct,
             plan.total_effort_ratio_pct,
+            brs_note,
             fmt_eur(plan.monthly_property_tax),
             fmt_eur(plan.monthly_copro_charges),
             fmt_eur(plan.monthly_home_insurance),
@@ -154,6 +214,12 @@ pub fn render_feasibility_dossier_html(
             fmt_eur(plan.reste_a_vivre),
             plan.saut_de_charge,
             energy_note,
+            plan.taeg_pct,
+            principal_taeg_note,
+            if plan.usury_ok { "usure OK" } else { "usure dépassée" },
+            fmt_eur(plan.delegation_total_savings),
+            fmt_eur(plan.delegation_monthly_savings),
+            warnings_html,
             lines_html
         )
     } else {

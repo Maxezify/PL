@@ -656,6 +656,12 @@ pub struct Listing {
     pub heating_type: Option<String>,
     #[serde(default)]
     pub property_condition: Option<String>,
+    #[serde(default)]
+    pub delivery_date: Option<String>,
+    #[serde(default)]
+    pub construction_stage: Option<String>,
+    #[serde(default)]
+    pub eligibility_tags: Vec<String>,
     pub has_balcony_or_terrace: bool,
     pub has_elevator: Option<bool>,
     pub has_parking: bool,
@@ -715,6 +721,12 @@ pub struct IngestListingPayload {
     pub heating_type: Option<String>,
     #[serde(default)]
     pub property_condition: Option<String>,
+    #[serde(default)]
+    pub delivery_date: Option<String>,
+    #[serde(default)]
+    pub construction_stage: Option<String>,
+    #[serde(default)]
+    pub eligibility_tags: Vec<String>,
     #[serde(default)]
     pub has_balcony_or_terrace: bool,
     pub has_elevator: Option<bool>,

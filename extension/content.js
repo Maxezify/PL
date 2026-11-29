@@ -265,6 +265,11 @@
       is_brs: false,
       is_tva55: false,
       delivery_text: '',
+      delivery_date: null,
+      construction_stage: null,
+      eligibility_tags: [],
+      program_name: null,
+      no_t2_available: false,
       floor: null,
       construction_year: null,
       heating_mode: null,
@@ -800,6 +805,139 @@
     const out = emptyStructuredResult();
     if (!root) return out;
 
+    const SKIP_NEXT_DATA_KEYS =
+      /similar|recommend|related|nearby|suggest|carousel|crosssell|otherlistings|adslist|searchresults|sponsored|promo(?:ted)?listings|alternatives|morelistings|neighbo|alsoseen|recentlyviewed|favorites|watchlist|breadcrumbs/i;
+
+    function findPrimaryListingRoot(doc) {
+      const pp = doc?.props?.pageProps;
+      if (!pp || typeof pp !== 'object') return doc;
+      const candidates = [
+        pp.listingData?.listing,
+        pp.listingData,
+        pp.classifiedData?.classified,
+        pp.classified,
+        pp.listing,
+        pp.ad,
+        pp.programData?.program,
+        pp.program,
+        pp.programme,
+        pp.initialState?.listing,
+        pp.initialState?.classified,
+        pp.initialState?.program,
+        pp.data?.listing,
+        pp.data?.classified,
+        pp.data?.program,
+      ];
+      for (const c of candidates) {
+        if (c && typeof c === 'object' && !Array.isArray(c)) {
+          return c;
+        }
+      }
+      return pp;
+    }
+
+    const isSelogerNeufHost = /selogerneuf\.com/i.test(String(rawUrl || ''));
+    const primaryRoot = findPrimaryListingRoot(root);
+
+    // Sur SeLoger Neuf, les lots du programme sont regroupés dans des tableaux (lots / units / typologies / availabilities).
+    // On extrait explicitement le meilleur lot T2 (2 pièces) sans jamais capturer le prix d'un Studio "à partir de".
+    if (isSelogerNeufHost) {
+      const t2Lots = [];
+      let totalLotsSeen = 0;
+      let lotNodes = 0;
+
+      function collectNeufLots(node, depth) {
+        if (!node || typeof node !== 'object' || depth > 10 || lotNodes > 1200) return;
+        lotNodes += 1;
+        if (Array.isArray(node)) {
+          if (node.length > 120) return;
+          for (const item of node) collectNeufLots(item, depth + 1);
+          return;
+        }
+
+        const rawRooms = node.numberOfRooms ?? node.nbRooms ?? node.roomsQuantity ?? node.rooms ?? node.pieces;
+        const typoStr = String(node.typology ?? node.type ?? node.label ?? node.name ?? node.title ?? '').trim();
+        const rawPrice =
+          node.price?.value ??
+          node.price?.amount ??
+          node.minPrice ??
+          node.priceMin ??
+          (typeof node.price === 'number' ? node.price : null);
+        const rawSurf =
+          node.livingSpace ??
+          node.surfaceArea ??
+          node.surface ??
+          node.minSurface ??
+          node.surfaceMin ??
+          node.area?.value;
+
+        const numPrice = rawPrice != null ? Number(rawPrice) : NaN;
+        const numSurf = rawSurf != null ? Number(rawSurf) : NaN;
+        const looksLikeLot =
+          Number.isFinite(numPrice) &&
+          numPrice >= 80000 &&
+          numPrice <= 1200000 &&
+          (Number.isFinite(numSurf) || rawRooms != null || /\b(?:studio|t[1-6]|f[1-6]|[1-6]\s*pi[èe]ces?)\b/i.test(typoStr));
+
+        if (looksLikeLot) {
+          totalLotsSeen += 1;
+          const isT2 =
+            Number(rawRooms) === 2 ||
+            /\b(?:t2|f2|2\s*pi[èe]ces?)\b/i.test(typoStr);
+          if (isT2) {
+            const surfOk = Number.isFinite(numSurf) && numSurf >= 25 && numSurf <= 95 ? numSurf : null;
+            const featBlob = JSON.stringify({
+              f: node.features || node.amenities || node.attributes || node.tags || node.outdoor || '',
+              d: node.description || '',
+              fl: node.floor ?? node.etage ?? '',
+            }).toLowerCase();
+            t2Lots.push({
+              price: Math.round(numPrice),
+              surface_m2: surfOk,
+              bedrooms:
+                typeof (node.numberOfBedrooms ?? node.bedrooms) === 'number'
+                  ? node.numberOfBedrooms ?? node.bedrooms
+                  : 1,
+              floor:
+                node.floor != null && String(node.floor).trim()
+                  ? String(node.floor).trim()
+                  : null,
+              has_balcony: /jardin|terrasse|balcon|loggia/.test(featBlob) ? true : null,
+              has_elevator: /ascenseur|elevator/.test(featBlob) ? true : null,
+              has_parking: /parking|box|garage|stationnement/.test(featBlob) ? true : null,
+            });
+          }
+        }
+
+        for (const [k, v] of Object.entries(node)) {
+          if (SKIP_NEXT_DATA_KEYS.test(k)) continue;
+          if (v && typeof v === 'object') collectNeufLots(v, depth + 1);
+        }
+      }
+
+      collectNeufLots(primaryRoot, 0);
+      if (t2Lots.length > 0) {
+        // Priorité aux lots T2 qui ont une surface valide, puis au prix T2 le plus bas
+        t2Lots.sort((a, b) => {
+          const aHasSurf = a.surface_m2 != null ? 0 : 1;
+          const bHasSurf = b.surface_m2 != null ? 0 : 1;
+          if (aHasSurf !== bHasSurf) return aHasSurf - bHasSurf;
+          return a.price - b.price;
+        });
+        const best = t2Lots[0];
+        out.price = best.price;
+        if (best.surface_m2 != null) out.surface_m2 = best.surface_m2;
+        out.rooms = 2;
+        out.bedrooms = best.bedrooms;
+        if (best.floor) out.floor = best.floor;
+        if (best.has_balcony !== null) out.has_balcony = best.has_balcony;
+        if (best.has_elevator !== null) out.has_elevator = best.has_elevator;
+        if (best.has_parking !== null) out.has_parking = best.has_parking;
+      } else if (totalLotsSeen >= 2) {
+        out.no_t2_available = true;
+      }
+    }
+
     let nodesVisited = 0;
     const MAX_NODES = 1600;
 
@@ -813,8 +951,8 @@
         return;
       }
 
-      // Prix
-      if (!out.price) {
+      // Prix (sur SeLoger Neuf on ne capture PAS le prix générique "à partir de" d'un studio)
+      if (!out.price && !isSelogerNeufHost) {
         const rawP =
           node.price?.value ??
           node.price?.amount ??
@@ -825,8 +963,8 @@
         }
       }
 
-      // Surface
-      if (!out.surface_m2) {
+      // Surface (sur SeLoger Neuf on évite la surface min du programme = studio)
+      if (!out.surface_m2 && !isSelogerNeufHost) {
         const rawS = node.livingSpace ?? node.surfaceArea ?? node.surface ?? node.area?.value;
         if (rawS && Number(rawS) >= 15 && Number(rawS) <= 180) {
           out.surface_m2 = Number(rawS);
@@ -834,13 +972,46 @@
       }
 
       // Pièces / Chambres
-      if (!out.rooms && typeof (node.numberOfRooms ?? node.roomsQuantity ?? node.rooms) === 'number') {
-        const r = node.numberOfRooms ?? node.roomsQuantity ?? node.rooms;
-        if (r >= 1 && r <= 8) out.rooms = r;
+      if (!isSelogerNeufHost) {
+        if (!out.rooms && typeof (node.numberOfRooms ?? node.roomsQuantity ?? node.rooms) === 'number') {
+          const r = node.numberOfRooms ?? node.roomsQuantity ?? node.rooms;
+          if (r >= 1 && r <= 8) out.rooms = r;
+        }
+        if (out.bedrooms == null && typeof (node.numberOfBedrooms ?? node.bedroomsQuantity ?? node.bedrooms) === 'number') {
+          const b = node.numberOfBedrooms ?? node.bedroomsQuantity ?? node.bedrooms;
+          if (b >= 0 && b <= 6) out.bedrooms = b;
+        }
       }
-      if (out.bedrooms == null && typeof (node.numberOfBedrooms ?? node.bedroomsQuantity ?? node.bedrooms) === 'number') {
-        const b = node.numberOfBedrooms ?? node.bedroomsQuantity ?? node.bedrooms;
-        if (b >= 0 && b <= 6) out.bedrooms = b;
+
+      // Métadonnées programme neuf (Nom, Livraison, Avancement, Éligibilité)
+      if (isSelogerNeufHost && !out.program_name) {
+        const pn = node.programName ?? node.programmeName ?? node.residenceName;
+        if (typeof pn === 'string' && pn.trim().length >= 2 && pn.trim().length <= 70) {
+          out.program_name = pn.trim();
+        }
+      }
+      if (!out.delivery_date) {
+        const deliv = node.deliveryDate ?? node.dateLivraison ?? node.deliveryQuarter ?? node.trimesterDelivery;
+        if (typeof deliv === 'string' && deliv.trim().length >= 3 && deliv.trim().length <= 45) {
+          out.delivery_date = deliv.trim();
+        }
+      }
+      if (!out.construction_stage) {
+        const stg = node.constructionStage ?? node.commercialStage ?? node.avancement ?? node.progressStatus;
+        if (typeof stg === 'string' && stg.trim().length >= 3 && stg.trim().length <= 45) {
+          out.construction_stage = stg.trim();
+        }
+      }
+      for (const eligArr of [node.eligibilities, node.taxSchemes, node.dispositifs, node.laws]) {
+        if (Array.isArray(eligArr) && eligArr.length <= 15) {
+          for (const item of eligArr) {
+            const rawTag = typeof item === 'string' ? item : item?.label || item?.name || item?.code || '';
+            const norm = normalizeEligibilityTag(rawTag);
+            if (norm && !out.eligibility_tags.includes(norm)) {
+              out.eligibility_tags.push(norm);
+            }
+          }
+        }
       }
 
       // Localisation
@@ -856,8 +1027,9 @@
       if (!out.district && typeof district === 'string' && district.trim().length >= 2 && district.trim().length <= 45) {
         out.district = district.trim();
       }
-      if (!out.raw_address && typeof node.street === 'string' && node.street.trim().length >= 4) {
-        out.raw_address = node.street.trim();
+      const rawStreet = node.street ?? node.streetAddress ?? (typeof node.address === 'string' ? node.address : null);
+      if (!out.raw_address && typeof rawStreet === 'string' && rawStreet.trim().length >= 4 && !AGENCY_ADDRESS_NOISE.test(rawStreet)) {
+        out.raw_address = rawStreet.trim();
       }
 
       // Coordonnées GPS (marquées exactes uniquement si rue ou précision explicite)
@@ -868,7 +1040,7 @@
         if (
           node.isExactLocation === true ||
           node.exactLocation === true ||
-          (typeof node.street === 'string' && node.street.trim().length >= 4)
+          (typeof rawStreet === 'string' && rawStreet.trim().length >= 4)
         ) {
           out.coord_is_exact = true;
         }
@@ -892,20 +1064,20 @@
       }
 
       // DPE / GES
-      if (!out.dpe_letter && typeof (node.energyClass ?? node.dpeClass) === 'string') {
-        const l = String(node.energyClass ?? node.dpeClass).trim().toUpperCase();
+      if (!out.dpe_letter && typeof (node.energyClass ?? node.dpeClass ?? node.energyPerformanceClass) === 'string') {
+        const l = String(node.energyClass ?? node.dpeClass ?? node.energyPerformanceClass).trim().toUpperCase();
         if (/^[A-G]$/.test(l)) out.dpe_letter = l;
       }
-      if (!out.dpe_kwh && typeof (node.energyValue ?? node.dpeValue) === 'number') {
-        const v = node.energyValue ?? node.dpeValue;
+      if (!out.dpe_kwh && typeof (node.energyValue ?? node.dpeValue ?? node.energyPerformanceValue) === 'number') {
+        const v = node.energyValue ?? node.dpeValue ?? node.energyPerformanceValue;
         if (v >= 10 && v <= 900) out.dpe_kwh = v;
       }
-      if (!out.ges_letter && typeof (node.gesClass ?? node.greenhouseGasClass) === 'string') {
-        const l = String(node.gesClass ?? node.greenhouseGasClass).trim().toUpperCase();
+      if (!out.ges_letter && typeof (node.gesClass ?? node.greenhouseGasClass ?? node.ghgClass) === 'string') {
+        const l = String(node.gesClass ?? node.greenhouseGasClass ?? node.ghgClass).trim().toUpperCase();
         if (/^[A-G]$/.test(l)) out.ges_letter = l;
       }
-      if (!out.ges_kg && typeof (node.gesValue ?? node.greenhouseGasValue) === 'number') {
-        const v = node.gesValue ?? node.greenhouseGasValue;
+      if (!out.ges_kg && typeof (node.gesValue ?? node.greenhouseGasValue ?? node.ghgValue) === 'number') {
+        const v = node.gesValue ?? node.greenhouseGasValue ?? node.ghgValue;
         if (v >= 1 && v <= 300) out.ges_kg = v;
       }
 
@@ -973,6 +1145,8 @@
         node.heatingSystem,
         node.energyHeating,
         node.heatingFormat,
+        node.energySources,
+        node.energySource,
       ]) {
         if (hField != null) {
           mergeHeatingTextIntoStructured(out, hField);
@@ -995,12 +1169,18 @@
             }
           }
         }
-        if (/chauffage/i.test(factLabel) && !/eau\s+chaude/i.test(factLabel)) {
+        if ((/chauffage|sources?\s+d['’][ée]nergie/i.test(factLabel)) && !/eau\s+chaude/i.test(factLabel)) {
           mergeHeatingTextIntoStructured(out, valStr);
         }
         if (!out.property_condition && /^[ée]tat(?:\s+(?:du\s+bien|g[ée]n[ée]ral|int[ée]rieur))?$/i.test(factLabel)) {
           const canon = canonicalizePropertyCondition(valStr);
           if (canon) out.property_condition = canon;
+        }
+        if (!out.delivery_date && /^livraison$|^date\s+de\s+livraison$/i.test(factLabel) && valStr.length >= 3 && valStr.length <= 45) {
+          out.delivery_date = valStr;
+        }
+        if (!out.construction_stage && /^avancement$/i.test(factLabel) && valStr.length >= 3 && valStr.length <= 45) {
+          out.construction_stage = valStr;
         }
       }
 
@@ -1028,12 +1208,13 @@
         }
       }
 
-      for (const val of Object.values(node)) {
+      for (const [k, val] of Object.entries(node)) {
+        if (SKIP_NEXT_DATA_KEYS.test(k)) continue;
         if (val && typeof val === 'object') visit(val, depth + 1);
       }
     }
 
-    visit(root, 0);
+    visit(primaryRoot, 0);
     if (out.energy_min && out.energy_max && out.energy_max < out.energy_min) {
       out.energy_min = null;
       out.energy_max = null;
@@ -1137,8 +1318,8 @@
     if (mode && energy) return formatHeatingType(mode, energy);
 
     const s = String(text || '');
-    // 1. Libellés structurés multi-lignes (SeLoger / Leboncoin Critères : "Type de chauffage\nCollectif", "Mode de chauffage\nGaz", "Chauffage\nIndividuel électrique")
-    const labeledRe = /(?:^|\n)\s*(?:type\s+de\s+chauffage|mode\s+de\s+chauffage|syst[èe]me\s+de\s+chauffage|[ée]nergie\s+de\s+chauffage|chauffage)\s*[:\-]?\s*(?:\n\s*)?([^\n.;]{2,65})/gi;
+    // 1. Libellés structurés multi-lignes (SeLoger / Leboncoin Critères : "Type de chauffage\nChauffage central", "Sources d'énergie\nGaz", "Mode de chauffage\nGaz")
+    const labeledRe = /(?:^|\n)\s*(?:type\s+de\s+chauffage|mode\s+de\s+chauffage|syst[èe]me\s+de\s+chauffage|[ée]nergie\s+de\s+chauffage|sources?\s+d['’][ée]nergie|chauffage)\s*[:\-]?\s*(?:\n\s*)?([^\n.;]{2,65})/gi;
     for (const m of s.matchAll(labeledRe)) {
       const val = (m[1] || '').split(/eau\s+chaude|\becs\b|dpe|diagnostic/i)[0];
       if (!mode) mode = detectHeatingMode(val);
@@ -1243,6 +1424,25 @@
             commune: m[3] && !isJunkCommune(m[3]) ? m[3].trim() : POSTAL_TO_COMMUNE[m[2]] || '',
           };
         }
+      }
+    }
+
+    // 1b. En-tête de fiche programme neuf (ex: SeLoger Neuf "VILLA FLORA\n5 Rue du Rhin, 93110 Rosny-sous-Bois")
+    const topLines = bodyText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    for (const line of topLines) {
+      if (line.length < 10 || line.length > 140 || AGENCY_ADDRESS_NOISE.test(line)) continue;
+      const m = line.match(STREET_REGEX);
+      if (m && isValidFrenchPostalCode(m[2])) {
+        if (preferredPostal && m[2].slice(0, 2) !== preferredPostal.slice(0, 2)) continue;
+        return {
+          raw_address: m[1].trim(),
+          postal_code: m[2],
+          commune: m[3] && !isJunkCommune(m[3]) ? m[3].trim() : POSTAL_TO_COMMUNE[m[2]] || '',
+        };
       }
     }
 
@@ -1396,25 +1596,417 @@
     return { postal_code, commune, district, raw_address };
   }
 
-  function parseDpeInfo(text, structured) {
-    const kwhMatch = text.match(/\b(\d{2,3})\s*kWh(?:\s*ep)?\s*\/\s*m[²2]/i);
-    const gesMatch = text.match(/\b(\d{1,3})\s*kg\s*(?:éq\.?\s*)?CO[2₂]\s*\/\s*m[²2]/i);
-    const dpeNumMatch = text.match(/\b(\d{4}[A-Z]\d{7}[A-Z])\b/);
-    let letter = structured.dpe_letter || null;
-    if (!letter) {
-      const dpeLetMatch = text.match(/(?:DPE|Classe\s+[ée]nergie|Performance\s+[ée]nerg[ée]tique|[ÉE]nergie)\s*[:\-]?\s*([A-G])\b/i);
-      if (dpeLetMatch) letter = dpeLetMatch[1].toUpperCase();
+  function normalizeEligibilityTag(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean || clean.length > 40) return null;
+    const low = clean
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (/tva\s*(?:a\s*)?5[.,]5|tva\s+reduite/.test(low)) return 'TVA 5,5%';
+    if (/\bbrs\b|bail\s+reel\s+solidaire/.test(low)) return 'BRS';
+    if (/\bptz\b|pret\s+a\s+taux\s+zero/.test(low)) return 'PTZ';
+    if (/\blmnp\b/.test(low)) return 'LMNP';
+    if (/\blli\b|logement\s+locatif\s+intermediaire/.test(low)) return 'LLI';
+    if (/jeanbrun/.test(low)) return 'Jeanbrun';
+    if (/pinel/.test(low)) return 'Pinel';
+    if (/re\s*2020/.test(low)) return 'RE 2020';
+    if (/nf\s+habitat/.test(low)) return 'NF Habitat';
+    if (/denormandie/.test(low)) return 'Denormandie';
+    if (/malraux/.test(low)) return 'Malraux';
+    return null;
+  }
+
+  function parseDeliveryDate(text, structured = null) {
+    if (structured?.delivery_date && String(structured.delivery_date).trim().length >= 3) {
+      return String(structured.delivery_date).trim();
     }
-    const kwh = structured.dpe_kwh ?? (kwhMatch ? parseFloat(kwhMatch[1]) : null);
+    const s = String(text || '');
+    const m = s.match(
+      /(?:^|\n)\s*(?:date\s+de\s+)?livraison\s*[:\-–]?\s*(?:\r?\n\s*)?([^\n]{3,45})/i
+    );
+    if (m) {
+      const val = m[1].trim();
+      if (
+        /(?:trimestre|semestre|imm[ée]diate|202[5-9]|203\d|\bT[1-4]\b|janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[ûu]t|septembre|octobre|novembre|d[ée]cembre)/i.test(
+          val
+        )
+      ) {
+        return val;
+      }
+    }
+    return null;
+  }
+
+  function parseConstructionStage(text, structured = null) {
+    if (structured?.construction_stage && String(structured.construction_stage).trim().length >= 3) {
+      return String(structured.construction_stage).trim();
+    }
+    const s = String(text || '');
+    const m = s.match(/(?:^|\n)\s*avancement\s*[:\-–]?\s*(?:\r?\n\s*)?([^\n]{3,45})/i);
+    if (m) {
+      const val = m[1].trim();
+      if (!/^([ée]ligibilit[ée]|livraison|prix|surface)/i.test(val)) {
+        return val;
+      }
+    }
+    return null;
+  }
+
+  function parseEligibilityTags(text, structured = null) {
+    const tags = [];
+    const pushTag = (raw) => {
+      const norm = normalizeEligibilityTag(raw);
+      if (norm && !tags.includes(norm)) tags.push(norm);
+    };
+    if (Array.isArray(structured?.eligibility_tags)) {
+      for (const t of structured.eligibility_tags) pushTag(t);
+    }
+
+    const lines = String(text || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (let i = 0; i < lines.length; i += 1) {
+      const low = lines[i]
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      let scope = '';
+      if (/^(?:eligibilite|dispositifs?)\s*:?$/.test(low)) {
+        // Collecte les badges qui suivent jusqu'au prochain libellé de section (max 6 lignes)
+        const slice = [];
+        for (let j = i + 1; j < Math.min(lines.length, i + 7); j += 1) {
+          if (/^(?:description|les\s+biens|appartement|studio|lots|localisation|quartier|contacter|voir\s+le|brochure|plan)/i.test(lines[j])) {
+            break;
+          }
+          slice.push(lines[j]);
+        }
+        scope = slice.join(' | ');
+      } else if (/^(?:eligibilite|dispositifs?)\s*[:\-]/.test(low)) {
+        scope = lines[i].split(/[:\-]/).slice(1).join(' ');
+      }
+      if (!scope) continue;
+      for (const token of scope.split(/[|•·/]+|,\s+/)) {
+        pushTag(token);
+      }
+      // Scan direct de motifs composites ("TVA 5,5%", "RE 2020", "Bail Réel Solidaire")
+      const directPatterns = [
+        /tva\s*(?:[àa]\s*)?5[.,]5\s*%?/i,
+        /tva\s+r[ée]duite/i,
+        /\bbrs\b|bail\s+r[ée]el\s+solidaire/i,
+        /\bptz\b|pr[êe]t\s+[àa]\s+taux\s+z[ée]ro/i,
+        /\blmnp\b/i,
+        /\blli\b/i,
+        /\bjeanbrun\b/i,
+        /\bpinel\b/i,
+        /\bre\s*2020\b/i,
+        /\bnf\s+habitat\b/i,
+        /\bdenormandie\b/i,
+      ];
+      for (const re of directPatterns) {
+        const hit = scope.match(re);
+        if (hit) pushTag(hit[0]);
+      }
+      if (tags.length > 0) break;
+    }
+
+    // Sécurité : si TVA 5,5% ou BRS est explicitement mentionné ailleurs sur un programme neuf
+    const fullStr = String(text || '');
+    if (!tags.includes('TVA 5,5%') && /tva\s*(?:[àa]\s*)?5[.,]5\s*%/i.test(fullStr)) {
+      tags.push('TVA 5,5%');
+    }
+    if (!tags.includes('BRS') && /\bbrs\b|bail\s+r[ée]el\s+solidaire/i.test(fullStr)) {
+      tags.push('BRS');
+    }
+
+    return tags;
+  }
+
+  /**
+   * Extrait spécifiquement les informations du lot T2 (2 pièces) sur une fiche programme SeLoger Neuf
+   * (ex: "APPARTEMENT 2 PIÈCES  À partir de 235 700 € ... Appartement 2 pièces | 235 700 € | 45 m² | Jardin 38m² • Ascenseur"
+   * ou vignette synthèse "T2 - 45m²  235 700 €").
+   * Ne tombe JAMAIS sur un Studio ("à partir de 198 900 €") si le programme n'a pas de T2.
+   */
+  function parseSelogerNeufT2FromText(bodyText) {
+    const s = String(bodyText || '');
+    const candidates = [];
+
+    // 1. Ligne détaillée de lot déplié : "Appartement 2 pièces \n 235 700 € \n Soit 5 227 €/m² \n 45 m² \n Jardin 38m² • Ascenseur"
+    const detailedRe =
+      /appartement\s+2\s+pi[èe]ces[\s\S]{0,60}?([1-9]\d{1,2}[\s\u00A0\u202F]\d{3})\s*€(?!\s*\/\s*m)[\s\S]{0,80}?(\d{2}(?:[.,]\d{1,2})?)\s*m[²2]([^\n]{0,120}(?:\n[^\n]{0,80})?)/gi;
+    for (const m of s.matchAll(detailedRe)) {
+      const price = parseInt(m[1].replace(/[^\d]/g, ''), 10);
+      const surf = parseFloat(m[2].replace(',', '.'));
+      if (price >= 90000 && price <= 950000 && surf >= 25 && surf <= 95) {
+        const tail = String(m[3] || '');
+        const cutTail = tail.split(/appartement\s+[1-6]\s+pi[èe]ces|studio|t[1-6]\s*[-–]|voir\s+le\s+bien/i)[0];
+        candidates.push({
+          priority: 1,
+          price,
+          surface_m2: surf,
+          has_balcony: /\b(jardin|terrasse|balcon|loggia)\b/i.test(cutTail) ? true : null,
+          has_elevator: /\bascenseur\b/i.test(cutTail) ? true : null,
+          has_parking: /\b(parking|box|garage)\b/i.test(cutTail) ? true : null,
+          floor: parseFloor(cutTail),
+        });
+      }
+    }
+
+    // 2. Vignette typologie SeLoger Neuf : "T2 - 45m² \n 235 700 €" ou "T2 · 45 m² · à partir de 235 700 €"
+    const cardRe1 =
+      /\bT2\s*[-–·|]\s*(\d{2}(?:[.,]\d{1,2})?)\s*m[²2][\s\S]{0,45}?(?:[àa]\s+partir\s+de\s+)?([1-9]\d{1,2}[\s\u00A0\u202F]\d{3})\s*€(?!\s*\/\s*m)/gi;
+    for (const m of s.matchAll(cardRe1)) {
+      const surf = parseFloat(m[1].replace(',', '.'));
+      const price = parseInt(m[2].replace(/[^\d]/g, ''), 10);
+      if (price >= 90000 && price <= 950000 && surf >= 25 && surf <= 95) {
+        candidates.push({
+          priority: 2,
+          price,
+          surface_m2: surf,
+          has_balcony: null,
+          has_elevator: null,
+          has_parking: null,
+          floor: null,
+        });
+      }
+    }
+
+    // 2b. Variante ordre inverse : "2 pièces ... 45 m² ... 235 700 €"
+    const cardRe2 =
+      /\b(?:T2|2\s*pi[èe]ces?)\b[^\n€]{0,25}?([1-9]\d{1,2}[\s\u00A0\u202F]\d{3})\s*€(?!\s*\/\s*m)[^\n]{0,40}?(\d{2}(?:[.,]\d{1,2})?)\s*m[²2]/gi;
+    for (const m of s.matchAll(cardRe2)) {
+      const price = parseInt(m[1].replace(/[^\d]/g, ''), 10);
+      const surf = parseFloat(m[2].replace(',', '.'));
+      if (price >= 90000 && price <= 950000 && surf >= 25 && surf <= 95) {
+        candidates.push({
+          priority: 2,
+          price,
+          surface_m2: surf,
+          has_balcony: null,
+          has_elevator: null,
+          has_parking: null,
+          floor: null,
+        });
+      }
+    }
+
+    // 3. Accordéon replié : "APPARTEMENT 2 PIÈCES  À partir de 235 700 €" (prix seul si aucune surface T2 trouvée)
+    let accordionPrice = null;
+    const accMatch = s.match(
+      /appartement\s+2\s+pi[èe]ces[^\n€]{0,45}?(?:[àa]\s+partir\s+de\s+)?([1-9]\d{1,2}[\s\u00A0\u202F]\d{3})\s*€(?!\s*\/\s*m)/i
+    );
+    if (accMatch) {
+      const p = parseInt(accMatch[1].replace(/[^\d]/g, ''), 10);
+      if (p >= 90000 && p <= 950000) accordionPrice = p;
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.priority - b.priority || a.price - b.price);
+      return { found: true, no_t2_available: false, ...candidates[0] };
+    }
+
+    if (accordionPrice != null) {
+      // Cherche une surface T2 associée ("T2 - 45m²")
+      const surfHit = s.match(/\bT2\s*[-–·|]\s*(\d{2}(?:[.,]\d{1,2})?)\s*m[²2]/i);
+      const surf = surfHit ? parseFloat(surfHit[1].replace(',', '.')) : null;
+      return {
+        found: true,
+        no_t2_available: false,
+        price: accordionPrice,
+        surface_m2: surf && surf >= 25 && surf <= 95 ? surf : null,
+        has_balcony: null,
+        has_elevator: null,
+        has_parking: null,
+        floor: null,
+      };
+    }
+
+    // Si le programme liste clairement d'autres typologies (Studio, T3, T4, T5) sans aucun T2 / 2 pièces -> pas de T2 dispo
+    const hasOtherTypologies =
+      /\b(?:studio|t1|t3|t4|t5|appartement\s+[1345]\s+pi[èe]ces)\b/i.test(s);
+    const mentionsT2 = /\b(?:t2|2\s*pi[èe]ces?)\b/i.test(s);
+    return {
+      found: false,
+      no_t2_available: hasOtherTypologies && !mentionsT2,
+      price: null,
+      surface_m2: null,
+      has_balcony: null,
+      has_elevator: null,
+      has_parking: null,
+      floor: null,
+    };
+  }
+
+  /**
+   * Vérifie si une séquence de lettres isolées après un libellé DPE/GES est une échelle complète
+   * ("A B C D E F G") plutôt que la classe active du logement.
+   */
+  function isEnergyScaleLegend(snippet) {
+    const letters = String(snippet || '')
+      .trim()
+      .match(/\b[A-G]\b/g);
+    if (!letters || letters.length < 3) return false;
+    const joined = letters.slice(0, 7).join('');
+    return 'ABCDEFG'.includes(joined);
+  }
+
+  /**
+   * Extrait la lettre active (A..G) qui suit immédiatement un libellé DPE ou GES,
+   * en gérant les parenthèses "(DPE)\nE" et en rejetant les échelles "A B C D E F G".
+   */
+  function extractLetterAfterEnergyAnchor(text, anchorRe) {
+    const s = String(text || '');
+    const globalRe = new RegExp(anchorRe.source, anchorRe.flags.includes('g') ? anchorRe.flags : `${anchorRe.flags}g`);
+    for (const m of s.matchAll(globalRe)) {
+      const after = s.slice(m.index + m[0].length, m.index + m[0].length + 64);
+      // Nettoie les séparateurs initiaux (":", "-", espaces, sauts de ligne)
+      const trimmed = after.replace(/^[\s:–\-]+/, '');
+      if (!trimmed) continue;
+      if (isEnergyScaleLegend(trimmed.slice(0, 42))) continue;
+      // Lettre isolée A-G (pas suivie d'une lettre alphabétique comme "E" de "En cours" ou "C" de "Consommation")
+      const hit = trimmed.match(/^([A-G])(?![A-Za-zÀ-ÿ])/);
+      if (hit) {
+        return hit[1].toUpperCase();
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Lit le badge DPE / GES actif directement dans la section "Performance énergétique" du DOM
+   * (SeLoger AVIV, Leboncoin, Bien'ici) en excluant les sections "Annonces similaires".
+   */
+  function extractDpeFromDom() {
+    const res = { dpe_letter: null, ges_letter: null };
+    if (typeof document === 'undefined' || !document.querySelectorAll) return res;
+
+    const isInsideSimilar = (el) => {
+      let cur = el;
+      for (let d = 0; cur && d < 8; d += 1) {
+        const cls = `${cur.className || ''} ${cur.id || ''} ${cur.getAttribute?.('data-testid') || ''}`;
+        if (/similar|recommend|related|nearby|carousel|crosssell/i.test(cls)) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const pickActiveLetterFromContainer = (container) => {
+      if (!container) return null;
+      // 1. Nœud explicitement marqué actif / sélectionné / aria-current
+      const activeNodes = container.querySelectorAll(
+        '[aria-current="true"], [aria-selected="true"], [data-active="true"], [data-selected="true"], [class*="active" i], [class*="selected" i], [class*="current" i], [class*="highlight" i]'
+      );
+      for (const n of activeNodes) {
+        const t = (n.textContent || '').trim();
+        if (/^[A-G]$/.test(t)) return t;
+      }
+      // 2. Attribut explicite data-grade / data-class / aria-label ("Classe énergie E" / "DPE E")
+      const labeledNodes = container.querySelectorAll('[aria-label], [title], [data-grade], [data-dpe]');
+      for (const n of labeledNodes) {
+        const attr = `${n.getAttribute('data-grade') || ''} ${n.getAttribute('data-dpe') || ''} ${n.getAttribute('aria-label') || ''} ${n.getAttribute('title') || ''}`;
+        const lm = attr.match(/(?:dpe|classe\s+[ée]nergie|ges|climat|note)\s*[:\-]?\s*([A-G])(?![A-Za-zÀ-ÿ])/i);
+        if (lm) return lm[1].toUpperCase();
+      }
+      // 3. Si le bloc n'affiche qu'UNE SEULE lettre isolée [A-G] (cas exact de SeLoger AVIV : un badge carré "E")
+      const leafLetters = [];
+      const descendants = container.querySelectorAll('span, div, p, strong, b');
+      for (const n of descendants) {
+        if (n.children && n.children.length > 0) continue;
+        const t = (n.textContent || '').trim();
+        if (/^[A-G]$/.test(t)) {
+          leafLetters.push(t);
+        }
+      }
+      const unique = [...new Set(leafLetters)];
+      if (unique.length === 1) return unique[0];
+      return null;
+    };
+
+    try {
+      // Cherche les sous-blocs libellés "(DPE)" et "(GES)" dans la page (SeLoger AVIV : "Diagnostic de performance énergétique (DPE)")
+      const allNodes = document.querySelectorAll('section, div, article, p, h2, h3, h4, span');
+      for (const el of allNodes) {
+        if (res.dpe_letter && res.ges_letter) break;
+        const txt = (el.textContent || '').trim();
+        if (!txt || txt.length > 260) continue;
+        if (isInsideSimilar(el)) continue;
+
+        if (
+          !res.dpe_letter &&
+          /diagnostic\s+de\s+performance\s+[ée]nerg[ée]tique\s*\(dpe\)|^classe\s+[ée]nergie\b/i.test(txt)
+        ) {
+          const scope = el.children && el.children.length > 0 ? el : el.parentElement;
+          const letter = pickActiveLetterFromContainer(scope) ||
+            extractLetterAfterEnergyAnchor(scope?.innerText || txt, /diagnostic\s+de\s+performance\s+[ée]nerg[ée]tique\s*\(dpe\)|classe\s+[ée]nergie/i);
+          if (letter) res.dpe_letter = letter;
+        }
+
+        if (
+          !res.ges_letter &&
+          /indice\s+d['’][ée]mission\s+de\s+gaz[^(\n]{0,35}\(ges\)|^classe\s+climat\b|^gaz\s+[àa]\s+effet\s+de\s+serre\b/i.test(txt)
+        ) {
+          const scope = el.children && el.children.length > 0 ? el : el.parentElement;
+          const letter = pickActiveLetterFromContainer(scope) ||
+            extractLetterAfterEnergyAnchor(scope?.innerText || txt, /indice\s+d['’][ée]mission[^(\n]{0,40}\(ges\)|classe\s+climat|gaz\s+[àa]\s+effet\s+de\s+serre/i);
+          if (letter) res.ges_letter = letter;
+        }
+      }
+    } catch (_) {}
+
+    return res;
+  }
+
+  function parseDpeInfo(text, structured, domDpe = null) {
+    const s = String(text || '');
+    const kwhMatch = s.match(/\b(\d{2,3})\s*kWh(?:\s*ep)?\s*\/\s*m[²2]/i);
+    const gesMatch = s.match(/\b(\d{1,3})\s*kg\s*(?:éq\.?\s*)?CO[2₂]\s*\/\s*m[²2]/i);
+    const dpeNumMatch = s.match(/\b(\d{4}[A-Z]\d{7}[A-Z])\b/);
+
+    // Extraction texte stricte (gère "(DPE)\nE", "Classe énergie : E", rejette les échelles "A B C D E F G", ne matche JAMAIS "énergie" seul)
+    const textDpe =
+      extractLetterAfterEnergyAnchor(
+        s,
+        /diagnostic\s+de\s+performance\s+[ée]nerg[ée]tique\s*\(dpe\)/i
+      ) ||
+      extractLetterAfterEnergyAnchor(s, /classe\s+[ée]nergie/i) ||
+      extractLetterAfterEnergyAnchor(s, /\bdpe\b\)?/i);
+
+    const textGes =
+      extractLetterAfterEnergyAnchor(
+        s,
+        /indice\s+d['’][ée]mission\s+de\s+gaz\s+[àa]\s+effet\s+de\s+serre\s*\(ges\)/i
+      ) ||
+      extractLetterAfterEnergyAnchor(s, /classe\s+climat/i) ||
+      extractLetterAfterEnergyAnchor(s, /\bges\b\)?/i);
+
+    // Priorité rigoureuse :
+    // 1. Badge actif visible dans le bloc "Performance énergétique" du DOM (ce que voit réellement l'utilisateur)
+    // 2. Libellé explicite "Diagnostic de performance énergétique (DPE)\nE" du texte principal
+    // 3. Champ structuré __NEXT_DATA__ (déjà purgé des annonces similaires)
+    // 4. Calcul légal depuis les kWh/m²/an en dernier recours
+    let letter =
+      domDpe?.dpe_letter ||
+      textDpe ||
+      structured?.dpe_letter ||
+      null;
+    const gesLetter =
+      domDpe?.ges_letter ||
+      textGes ||
+      structured?.ges_letter ||
+      null;
+
+    const kwh = structured?.dpe_kwh ?? (kwhMatch ? parseFloat(kwhMatch[1]) : null);
     if (!letter && kwh != null) {
       letter = kwh <= 70 ? 'A' : kwh <= 110 ? 'B' : kwh <= 180 ? 'C' : kwh <= 250 ? 'D' : kwh <= 330 ? 'E' : kwh <= 420 ? 'F' : 'G';
     }
     return {
       dpe_letter: letter,
       dpe_kwh: kwh,
-      ges_letter: structured.ges_letter || null,
-      ges_kg: structured.ges_kg ?? (gesMatch ? parseFloat(gesMatch[1]) : null),
-      dpe_number: structured.dpe_number || (dpeNumMatch ? dpeNumMatch[1] : null),
+      ges_letter: gesLetter,
+      ges_kg: structured?.ges_kg ?? (gesMatch ? parseFloat(gesMatch[1]) : null),
+      dpe_number: structured?.dpe_number || (dpeNumMatch ? dpeNumMatch[1] : null),
     };
   }
 
@@ -1701,15 +2293,21 @@
       /\n\s*ces\s+annonces\s+peuvent\s+vous\s+int[ée]resser\b/i,
       /\n\s*annonces\s+similaires\b/i,
       /\n\s*ces\s+biens\s+pourraient\s+vous\s+int[ée]resser\b/i,
+      /\n\s*ces\s+logements\s+pourraient\s+vous\s+plaire\b/i,
       /\n\s*biens\s+similaires\b/i,
+      /\n\s*programmes?\s+similaires?\b/i,
+      /\n\s*autres\s+programmes?\b/i,
+      /\n\s*d['’]autres\s+annonces\b/i,
+      /\n\s*nos\s+autres\s+biens\b/i,
       /\n\s*autres\s+annonces\s+(?:du\s+vendeur|de\s+l['’]agence|qui\s+pourraient)\b/i,
       /\n\s*vous\s+aimerez\s+aussi\b/i,
+      /\n\s*voir\s+aussi\b/i,
       /\n\s*recherches\s+associ[ée]es\b/i,
     ];
     let cutAt = text.length;
     for (const re of cutMarkers) {
       const m = re.exec(text);
-      if (m && m.index > 300 && m.index < cutAt) {
+      if (m && m.index > 80 && m.index < cutAt) {
         cutAt = m.index;
       }
     }
@@ -1751,14 +2349,30 @@
       return null;
     }
 
+    const isSelogerNeuf = /selogerneuf\.com/i.test(rawUrl);
     const rawTitle = structured.title || rawTitleDom;
     // Sur Leboncoin, la description pure (`ad.body` ou `[data-qa-id="adview_description_container"]`) évite le bruit de page
     const analysisText = structured.description
       ? `${structured.description}\n\n${bodyText}`
       : bodyText;
 
+    // Extraction dédiée SeLoger Neuf : ciblage rigoureux du lot T2 (2 pièces) + Livraison / Avancement / Éligibilité
+    let neufT2 = null;
+    if (isSelogerNeuf) {
+      neufT2 = parseSelogerNeufT2FromText(bodyText);
+      if (structured.no_t2_available && !neufT2.found) {
+        return null;
+      }
+      if (!structured.price && neufT2.no_t2_available) {
+        return null;
+      }
+    }
+
     let price = structured.price;
-    if (!price) {
+    if (isSelogerNeuf && !price && neufT2?.price) {
+      price = neufT2.price;
+    }
+    if (!price && !isSelogerNeuf) {
       for (const obj of ldObjects) {
         const p = obj?.offers?.price || obj?.price;
         if (p && Number(p) >= 55000 && Number(p) <= 1200000) {
@@ -1767,17 +2381,35 @@
         }
       }
     }
-    if (!price) price = parseFrenchPrice(`${rawTitle}\n${bodyText.slice(0, 6000)}`);
+    if (!price) {
+      if (isSelogerNeuf) {
+        // Sur SeLoger Neuf, jamais de fallback sur le prix "à partir de" (souvent un Studio) si aucun T2 n'est détecté
+        return null;
+      }
+      price = parseFrenchPrice(`${rawTitle}\n${bodyText.slice(0, 6000)}`);
+    }
 
-    const surface_m2 =
-      structured.surface_m2 ||
-      (() => {
-        for (const obj of ldObjects) {
-          const fs = obj?.floorSize?.value ?? obj?.floorSize;
-          if (fs && Number(fs) >= 15 && Number(fs) <= 180) return Number(fs);
+    let surface_m2 = structured.surface_m2;
+    if (isSelogerNeuf && !surface_m2 && neufT2?.surface_m2) {
+      surface_m2 = neufT2.surface_m2;
+    }
+    if (!surface_m2 && !isSelogerNeuf) {
+      for (const obj of ldObjects) {
+        const fs = obj?.floorSize?.value ?? obj?.floorSize;
+        if (fs && Number(fs) >= 15 && Number(fs) <= 180) {
+          surface_m2 = Number(fs);
+          break;
         }
-        return parseSurface(`${rawTitle}\n${bodyText.slice(0, 8000)}`);
-      })();
+      }
+    }
+    if (!surface_m2) {
+      if (isSelogerNeuf && neufT2?.found) {
+        // Fallback prudent uniquement si le prix T2 a été confirmé mais la surface T2 est masquée
+        surface_m2 = parseSurface(`${rawTitle}\n${bodyText.slice(0, 8000)}`);
+      } else if (!isSelogerNeuf) {
+        surface_m2 = parseSurface(`${rawTitle}\n${bodyText.slice(0, 8000)}`);
+      }
+    }
 
     const { postal_code, commune, district, raw_address } = parsePostalAndCommune(
       `${rawTitle}\n${bodyText.slice(0, 8000)}`,
@@ -1790,18 +2422,37 @@
     // Condition stricte pour considérer la page comme une annonce immobilière exploitable
     if (!price || !surface_m2 || !postal_code) return null;
     const hasImmoSignal =
+      isSelogerNeuf ||
       /appartement|maison|pi[èe]ce|chambre|dpe|copropri[ée]t[ée]|achat|vente|programme neuf|premi[èe]re occupation|brs|vefa/i.test(
         `${rawTitle} ${bodyText.slice(0, 5000)}`
       );
     if (!hasImmoSignal) return null;
 
-    const rooms = structured.rooms ?? parseRooms(`${rawTitle} ${bodyText.slice(0, 6000)}`);
-    const bedrooms = structured.bedrooms ?? parseBedrooms(`${rawTitle} ${bodyText.slice(0, 8000)}`);
-    const floor = structured.floor || parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
-    const construction_year = structured.construction_year || parseConstructionYear(`${rawTitle}\n${analysisText}`);
+    const delivery_date = parseDeliveryDate(bodyText, structured);
+    const construction_stage = parseConstructionStage(bodyText, structured);
+    const eligibility_tags = parseEligibilityTags(bodyText, structured);
+
+    const rooms =
+      (isSelogerNeuf && (structured.rooms || neufT2?.found))
+        ? 2
+        : structured.rooms ?? parseRooms(`${rawTitle} ${bodyText.slice(0, 6000)}`);
+    const bedrooms =
+      (isSelogerNeuf && (structured.rooms === 2 || neufT2?.found))
+        ? (structured.bedrooms ?? 1)
+        : structured.bedrooms ?? parseBedrooms(`${rawTitle} ${bodyText.slice(0, 8000)}`);
+    const floor =
+      structured.floor ||
+      neufT2?.floor ||
+      parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
+    const deliveryYearMatch = delivery_date ? delivery_date.match(/\b(202[5-9]|203\d)\b/) : null;
+    const construction_year =
+      structured.construction_year ||
+      (deliveryYearMatch ? parseInt(deliveryYearMatch[1], 10) : null) ||
+      parseConstructionYear(`${rawTitle}\n${analysisText}`);
     const heating_type = parseHeatingFromText(`${rawTitle}\n${analysisText}`, structured);
     const property_condition = parsePropertyCondition(`${rawTitle}\n${analysisText}`, structured);
-    const dpe = parseDpeInfo(analysisText, structured);
+    const domDpe = extractDpeFromDom();
+    const dpe = parseDpeInfo(analysisText, structured, domDpe);
 
     let coord = structured.coord;
     let coord_is_exact = Boolean(structured.coord_is_exact);
@@ -1821,20 +2472,49 @@
     const energyBill = parseEnergyBill(analysisText, structured);
     const monthly_brs_fee = parseBrsFee(analysisText, surface_m2);
 
-    let property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structured, construction_year);
+    const structuredForType = {
+      ...structured,
+      is_brs: Boolean(structured.is_brs || eligibility_tags.includes('BRS')),
+      is_tva55: Boolean(structured.is_tva55 || eligibility_tags.includes('TVA 5,5%')),
+      is_new: Boolean(structured.is_new || isSelogerNeuf),
+    };
+    let property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structuredForType, construction_year);
     if (monthly_brs_fee && property_type !== 'neuf_brs') {
       property_type = 'neuf_brs';
     }
 
-    const title = buildCleanTitle(rawTitle, {
-      property_type,
-      rooms,
-      bedrooms,
-      surface_m2,
-      commune,
-      district,
-      postal_code,
-    });
+    let title;
+    if (isSelogerNeuf) {
+      const progName = (structured.program_name || h1 || '')
+        .replace(/\s*[\-|•]\s*SeLoger.*$/i, '')
+        .replace(/^programme\s+neuf\s+/i, '')
+        .trim();
+      const surfDisp = Math.abs(surface_m2 - Math.round(surface_m2)) < 0.05 ? `${Math.round(surface_m2)} m²` : `${surface_m2} m²`;
+      const locName = commune || POSTAL_TO_COMMUNE[postal_code] || postal_code;
+      if (progName && progName.length >= 2 && progName.length <= 55 && !/appartement|pi[èe]ces|€|m²/i.test(progName)) {
+        title = `${progName} — T2 ${surfDisp} · ${locName}`;
+      } else {
+        title = buildCleanTitle(rawTitle, {
+          property_type,
+          rooms: rooms || 2,
+          bedrooms: bedrooms ?? 1,
+          surface_m2,
+          commune: locName,
+          district,
+          postal_code,
+        });
+      }
+    } else {
+      title = buildCleanTitle(rawTitle, {
+        property_type,
+        rooms,
+        bedrooms,
+        surface_m2,
+        commune,
+        district,
+        postal_code,
+      });
+    }
 
     const balconyFromText = detectFeatureInText(
       analysisText,
@@ -1855,19 +2535,25 @@
     const has_balcony_or_terrace =
       structured.has_balcony !== null && structured.has_balcony !== undefined
         ? Boolean(structured.has_balcony)
-        : Boolean(balconyFromText === true);
+        : neufT2?.has_balcony !== null && neufT2?.has_balcony !== undefined
+          ? Boolean(neufT2.has_balcony)
+          : Boolean(balconyFromText === true);
     const has_elevator =
       structured.has_elevator !== null && structured.has_elevator !== undefined
         ? structured.has_elevator
-        : elevatorFromText;
+        : neufT2?.has_elevator !== null && neufT2?.has_elevator !== undefined
+          ? neufT2.has_elevator
+          : elevatorFromText;
     const has_parking =
       structured.has_parking !== null && structured.has_parking !== undefined
         ? Boolean(structured.has_parking)
-        : Boolean(parkingFromText === true);
+        : neufT2?.has_parking !== null && neufT2?.has_parking !== undefined
+          ? Boolean(neufT2.has_parking)
+          : Boolean(parkingFromText === true);
 
     let storedDescription = (structured.description || bodyText).slice(0, 6000);
     // Préserve le critère structuré "Type de vente : Neuf" (ex: Leboncoin immo_sell_type=new) pour le serveur
-    if (structured.is_new && !/\bneuf\b|vefa|premi[èe]re\s+occupation/i.test(`${title} ${storedDescription}`)) {
+    if (structuredForType.is_new && !/\bneuf\b|vefa|premi[èe]re\s+occupation/i.test(`${title} ${storedDescription}`)) {
       storedDescription = `Type de vente : Neuf.\n${storedDescription}`.slice(0, 6000);
     }
 
@@ -1895,6 +2581,9 @@
       construction_year,
       heating_type,
       property_condition,
+      delivery_date,
+      construction_stage,
+      eligibility_tags,
       has_balcony_or_terrace,
       has_elevator,
       has_parking,
@@ -1956,7 +2645,11 @@
         return u.toString();
       }
       if (host.includes('selogerneuf.com')) {
-        u.searchParams.set('LISTING-LISTpg', String(target));
+        if (u.searchParams.has('page') || u.pathname.toLowerCase().includes('/classified-search')) {
+          u.searchParams.set('page', String(target));
+        } else {
+          u.searchParams.set('LISTING-LISTpg', String(target));
+        }
         return u.toString();
       }
       if (host.includes('bienici.com')) {
@@ -1980,6 +2673,9 @@
       payload.construction_year || '',
       payload.heating_type || '',
       payload.property_condition || '',
+      payload.delivery_date || '',
+      payload.construction_stage || '',
+      (payload.eligibility_tags || []).join(','),
       payload.dpe_letter || '',
       payload.dpe_kwh ?? '',
       payload.monthly_copro_charges || '',
@@ -2028,7 +2724,9 @@
           : l.geo?.confidence === 'multiple_candidates'
             ? `${(l.geo.ademe_candidates || []).length} candidats ADEME`
             : 'Adresse à confirmer';
-      const monthly = l.financing ? `${Math.round(Number(l.financing.monthly_credit_with_insurance))} €/m` : '—';
+      const monthly = l.financing
+        ? `${Math.round(Number(l.financing.monthly_credit_with_insurance) + Number(l.financing.monthly_brs_fee || 0))} €/m`
+        : '—';
       shadow.innerHTML = `
         <style>
           .box{font-family:-apple-system,Segoe UI,sans-serif;background:#101E30;color:#F4F3EF;padding:12px 14px;border-radius:10px;border-left:4px solid ${color};box-shadow:0 12px 30px rgba(0,0,0,0.3);width:335px;font-size:12.5px;line-height:1.4;}
@@ -2110,6 +2808,16 @@
     }
   }
 
+  function matchesBuyTypeFilter(propertyType, buyType) {
+    const mode = String(buyType || 'all').toLowerCase();
+    const pt = String(propertyType || 'ancien').toLowerCase();
+    if (!mode || mode === 'all') return true;
+    if (mode === 'ancien') return pt === 'ancien';
+    if (mode === 'neuf') return pt === 'neuf_vefa' || pt === 'neuf_tva55' || pt === 'neuf_brs';
+    if (mode === 'brs_tva') return pt === 'neuf_tva55' || pt === 'neuf_brs';
+    return true;
+  }
+
   if (typeof globalThis !== 'undefined' && globalThis.__MAXENCE_TEST_EXPORT__) {
     globalThis.__MAXENCE_TEST_EXPORT__ = {
       escHtml,
@@ -2117,6 +2825,7 @@
       canonicalizeListingUrl,
       extractLeboncoinFromNextData,
       extractFromNextData,
+      extractListingFromPage,
       parseLeboncoinAttribute,
       emptyStructuredResult,
       stripSimilarAdsSections,
@@ -2126,7 +2835,14 @@
       parseEnergyBill,
       parseBrsFee,
       parsePostalAndCommune,
+      parseDpeInfo,
+      extractDpeFromDom,
+      parseDeliveryDate,
+      parseConstructionStage,
+      parseEligibilityTags,
+      parseSelogerNeufT2FromText,
       detectPropertyType,
+      matchesBuyTypeFilter,
       parseConstructionYear,
       parseHeatingFromText,
       formatHeatingType,
@@ -2198,7 +2914,8 @@
         return /\/annonces?\/(achat|neuf|vente|appartement)/.test(path) && !path.includes('classified-search');
       }
       if (host.includes('selogerneuf.com')) {
-        return /\/(annonces\/neuf|programme)\//.test(path);
+        if (/\/immobilier\/(achat|neuf)\//.test(path)) return false;
+        return /\/(annonces\/(?:neuf|achat)|programmes?)\//.test(path);
       }
       if (host.includes('leboncoin.fr')) {
         return /\/ad\/ventes_immobilieres\/\d+/.test(path);
@@ -2300,7 +3017,7 @@
     return false;
   }
 
-  function extractSearchResultCards(currentPage = 1) {
+  function extractSearchResultCards(currentPage = 1, buyType = 'all') {
     // Nettoyer d'éventuels marqueurs précédents
     document.querySelectorAll('[data-maxence-card-idx]').forEach((el) => {
       el.removeAttribute('data-maxence-card-idx');
@@ -2309,6 +3026,7 @@
     const anchors = Array.from(document.querySelectorAll('a[href]'));
     const seen = new Set();
     const cards = [];
+    const filterMode = String(buyType || 'all').toLowerCase();
 
     for (const a of anchors) {
       if (!isIndividualListingHref(a.href)) continue;
@@ -2318,6 +3036,27 @@
 
       const container =
         a.closest('article, [data-testid*="card" i], [data-qa-id="aditem_container"], [class*="ClassifiedCard" i], [class*="Card" i], li') || a;
+      const cardText = (container.textContent || '').replace(/\s+/g, ' ').trim();
+      const lowUrl = canon.toLowerCase();
+
+      // Pré-filtrage rapide sur la page de résultats pour éviter d'ouvrir des fiches hors type d'achat
+      if (filterMode === 'ancien') {
+        if (
+          lowUrl.includes('selogerneuf.com') ||
+          /\/(annonces\/neuf|programmes?)\//.test(lowUrl) ||
+          /\b(?:programme\s+neuf|lancement\s+commercial|vefa|livraison\s+(?:1er|2e|3e|4e|t[1-4]|202[6-9]|203\d)|du\s+studio\s+au)\b/i.test(cardText)
+        ) {
+          continue;
+        }
+      } else if (filterMode === 'neuf' || filterMode === 'brs_tva') {
+        // Sur seloger.com standard, si une recherche est en mode neuf, on ignore les fiches explicitement anciennes
+        if (lowUrl.includes('seloger.com') && !lowUrl.includes('selogerneuf.com') && /\/annonces\/achat\//.test(lowUrl)) {
+          if (!/\b(?:neuf|vefa|programme|tva\s*5[.,]5|brs|livraison)\b/i.test(cardText)) {
+            continue;
+          }
+        }
+      }
+
       // Repérer l'élément qui affiche le prix sur la carte (textContent évite les reflows sur chaque nœud)
       let priceEl = a;
       let priceText = '';
@@ -2325,7 +3064,7 @@
       for (const node of priceNodes) {
         if (node.children.length > 2) continue;
         const t = (node.textContent || '').trim();
-        if (/^[1-9]\d{1,2}(?:[\s\u00A0\u202F.]\d{3})+\s*€$/.test(t)) {
+        if (/^(?:[àa]\s+partir\s+de\s+)?[1-9]\d{1,2}(?:[\s\u00A0\u202F.]\d{3})+\s*€$/i.test(t)) {
           priceEl = node;
           priceText = t;
           break;
@@ -2428,16 +3167,23 @@
 
   function expandDescriptionIfTruncated() {
     try {
-      const buttons = Array.from(document.querySelectorAll('button, a[role="button"], span[role="button"]'));
+      const buttons = Array.from(document.querySelectorAll('button, a[role="button"], span[role="button"], [role="button"]'));
+      const isSelogerNeuf = /selogerneuf\.com/i.test(window.location.href);
       let clicked = 0;
       for (const btn of buttons) {
-        if (clicked >= 4) break;
+        if (clicked >= 5) break;
         const txt = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim();
-        if (
+        const isGenericExpand =
           /^(voir\s+plus|voir\s+tous\s+les\s+crit[èe]res|afficher\s+tous\s+les\s+crit[èe]res|lire\s+la\s+suite|afficher\s+plus|afficher\s+la\s+suite|en\s+savoir\s+plus\s+sur\s+ce\s+bien|voir\s+toute\s+la\s+description)$/i.test(
             txt
-          )
-        ) {
+          );
+        // Sur SeLoger Neuf, déplier automatiquement l'accordéon "APPARTEMENT 2 PIÈCES" s'il est fermé
+        const isNeufT2Accordion =
+          isSelogerNeuf &&
+          /appartement\s+2\s+pi[èe]ces/i.test(txt) &&
+          txt.length <= 120 &&
+          btn.getAttribute('aria-expanded') !== 'true';
+        if (isGenericExpand || isNeufT2Accordion) {
           const rect = btn.getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0) {
             btn.click();
@@ -2451,7 +3197,7 @@
     }
   }
 
-  async function captureDetailForCrawl() {
+  async function captureDetailForCrawl(buyType = 'all') {
     // Annuler tout scan passif automatique pour éviter un double envoi concurrent sur le même onglet
     clearTimeout(timer);
     clearTimeout(retryTimer);
@@ -2460,18 +3206,18 @@
     if (detectCaptchaOnPage()) {
       return { captcha: true, captured: false };
     }
-    // Défilement doux pour déclencher le chargement paresseux de "Détails du prix", "Critères", "Charges futures" et "Quartier"
+    // Défilement doux pour déclencher le chargement paresseux de "Détails du prix", "Critères", "Charges futures", "Lots T2" et "Quartier"
     const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     if (maxScroll > 200) {
       window.scrollTo({ top: Math.round(maxScroll * 0.38), behavior: 'smooth' });
       await new Promise((r) => setTimeout(r, 600));
       if (expandDescriptionIfTruncated()) {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 450));
       }
       window.scrollTo({ top: Math.round(maxScroll * 0.72), behavior: 'smooth' });
       await new Promise((r) => setTimeout(r, 850));
       if (expandDescriptionIfTruncated()) {
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 400));
       }
     } else {
       expandDescriptionIfTruncated();
@@ -2484,7 +3230,7 @@
 
     let payload = extractListingFromPage(true);
     if (!payload) {
-      // Seconde tentative après hydratation React/Next tardive (SeLoger / Bien'ici / Leboncoin)
+      // Seconde tentative après hydratation React/Next tardive (SeLoger / SeLoger Neuf / Bien'ici / Leboncoin)
       await new Promise((r) => setTimeout(r, 1500));
       if (detectCaptchaOnPage()) {
         return { captcha: true, captured: false };
@@ -2492,7 +3238,35 @@
       payload = extractListingFromPage(true);
     }
     if (!payload) {
-      return { captcha: false, captured: false, reason: 'Annonce incomplète ou non exploitable' };
+      const isNeuf = /selogerneuf\.com/i.test(window.location.href);
+      return {
+        captcha: false,
+        captured: false,
+        reason: isNeuf
+          ? 'Aucun lot T2 disponible dans ce programme'
+          : 'Annonce incomplète ou non exploitable',
+      };
+    }
+
+    if (!matchesBuyTypeFilter(payload.property_type, buyType)) {
+      const modeLabel =
+        {
+          ancien: 'Ancien uniquement',
+          neuf: 'Neuf uniquement',
+          brs_tva: 'TVA 5,5 % / BRS uniquement',
+        }[String(buyType || '').toLowerCase()] || buyType;
+      const ptLabel =
+        {
+          ancien: 'Ancien',
+          neuf_vefa: 'Neuf VEFA',
+          neuf_tva55: 'Neuf TVA 5,5 %',
+          neuf_brs: 'BRS',
+        }[payload.property_type] || payload.property_type;
+      return {
+        captcha: false,
+        captured: false,
+        reason: `Filtré (${modeLabel} — bien ${ptLabel} ignoré)`,
+      };
     }
 
     lastCapturedKey = buildCaptureKey(payload);
@@ -2609,7 +3383,7 @@
         } else {
           await new Promise((r) => setTimeout(r, 350));
         }
-        sendResponse(extractSearchResultCards(msg.currentPage || 1));
+        sendResponse(extractSearchResultCards(msg.currentPage || 1, msg.buyType || 'all'));
       })();
       return true;
     }
@@ -2657,7 +3431,7 @@
     }
     if (msg?.type === 'CRAWL_CAPTURE_DETAIL') {
       if (msg.hud) renderCrawlHud(msg.hud);
-      captureDetailForCrawl().then((res) => sendResponse(res));
+      captureDetailForCrawl(msg.buyType || 'all').then((res) => sendResponse(res));
       return true;
     }
   });

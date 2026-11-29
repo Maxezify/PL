@@ -182,6 +182,86 @@ pub fn compute_guarantee(
     }
 }
 
+/// Calcule les frais de garantie complets d'un montage (Prêt Principal LBP + PTZ 0 %, hors Action Logement),
+/// et retourne également la part strictement imputable au Prêt Principal pour le contrôle d'usure Art. L314-6.
+/// - Crédit Logement (Initio / Classic) : tarification par prêt garanti ; le PTZ bénéficie d'une exonération
+///   de commission de caution (seul le versement au FMG est dû, restituable à ~70 % en fin de prêt).
+/// - Hypothèque / PPD : acte unique portant sur le cumul Prêt Principal + PTZ (proratisé pour le TAEG principal).
+pub fn compute_guarantee_bundle(
+    principal_loan: Decimal,
+    ptz_amount: Decimal,
+    age_bracket: AgeBracket,
+    guarantee_type: GuaranteeType,
+    is_neuf: bool,
+) -> (GuaranteeBreakdown, Decimal) {
+    let p_pos = principal_loan.max(Decimal::ZERO);
+    let ptz_pos = ptz_amount.max(Decimal::ZERO);
+    if p_pos <= Decimal::ZERO && ptz_pos <= Decimal::ZERO {
+        return (
+            compute_guarantee(Decimal::ZERO, age_bracket, guarantee_type, is_neuf),
+            Decimal::ZERO,
+        );
+    }
+
+    let resolved = match guarantee_type {
+        GuaranteeType::CreditLogementAuto => match age_bracket {
+            AgeBracket::Under36 | AgeBracket::Age36 => GuaranteeType::CreditLogementInitio,
+            AgeBracket::Over36 => GuaranteeType::CreditLogementClassic,
+        },
+        other => other,
+    };
+
+    match resolved {
+        GuaranteeType::CreditLogementInitio
+        | GuaranteeType::CreditLogementClassic
+        | GuaranteeType::CreditLogementAuto => {
+            let main_g = compute_guarantee(p_pos, age_bracket, resolved, is_neuf);
+            if ptz_pos <= Decimal::ZERO {
+                let p_up = main_g.upfront;
+                return (main_g, p_up);
+            }
+            // Barème PTZ Crédit Logement : 0 € de commission de caution, FMG seul (~0,80 % + 200 €), restitué à ~70 %
+            let ptz_fmg = round2(dec!(200) + ptz_pos * dec!(0.0080));
+            let ptz_refund = round2(ptz_fmg * dec!(0.70));
+            let ptz_net = round2(ptz_fmg - ptz_refund);
+            let total_upfront = round2(main_g.upfront + ptz_fmg);
+            let total_refund = round2(main_g.estimated_refund + ptz_refund);
+            let total_net = round2(main_g.net_cost + ptz_net);
+            let base_label = if p_pos > Decimal::ZERO {
+                main_g.label
+            } else if resolved == GuaranteeType::CreditLogementInitio {
+                "Crédit Logement Initio (PTZ seul)".to_string()
+            } else {
+                "Crédit Logement Classic (PTZ seul)".to_string()
+            };
+            let label = if p_pos > Decimal::ZERO {
+                format!("{} + FMG PTZ", base_label)
+            } else {
+                base_label
+            };
+            (
+                GuaranteeBreakdown {
+                    upfront: total_upfront,
+                    estimated_refund: total_refund,
+                    net_cost: total_net,
+                    label,
+                },
+                main_g.upfront,
+            )
+        }
+        GuaranteeType::HypothequePpd => {
+            let total_cap = p_pos + ptz_pos;
+            let total_g = compute_guarantee(total_cap, age_bracket, resolved, is_neuf);
+            let p_up = if total_cap > Decimal::ZERO && p_pos > Decimal::ZERO {
+                round2(total_g.upfront * (p_pos / total_cap))
+            } else {
+                Decimal::ZERO
+            };
+            (total_g, p_up)
+        }
+    }
+}
+
 /// Plafond de ressources PLI 2026 (Zone A / A bis) applicable au Prêt Accession Action Logement.
 pub fn action_logement_rfr_cap(household_size: u8, baremes: &Baremes2026) -> Decimal {
     match household_size {
@@ -1375,13 +1455,15 @@ fn solve_envelope_for_monthly_cap(
         }
 
         let total_borrowed = round2(principal_final + ptz_eff + al);
-        let guar = compute_guarantee(
+        let (guar, _) = compute_guarantee_bundle(
             principal_final,
+            ptz_eff,
             profile.age_bracket,
             profile.guarantee_type,
             is_neuf,
         );
-        let dossier_eff = if total_borrowed > Decimal::ZERO {
+        // Art. L31-10-14 CCH : aucun frais de dossier sur le PTZ seul ou achat comptant
+        let dossier_eff = if principal_final > Decimal::ZERO {
             profile.lbp_dossier_fees
         } else {
             Decimal::ZERO
@@ -1613,13 +1695,14 @@ fn compute_envelope_inner(
     let best_ptz_eff = solved.ptz_eff;
     let best_al = solved.al_amount;
 
-    let guar = compute_guarantee(
+    let (guar, principal_guar_upfront) = compute_guarantee_bundle(
         sched.principal_loan_amount,
+        best_ptz_eff,
         profile.age_bracket,
         profile.guarantee_type,
         is_neuf,
     );
-    let dossier_fees_eff = if sched.total_borrowed > Decimal::ZERO {
+    let dossier_fees_eff = if sched.principal_loan_amount > Decimal::ZERO {
         profile.lbp_dossier_fees
     } else {
         Decimal::ZERO
@@ -1633,7 +1716,7 @@ fn compute_envelope_inner(
     let principal_taeg_pct = if sched.principal_loan_amount > Decimal::ZERO {
         compute_taeg_pct(
             sched.principal_loan_amount,
-            upfront_credit_fees,
+            principal_guar_upfront + dossier_fees_eff,
             &sched.principal_monthly_cashflows,
         )
     } else {
@@ -1831,19 +1914,17 @@ pub fn compute_property_plan(
     let mut ptz_eff = Decimal::ZERO;
     let mut al_amount = Decimal::ZERO;
     let mut guar = compute_guarantee(Decimal::ZERO, profile.age_bracket, profile.guarantee_type, is_neuf);
+    let mut principal_guar_upfront = Decimal::ZERO;
 
     let ptz = compute_ptz_2026(profile, listing.price, kind);
     let (al_raw, al_note) = compute_action_logement_max(profile, baremes, listing.price, is_neuf);
 
     // Si l'apport couvre intégralement le prix + les frais de notaire, achat comptant : 0 € emprunté, 0 € garantie, 0 € frais de dossier
     let needs_loan = down_payment_available < listing.price + notary.total;
-    let dossier_fees_eff = if needs_loan {
-        profile.lbp_dossier_fees
-    } else {
-        Decimal::ZERO
-    };
+    let mut dossier_fees_eff = Decimal::ZERO;
     if needs_loan {
         let mut guar_upfront = dec!(2200);
+        dossier_fees_eff = profile.lbp_dossier_fees;
         for _ in 0..6 {
             let project_cost = listing.price + notary.total + guar_upfront + dossier_fees_eff;
             let total_borrowed = (project_cost - down_payment_available).max(Decimal::ZERO);
@@ -1856,12 +1937,20 @@ pub fn compute_property_plan(
             principal_loan = (total_borrowed - ptz_target - al_amount).max(Decimal::ZERO);
             ptz_eff = ptz_target.min(principal_loan + al_amount);
             principal_loan = (total_borrowed - ptz_eff - al_amount).max(Decimal::ZERO);
-            guar = compute_guarantee(
+            dossier_fees_eff = if principal_loan > Decimal::ZERO {
+                profile.lbp_dossier_fees
+            } else {
+                Decimal::ZERO
+            };
+            let (bundle_guar, p_upfront) = compute_guarantee_bundle(
                 principal_loan,
+                ptz_eff,
                 profile.age_bracket,
                 profile.guarantee_type,
                 is_neuf,
             );
+            guar = bundle_guar;
+            principal_guar_upfront = p_upfront;
             guar_upfront = guar.upfront;
         }
     }
@@ -1947,7 +2036,7 @@ pub fn compute_property_plan(
     let principal_taeg_pct = if sched.principal_loan_amount > Decimal::ZERO {
         compute_taeg_pct(
             sched.principal_loan_amount,
-            upfront_credit_fees,
+            principal_guar_upfront + dossier_fees_eff,
             &sched.principal_monthly_cashflows,
         )
     } else {
@@ -2346,6 +2435,9 @@ mod tests {
             construction_year: Some(2027),
             heating_type: None,
             property_condition: None,
+            delivery_date: None,
+            construction_stage: None,
+            eligibility_tags: Vec::new(),
             has_balcony_or_terrace: true,
             has_elevator: Some(true),
             has_parking: false,
@@ -2526,6 +2618,9 @@ mod tests {
             construction_year: None,
             heating_type: None,
             property_condition: None,
+            delivery_date: None,
+            construction_stage: None,
+            eligibility_tags: Vec::new(),
             has_balcony_or_terrace: false,
             has_elevator: None,
             has_parking: false,
@@ -2605,5 +2700,28 @@ mod tests {
             env.delegation_total_savings,
             naive_flat_25y
         );
+    }
+
+    #[test]
+    fn guarantee_bundle_includes_ptz_fmg_without_inflating_principal_taeg() {
+        let (g_only, p_only) = compute_guarantee_bundle(
+            dec!(120000),
+            Decimal::ZERO,
+            AgeBracket::Under36,
+            GuaranteeType::CreditLogementInitio,
+            true,
+        );
+        let (g_with_ptz, p_with_ptz) = compute_guarantee_bundle(
+            dec!(120000),
+            dec!(60000),
+            AgeBracket::Under36,
+            GuaranteeType::CreditLogementInitio,
+            true,
+        );
+        // PTZ FMG = 200 + 0.80% * 60 000 = 680 €
+        assert_eq!(g_with_ptz.upfront - g_only.upfront, dec!(680.00));
+        // Part imputable au Prêt Principal inchangée (Art. L314-6)
+        assert_eq!(p_with_ptz, p_only);
+        assert!(g_with_ptz.label.contains("FMG PTZ"));
     }
 }

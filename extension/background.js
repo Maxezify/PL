@@ -506,7 +506,11 @@ function buildFallbackNextPageUrl(rawUrl, nextPage) {
       return u.toString();
     }
     if (host.includes('selogerneuf.com')) {
-      u.searchParams.set('LISTING-LISTpg', String(target));
+      if (u.searchParams.has('page') || u.pathname.toLowerCase().includes('/classified-search')) {
+        u.searchParams.set('page', String(target));
+      } else {
+        u.searchParams.set('LISTING-LISTpg', String(target));
+      }
       return u.toString();
     }
     if (host.includes('bienici.com')) {
@@ -540,6 +544,7 @@ async function runCrawlLoop(ctx) {
   const unlimitedListings = !ctx.job.max_listings || ctx.job.max_listings <= 0;
   const unlimitedPages = !ctx.job.max_pages || ctx.job.max_pages <= 0;
   const pageCap = unlimitedPages ? 50 : ctx.job.max_pages;
+  const buyType = ctx.job.buy_type || 'all';
   const fmtPage = (p) => (unlimitedPages ? `page ${p}` : `page ${p}/${pageCap}`);
 
   await reportCrawlStatus(ctx, {
@@ -566,6 +571,7 @@ async function runCrawlLoop(ctx) {
       scanRes = await sendTabMessageWithRetry(ctx.searchTabId, {
         type: 'CRAWL_SCAN_SEARCH_PAGE',
         currentPage: page,
+        buyType,
         hud: ctx.job,
       });
 
@@ -657,6 +663,7 @@ async function runCrawlLoop(ctx) {
         while (!ctx.stopRequested && !ctx.windowClosed) {
           capRes = await sendTabMessageWithRetry(detailTab.id, {
             type: 'CRAWL_CAPTURE_DETAIL',
+            buyType,
             hud: ctx.job,
           });
           if (capRes?.captcha) {

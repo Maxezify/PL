@@ -587,7 +587,9 @@
           const walk = l.geo.walk_minutes != null
             ? `${l.geo.walk_minutes.toFixed(0)} min → ${l.geo.nearest_station_name || 'Gare'}`
             : 'Adresse à confirmer';
-          const monthly = l.financing ? `${fmtEur(l.financing.monthly_credit_with_insurance)}/m` : '—';
+          const monthly = l.financing
+            ? `${fmtEur(Number(l.financing.monthly_credit_with_insurance) + Number(l.financing.monthly_brs_fee || 0))}/m`
+            : '—';
           return `
             <div class="ranked-row" data-open-listing="${esc(l.id)}">
               <div class="score-chip ${scoreClass(l.score.total)}">${l.score.total}</div>
@@ -1228,10 +1230,10 @@
       <div class="inspector-search-box">
         <div class="search-control-label" style="margin-bottom:8px;">Rechercher autour de cette gare (≤ ${fmtEur(computeSearchBudget(state.searchMode, state.searchNegoPct).maxPrice)} · ≥ ${Math.round(state.data.profile.min_surface_m2)} m²${state.searchLaunchMode === 'auto' ? ' · collecte auto' : ''})</div>
         <div class="portal-btn-grid">
-          <button class="btn-portal primary" data-inspector-portal="seloger"><span>SeLoger</span><small>${state.searchLaunchMode === 'auto' ? 'Collecte auto ⚡' : 'T2 · 1 ch. ↗'}</small></button>
-          <button class="btn-portal" data-inspector-portal="leboncoin"><span>Leboncoin</span><small>${state.searchLaunchMode === 'auto' ? '1 km auto ⚡' : '1 km GPS ↗'}</small></button>
-          <button class="btn-portal" data-inspector-portal="bienici"><span>Bien'ici</span><small>${state.searchLaunchMode === 'auto' ? 'Collecte auto ⚡' : 'Récent ↗'}</small></button>
-          <button class="btn-portal" data-inspector-portal="selogerneuf"><span>SeLoger Neuf</span><small>${st.has_anru_tva55_or_brs && st.department !== '75' ? 'TVA 5,5 %' : 'VEFA + PTZ'}${state.searchLaunchMode === 'auto' ? ' ⚡' : ' ↗'}</small></button>
+          <button class="btn-portal primary" data-inspector-portal="seloger"><span>SeLoger (Ancien)</span><small>${state.searchLaunchMode === 'auto' ? 'Ancien auto ⚡' : 'Ancien · 1 ch. ↗'}</small></button>
+          <button class="btn-portal" data-inspector-portal="leboncoin"><span>Leboncoin</span><small>${state.searchMode === 'ancien' ? 'Ancien · 1 km' : state.searchMode === 'neuf' || state.searchMode === 'brs_tva' ? 'Neuf · 1 km' : '1 km GPS'}${state.searchLaunchMode === 'auto' ? ' ⚡' : ' ↗'}</small></button>
+          <button class="btn-portal" data-inspector-portal="bienici"><span>Bien'ici</span><small>${state.searchMode === 'ancien' ? 'Ancien' : state.searchMode === 'neuf' || state.searchMode === 'brs_tva' ? 'Neuf' : 'T2'}${state.searchLaunchMode === 'auto' ? ' ⚡' : ' ↗'}</small></button>
+          <button class="btn-portal" data-inspector-portal="selogerneuf"><span>SeLoger Neuf</span><small>${st.has_anru_tva55_or_brs && st.department !== '75' ? 'T2 · TVA 5,5 %' : 'T2 · VEFA/PTZ'}${state.searchLaunchMode === 'auto' ? ' ⚡' : ' ↗'}</small></button>
         </div>
       </div>
 
@@ -1257,21 +1259,23 @@
           box.textContent = 'Taux de taxe foncière indisponible pour cette commune.';
         }
       });
+    const inspIsTva55 = st.has_anru_tva55_or_brs && st.department !== '75' && state.searchMode === 'brs_tva';
     const inspUrls = {
-      seloger: [buildSelogerUrl([op], inspBudget.maxPrice, inspMinM2), `SeLoger (${st.name})`],
-      leboncoin: [buildLeboncoinUrl([op], inspBudget.maxPrice, inspMinM2), `Leboncoin 1 km (${st.name})`],
-      bienici: [buildBieniciUrl(st, inspBudget.maxPrice, inspMinM2, state.searchMode), `Bien'ici (${st.name})`],
+      seloger: [buildSelogerUrl([op], inspBudget.maxPrice, inspMinM2), `SeLoger Ancien (${st.name})`, 'ancien'],
+      leboncoin: [buildLeboncoinUrl([op], inspBudget.maxPrice, inspMinM2, state.searchMode), `Leboncoin 1 km (${st.name})`, state.searchMode],
+      bienici: [buildBieniciUrl(st, inspBudget.maxPrice, inspMinM2, state.searchMode), `Bien'ici (${st.name})`, state.searchMode],
       selogerneuf: [
-        st.has_anru_tva55_or_brs && st.department !== '75'
+        inspIsTva55 || (st.has_anru_tva55_or_brs && st.department !== '75' && state.searchMode !== 'neuf')
           ? buildSelogerNeufTva55Url(st)
           : buildSelogerNeufUrl(st),
         `SeLoger Neuf (${st.name})`,
+        state.searchMode === 'brs_tva' ? 'brs_tva' : 'neuf',
       ],
     };
     $$('[data-inspector-portal]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const entry = inspUrls[btn.dataset.inspectorPortal];
-        if (entry) launchSearchUrl(entry[0], entry[1]);
+        if (entry) launchSearchUrl(entry[0], entry[1], entry[2]);
       });
     });
 
@@ -1382,11 +1386,16 @@
     return [...affordable, ...allOps.filter((o) => !seen.has(o.station.id))].slice(0, 6);
   }
 
+  /**
+   * Construit l'URL SeLoger strictement dédiée aux biens ANCIENS (`projectTypes=Resale`),
+   * séparée de SeLoger Neuf (`selogerneuf.com`) qui gère exclusivement les programmes neufs.
+   */
   function buildSelogerUrl(ops, maxPrice, minM2) {
     const ids = [...new Set(ops.flatMap((o) => o.station.seloger_location_ids || []))].filter(Boolean);
     const params = [
       'distributionTypes=Buy',
       'estateTypes=Apartment',
+      'projectTypes=Resale',
       `locations=${ids.join(',')}`,
       `priceMax=${Math.round(maxPrice)}`,
       `spaceMin=${Math.round(minM2)}`,
@@ -1423,7 +1432,7 @@
     return chosen;
   }
 
-  function buildLeboncoinUrl(ops, maxPrice, minM2) {
+  function buildLeboncoinUrl(ops, maxPrice, minM2, mode = 'all') {
     const tokens = [];
     const seen = new Set();
     for (const o of ops.slice(0, 8)) {
@@ -1435,7 +1444,13 @@
         tokens.push(token);
       }
     }
-    return `https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=${tokens.join(',')}&price=min-${Math.round(maxPrice)}&rooms=2-max&square=${Math.round(minM2)}-max`;
+    let url = `https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=${tokens.join(',')}&price=min-${Math.round(maxPrice)}&rooms=2-max&square=${Math.round(minM2)}-max`;
+    if (mode === 'ancien') {
+      url += '&immo_sell_type=old';
+    } else if (mode === 'neuf' || mode === 'brs_tva') {
+      url += '&immo_sell_type=new';
+    }
+    return url;
   }
 
   function buildBieniciUrl(st, maxPrice, minM2, mode) {
@@ -1467,14 +1482,14 @@
     const communes = [...new Set(ops.map((o) => `${o.station.commune} (${o.station.postal_code})`))];
     const gares = ops.map((o) => o.station.name);
     return [
-      '=== ALERTE SELOGER OPTIMISÉE (MAXENCE-IMMO) ===',
+      '=== ALERTE SELOGER ANCIEN OPTIMISÉE (MAXENCE-IMMO) ===',
       `Enveloppe LBP : ${budget.envelopeLabel} (${fmtEur(budget.basePrice)} net)`,
       `Prix max affiché (+${state.searchNegoPct} % marge négo) : ${fmtEur(budget.maxPrice)}`,
-      `Type : Appartement à acheter (hors viager)`,
+      `Type : Appartement ANCIEN à acheter (hors neuf / viager)`,
       `Critères : 2 pièces min · 1 chambre min · ${minM2} m² min · Tri : Plus récentes`,
       `Gares ciblées (${gares.length}) : ${gares.join(', ')}`,
       `Communes (${communes.length}) : ${communes.join(', ')}`,
-      `Lien direct SeLoger : ${url}`,
+      `Lien direct SeLoger (Ancien) : ${url}`,
       `Conseil : ouvrez le lien avec votre Extension Web Chrome sur ON, puis cliquez sur "Créer une alerte" dans SeLoger.`,
     ].join('\n');
   }
@@ -1486,12 +1501,31 @@
     const walkLimit = d.profile.max_walk_minutes || 10;
     const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
     const ops = getSelectedSearchOpportunities();
+    const isNeufMode = state.searchMode === 'neuf' || state.searchMode === 'brs_tva';
+    const isBrsTvaMode = state.searchMode === 'brs_tva';
+    const isAncienMode = state.searchMode === 'ancien';
 
     const uniqueCommunes = [...new Set(ops.map((o) => `${o.station.commune} (${o.station.department})`))];
     const uniqueSelogerIds = [...new Set(ops.flatMap((o) => o.station.seloger_location_ids || []))];
-    const selogerUrl = buildSelogerUrl(ops, budget.maxPrice, minM2);
-    const lbcUrl = buildLeboncoinUrl(ops, budget.maxPrice, minM2);
-    const alertRecipe = buildSelogerAlertSummary(ops, budget, minM2, selogerUrl);
+    const uniqueNeufOps = [];
+    const seenNeufSlug = new Set();
+    for (const o of ops) {
+      const slugKey = `${selogerNeufSlug(o.station.commune_slug)}-${o.station.department}`;
+      if (!seenNeufSlug.has(slugKey)) {
+        seenNeufSlug.add(slugKey);
+        uniqueNeufOps.push(o);
+      }
+    }
+    const primaryNeufOp = uniqueNeufOps[0] || ops[0] || null;
+    const primaryNeufUrl = primaryNeufOp
+      ? isBrsTvaMode && primaryNeufOp.station.has_anru_tva55_or_brs && primaryNeufOp.station.department !== '75'
+        ? buildSelogerNeufTva55Url(primaryNeufOp.station)
+        : buildSelogerNeufUrl(primaryNeufOp.station)
+      : 'https://www.selogerneuf.com/';
+
+    const selogerAncienUrl = buildSelogerUrl(ops, budget.maxPrice, minM2);
+    const lbcUrl = buildLeboncoinUrl(ops, budget.maxPrice, minM2, state.searchMode);
+    const alertRecipe = buildSelogerAlertSummary(ops, budget, minM2, selogerAncienUrl);
 
     // 1. Bandeau KPI calibré sur le profil LBP
     $('#search-kpi-strip').innerHTML = `
@@ -1557,84 +1591,154 @@
     const isAutoCrawl = state.searchLaunchMode === 'auto';
     const topSelogerBtn = $('#btn-hero-open-seloger-top');
     if (topSelogerBtn) {
-      topSelogerBtn.textContent = isAutoCrawl
-        ? 'Rechercher sur SeLoger (collecte auto)'
-        : 'Rechercher sur SeLoger ↗';
+      if (isNeufMode) {
+        topSelogerBtn.textContent = isAutoCrawl
+          ? `Rechercher sur SeLoger Neuf (${isBrsTvaMode ? 'TVA 5,5 % / BRS' : 'T2 Neuf'})`
+          : 'Rechercher sur SeLoger Neuf ↗';
+      } else {
+        topSelogerBtn.textContent = isAutoCrawl
+          ? 'Rechercher sur SeLoger (Ancien · auto)'
+          : 'Rechercher sur SeLoger (Ancien) ↗';
+      }
     }
     const crawlOptsBox = $('#crawl-config-options');
     if (crawlOptsBox) {
       crawlOptsBox.style.opacity = isAutoCrawl ? '1' : '0.45';
     }
 
-    // 3. Cartes Hero : Multi-communes SeLoger + Multi-gares Leboncoin 1 km GPS
-    $('#search-hero-grid').innerHTML = `
-      <article class="search-hero-card">
-        <div class="search-hero-top">
-          <div>
-            <span class="portal-kicker seloger">Recommandé · Multi-communes SeLoger</span>
-            <h2>Recherche SeLoger complète (${uniqueSelogerIds.length} commune${uniqueSelogerIds.length > 1 ? 's' : ''} vérifiée${uniqueSelogerIds.length > 1 ? 's' : ''})</h2>
+    // 3. Cartes Hero : Séparation stricte SeLoger (Ancien) vs SeLoger Neuf (Programmes T2) + Leboncoin filtré
+    const lbcTypeTag = isAncienMode
+      ? 'Ancien uniquement (immo_sell_type=old)'
+      : isBrsTvaMode
+        ? 'Neuf · filtre TVA 5,5 % / BRS'
+        : isNeufMode
+          ? 'Neuf uniquement (immo_sell_type=new)'
+          : 'Ancien + Neuf';
+
+    const firstHeroCardHtml = isNeufMode
+      ? `
+        <article class="search-hero-card">
+          <div class="search-hero-top">
+            <div>
+              <span class="portal-kicker seloger">Programmes Neufs · SeLoger Neuf (T2 ciblé)</span>
+              <h2>SeLoger Neuf — ${isBrsTvaMode ? 'TVA 5,5 % / BRS' : 'VEFA + PTZ 2026'} (${uniqueNeufOps.length} commune${uniqueNeufOps.length > 1 ? 's' : ''})</h2>
+            </div>
+            <span class="tag tag-ok">Extraction T2 + Livraison</span>
           </div>
-          <span class="tag tag-ok">Tri : Plus récentes</span>
-        </div>
 
-        <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
-          Cible directement vos <strong>${ops.length} gares</strong> via les codes géographiques officiels SeLoger (<strong>${esc(budget.envelopeLabel)}</strong>).
-          Idéal pour parcourir les nouveautés puis enregistrer votre alerte SeLoger en 1 clic.
-        </p>
+          <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
+            Séparé de SeLoger Ancien : cible exclusivement <strong>SeLoger Neuf</strong> et extrait automatiquement le <strong>lot T2 (2 pièces)</strong> (prix &amp; surface T2, jamais le Studio d'appel), la <strong>date de livraison</strong>, l'<strong>avancement</strong>, les badges d'<strong>éligibilité</strong> (TVA 5,5 %, BRS, PTZ, LMNP…) et l'<strong>adresse exacte</strong>.
+          </p>
 
-        <div class="search-criteria-tags">
-          <span class="tag tag-neutral">Appartement · Achat</span>
-          <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
-          <span class="tag tag-neutral">≥ ${minM2} m²</span>
-          <span class="tag tag-neutral">2 pièces+ · 1 ch. min</span>
-          ${ops.map((o) => `<span class="tag tag-info">${esc(o.station.name)}</span>`).join('')}
-        </div>
+          <div class="search-criteria-tags">
+            <span class="tag tag-ok">${isBrsTvaMode ? 'Filtre strict : TVA 5,5 % / BRS' : 'Filtre strict : Neuf VEFA / TVA 5,5 % / BRS'}</span>
+            <span class="tag tag-neutral">Lot ciblé : T2 (2 pièces)</span>
+            <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
+          </div>
 
-        <div class="url-preview-box" title="${esc(selogerUrl)}">${esc(selogerUrl)}</div>
+          <div class="search-actions-row" style="flex-wrap:wrap;">
+            ${uniqueNeufOps
+              .slice(0, 6)
+              .map((o) => {
+                const st = o.station;
+                const useTva = isBrsTvaMode && st.has_anru_tva55_or_brs && st.department !== '75';
+                return `<button type="button" class="btn ${o === primaryNeufOp ? 'btn-primary' : 'btn-secondary'} btn-sm" data-hero-neuf-station="${esc(st.id)}">${esc(st.commune)}${useTva ? ' · TVA 5,5 %' : ''}${isAutoCrawl ? ' ⚡' : ' ↗'}</button>`;
+              })
+              .join('')}
+          </div>
+        </article>
+      `
+      : `
+        <article class="search-hero-card">
+          <div class="search-hero-top">
+            <div>
+              <span class="portal-kicker seloger">Biens Anciens · Multi-communes SeLoger</span>
+              <h2>SeLoger Ancien (${uniqueSelogerIds.length} commune${uniqueSelogerIds.length > 1 ? 's' : ''} · hors neuf)</h2>
+            </div>
+            <span class="tag tag-ok">Ancien strict · Plus récentes</span>
+          </div>
 
-        <div class="search-actions-row">
-          <button type="button" class="btn btn-primary" id="btn-open-seloger-hero">${isAutoCrawl ? 'Ouvrir sur SeLoger (collecte auto)' : 'Ouvrir sur SeLoger ↗'}</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-url">Copier l'URL</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-recipe">Copier fiche alerte</button>
-        </div>
-      </article>
+          <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
+            Cible strictement les <strong>biens anciens</strong> (<code>projectTypes=Resale</code> + filtrage extension des programmes neufs) sur vos <strong>${ops.length} gares</strong>. Pour les programmes neufs, sélectionnez <strong>Neuf VEFA + PTZ</strong> ou <strong>SeLoger Neuf</strong> sur les cartes ci-dessous.
+          </p>
+
+          <div class="search-criteria-tags">
+            <span class="tag tag-ok">Ancien uniquement</span>
+            <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
+            <span class="tag tag-neutral">≥ ${minM2} m² · 2 pièces+ (1 ch. min)</span>
+            ${ops.map((o) => `<span class="tag tag-info">${esc(o.station.name)}</span>`).join('')}
+          </div>
+
+          <div class="url-preview-box" title="${esc(selogerAncienUrl)}">${esc(selogerAncienUrl)}</div>
+
+          <div class="search-actions-row">
+            <button type="button" class="btn btn-primary" id="btn-open-seloger-hero">${isAutoCrawl ? 'Collecter sur SeLoger Ancien ⚡' : 'Ouvrir SeLoger Ancien ↗'}</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-url">Copier l'URL</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-seloger-recipe">Copier fiche alerte</button>
+          </div>
+        </article>
+      `;
+
+    $('#search-hero-grid').innerHTML = `
+      ${firstHeroCardHtml}
 
       <article class="search-hero-card lbc-card">
         <div class="search-hero-top">
           <div>
             <span class="portal-kicker leboncoin">Précision GPS · Rayon 1 km autour des gares</span>
-            <h2>Recherche Leboncoin multi-gares (≤ ${walkLimit} min)</h2>
+            <h2>Leboncoin multi-gares (≤ ${walkLimit} min)</h2>
           </div>
           <span class="tag tag-warn">Cercle 1 km GPS</span>
         </div>
 
         <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
-          Contrairement à une recherche par ville entière, ce lien trace un <strong>rayon exact de 1 km autour des coordonnées GPS</strong> de chaque gare sélectionnée (env. 10–12 min à pied), en filtrant les T2/T3 dans votre budget.
+          Trace un <strong>rayon exact de 1 km autour des coordonnées GPS</strong> de chaque gare sélectionnée et applique automatiquement le filtre <strong>${esc(lbcTypeTag)}</strong> côté Leboncoin ET dans l'extension.
         </p>
 
         <div class="search-criteria-tags">
-          <span class="tag tag-neutral">Ventes immo · Appartement</span>
+          <span class="tag tag-ok">${esc(lbcTypeTag)}</span>
           <span class="tag tag-neutral">≤ ${fmtEur(budget.maxPrice)}</span>
-          <span class="tag tag-neutral">≥ ${minM2} m² · 2 pièces+ (1 ch. min)</span>
-          <span class="tag tag-ok">${Math.min(ops.length, 8)} zones GPS 1 km</span>
+          <span class="tag tag-neutral">≥ ${minM2} m² · 2 pièces+</span>
+          <span class="tag tag-info">${Math.min(ops.length, 8)} zones GPS 1 km</span>
         </div>
 
         <div class="url-preview-box" title="${esc(lbcUrl)}">${esc(lbcUrl)}</div>
 
         <div class="search-actions-row">
-          <button type="button" class="btn btn-primary" id="btn-open-lbc-hero">${isAutoCrawl ? 'Ouvrir sur Leboncoin (collecte auto)' : 'Ouvrir sur Leboncoin ↗'}</button>
+          <button type="button" class="btn btn-primary" id="btn-open-lbc-hero">${isAutoCrawl ? 'Collecter sur Leboncoin ⚡' : 'Ouvrir sur Leboncoin ↗'}</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-lbc-url">Copier l'URL</button>
         </div>
       </article>
     `;
 
-    $('#btn-open-seloger-hero').addEventListener('click', () => launchSearchUrl(selogerUrl, 'SeLoger (multi-communes)'));
-    $('#btn-copy-seloger-url').addEventListener('click', () => copyToClipboard(selogerUrl, 'Lien SeLoger copié !'));
-    $('#btn-copy-seloger-recipe').addEventListener('click', () => copyToClipboard(alertRecipe, 'Fiche alerte SeLoger copiée !'));
-    $('#btn-open-lbc-hero').addEventListener('click', () => launchSearchUrl(lbcUrl, 'Leboncoin (rayon 1 km GPS)'));
-    $('#btn-copy-lbc-url').addEventListener('click', () => copyToClipboard(lbcUrl, 'Lien Leboncoin copié !'));
+    if (isNeufMode) {
+      $$('[data-hero-neuf-station]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const op = ops.find((o) => o.station.id === btn.dataset.heroNeufStation);
+          if (!op) return;
+          const st = op.station;
+          const useTva = isBrsTvaMode && st.has_anru_tva55_or_brs && st.department !== '75';
+          const url = useTva ? buildSelogerNeufTva55Url(st) : buildSelogerNeufUrl(st);
+          launchSearchUrl(url, `SeLoger Neuf (${st.commune})`, state.searchMode);
+        });
+      });
+    } else {
+      $('#btn-open-seloger-hero')?.addEventListener('click', () =>
+        launchSearchUrl(selogerAncienUrl, 'SeLoger Ancien (multi-communes)', 'ancien')
+      );
+      $('#btn-copy-seloger-url')?.addEventListener('click', () =>
+        copyToClipboard(selogerAncienUrl, 'Lien SeLoger Ancien copié !')
+      );
+      $('#btn-copy-seloger-recipe')?.addEventListener('click', () =>
+        copyToClipboard(alertRecipe, 'Fiche alerte SeLoger Ancien copiée !')
+      );
+    }
+    $('#btn-open-lbc-hero')?.addEventListener('click', () =>
+      launchSearchUrl(lbcUrl, `Leboncoin (${isAncienMode ? 'Ancien' : isNeufMode ? 'Neuf' : '1 km GPS'})`, state.searchMode)
+    );
+    $('#btn-copy-lbc-url')?.addEventListener('click', () => copyToClipboard(lbcUrl, 'Lien Leboncoin copié !'));
 
-    // 4. Cartes chirurgicales par gare sélectionnée
+    // 4. Cartes chirurgicales par gare sélectionnée (SeLoger Ancien vs SeLoger Neuf bien séparés)
     const actionIcon = isAutoCrawl ? ' ⚡' : ' ↗';
     $('#search-station-cards').innerHTML = ops
       .map((op) => {
@@ -1643,6 +1747,8 @@
         const buyableSummary = op.buyable_m2_brs
           ? `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf · ${op.buyable_m2_brs} m² BRS`
           : `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf`;
+        const showAncienBtn = !isNeufMode;
+        const showNeufBtn = !isAncienMode;
         return `
           <article class="station-search-card">
             <div class="station-search-head">
@@ -1662,17 +1768,25 @@
             </div>
 
             <div class="portal-btn-grid">
-              <button type="button" class="btn-portal primary" data-card-station="${esc(st.id)}" data-card-portal="seloger">
-                <span>SeLoger</span><small>≤ ${fmtEur(budget.maxPrice)}${actionIcon}</small>
-              </button>
+              ${
+                showAncienBtn
+                  ? `<button type="button" class="btn-portal primary" data-card-station="${esc(st.id)}" data-card-portal="seloger">
+                       <span>SeLoger (Ancien)</span><small>≤ ${fmtEur(budget.maxPrice)}${actionIcon}</small>
+                     </button>`
+                  : ''
+              }
+              ${
+                showNeufBtn
+                  ? `<button type="button" class="btn-portal ${isNeufMode ? 'primary' : ''}" data-card-station="${esc(st.id)}" data-card-portal="selogerneuf">
+                       <span>SeLoger Neuf</span><small>${hasTva55 && isBrsTvaMode ? 'T2 · TVA 5,5 %' : 'T2 · VEFA/PTZ'}${actionIcon}</small>
+                     </button>`
+                  : ''
+              }
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="leboncoin">
-                <span>Leboncoin</span><small>1 km GPS${actionIcon}</small>
+                <span>Leboncoin</span><small>${isAncienMode ? 'Ancien · 1 km' : isNeufMode ? 'Neuf · 1 km' : '1 km GPS'}${actionIcon}</small>
               </button>
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="bienici">
-                <span>Bien'ici</span><small>${state.searchMode === 'neuf' || state.searchMode === 'brs_tva' ? 'Neuf' : state.searchMode === 'ancien' ? 'Ancien' : 'T2'}${actionIcon}</small>
-              </button>
-              <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="selogerneuf">
-                <span>SeLoger Neuf</span><small>${hasTva55 ? 'TVA 5,5 %' : 'VEFA + PTZ'}${actionIcon}</small>
+                <span>Bien'ici</span><small>${isNeufMode ? 'Neuf' : isAncienMode ? 'Ancien' : 'T2'}${actionIcon}</small>
               </button>
             </div>
           </article>
@@ -1687,17 +1801,16 @@
         const st = op.station;
         const portal = btn.dataset.cardPortal;
         if (portal === 'seloger') {
-          launchSearchUrl(buildSelogerUrl([op], budget.maxPrice, minM2), `SeLoger (${st.name})`);
+          launchSearchUrl(buildSelogerUrl([op], budget.maxPrice, minM2), `SeLoger Ancien (${st.name})`, 'ancien');
         } else if (portal === 'leboncoin') {
-          launchSearchUrl(buildLeboncoinUrl([op], budget.maxPrice, minM2), `Leboncoin 1 km (${st.name})`);
+          launchSearchUrl(buildLeboncoinUrl([op], budget.maxPrice, minM2, state.searchMode), `Leboncoin 1 km (${st.name})`, state.searchMode);
         } else if (portal === 'bienici') {
-          launchSearchUrl(buildBieniciUrl(st, budget.maxPrice, minM2, state.searchMode), `Bien'ici (${st.name})`);
+          launchSearchUrl(buildBieniciUrl(st, budget.maxPrice, minM2, state.searchMode), `Bien'ici (${st.name})`, state.searchMode);
         } else if (portal === 'selogerneuf') {
-          const url =
-            st.has_anru_tva55_or_brs && st.department !== '75'
-              ? buildSelogerNeufTva55Url(st)
-              : buildSelogerNeufUrl(st);
-          launchSearchUrl(url, `SeLoger Neuf (${st.name})`);
+          const useTva = st.has_anru_tva55_or_brs && st.department !== '75' && (isBrsTvaMode || state.searchMode === 'all');
+          const url = useTva ? buildSelogerNeufTva55Url(st) : buildSelogerNeufUrl(st);
+          const neufBuyType = isBrsTvaMode ? 'brs_tva' : 'neuf';
+          launchSearchUrl(url, `SeLoger Neuf (${st.name})`, neufBuyType);
         }
       });
     });
@@ -1829,6 +1942,7 @@
                 <div class="row-meta" style="margin-top:4px;">
                   ${confidenceBadge(l.geo.confidence)}
                   <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
+                  ${l.delivery_date ? `<span class="tag tag-info">Liv. ${esc(l.delivery_date)}</span>` : ''}
                   ${condMalusTag}
                   ${priceDrop ? `<span class="tag tag-ok">Baisse de prix</span>` : ''}
                 </div>
@@ -1849,7 +1963,7 @@
 
     const active = items.find((l) => l.id === state.selectedListingId);
     if (active) {
-      const detailKey = `${active.id}|${active.updated_at || ''}|${active.price}|${active.status}|${active.property_condition || ''}`;
+      const detailKey = `${active.id}|${active.updated_at || ''}|${active.price}|${active.status}|${active.property_condition || ''}|${active.delivery_date || ''}|${(active.eligibility_tags || []).join(',')}`;
       if (preserveForms && (isEditingForm('#patch-listing-form') || isEditingForm('#resolve-address-form'))) {
         return;
       }
@@ -1906,6 +2020,15 @@
          </div>`
       : '';
 
+    const eligibilityBadges = Array.isArray(l.eligibility_tags) && l.eligibility_tags.length
+      ? l.eligibility_tags
+          .map((t) => {
+            const cls = /tva\s*5|brs|ptz/i.test(t) ? 'tag-ok' : 'tag-info';
+            return `<span class="tag ${cls}">${esc(t)}</span>`;
+          })
+          .join('')
+      : '';
+
     $('#listing-detail').innerHTML = `
       <div class="detail-header">
         <div>
@@ -1920,7 +2043,11 @@
                 : 'Vérifier ≥ 1 chambre'
             }</span>
             ${l.dpe_letter ? `<span class="tag tag-neutral">DPE ${esc(l.dpe_letter)}${l.dpe_kwh ? ` (${l.dpe_kwh} kWh)` : ''}</span>` : ''}
-            ${l.construction_year ? `<span class="tag tag-neutral">Construit en ${esc(l.construction_year)}</span>` : ''}
+            ${l.ges_letter ? `<span class="tag tag-neutral">GES ${esc(l.ges_letter)}</span>` : ''}
+            ${l.delivery_date ? `<span class="tag tag-info">Livraison : ${esc(l.delivery_date)}</span>` : ''}
+            ${l.construction_stage ? `<span class="tag tag-neutral">${esc(l.construction_stage)}</span>` : ''}
+            ${eligibilityBadges}
+            ${l.construction_year && !l.delivery_date ? `<span class="tag tag-neutral">Construit en ${esc(l.construction_year)}</span>` : ''}
             ${l.heating_type ? `<span class="tag tag-neutral">Chauffage : ${esc(l.heating_type)}</span>` : ''}
             ${l.property_condition ? conditionBadge(l.property_condition) : ''}
           </div>
@@ -2292,9 +2419,15 @@
     const neufCharges = tf + copro * 0.75 + mrh + maint * 0.5;
     const tenantTotal = rent + tenantIns;
     const hcsfRatio = Number(state.data?.baremes?.hcsf_max_debt_ratio ?? 0.35);
+    const household = Math.max(1, Number(form.household_size?.value || 1));
+    const minRav =
+      Number(state.data?.baremes?.min_reste_a_vivre_1p ?? 950) +
+      Number(state.data?.baremes?.min_reste_a_vivre_extra_person ?? 400) * Math.max(0, household - 1);
     const hcsfNet = Math.max(0, income * hcsfRatio - existingDebt);
-    const targetTotal = customBudget > 0 ? customBudget : (includeCap ? hcsfNet : hcsfNet + ancienCharges);
-    const maxCreditAncien = Math.max(0, Math.min(hcsfNet, targetTotal - ancienCharges));
+    const ravLimit = Math.max(0, income - existingDebt - ancienCharges - minRav);
+    const bankCap = Math.min(hcsfNet, ravLimit);
+    const targetTotal = customBudget > 0 ? customBudget : (includeCap ? hcsfNet : bankCap + ancienCharges);
+    const maxCreditAncien = Math.max(0, Math.min(bankCap, targetTotal - ancienCharges));
 
     box.innerHTML = `
       <div>
@@ -2710,11 +2843,12 @@
     if (btnDismiss) btnDismiss.classList.toggle('hidden', !isDone);
   }
 
-  async function startAssistedCrawl(url, portalLabel = 'Portail') {
+  async function startAssistedCrawl(url, portalLabel = 'Portail', buyType = null) {
     const maxPagesRaw = $('#crawl-max-pages')?.value;
     const maxPages = maxPagesRaw !== undefined ? Number(maxPagesRaw) : 0;
     const closeWhenDone = Boolean($('#crawl-close-when-done')?.checked ?? true);
     const skipKnown = Boolean($('#crawl-skip-known')?.checked ?? true);
+    const effectiveBuyType = buyType || state.searchMode || 'all';
 
     try {
       const res = await api('/api/crawl/start', {
@@ -2722,6 +2856,7 @@
         body: JSON.stringify({
           url,
           portal: portalLabel,
+          buy_type: effectiveBuyType,
           max_listings: 0,
           max_pages: maxPages,
           close_when_done: closeWhenDone,
@@ -2740,9 +2875,9 @@
     }
   }
 
-  function launchSearchUrl(url, portalLabel) {
+  function launchSearchUrl(url, portalLabel, buyType = null) {
     if (state.searchLaunchMode === 'auto') {
-      startAssistedCrawl(url, portalLabel);
+      startAssistedCrawl(url, portalLabel, buyType);
     } else {
       openPortalUrl(url, portalLabel);
     }
@@ -3038,7 +3173,16 @@
       const minM2 = Math.max(20, Math.round(state.data.profile.min_surface_m2 || 35));
       const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
       const ops = getSelectedSearchOpportunities();
-      launchSearchUrl(buildSelogerUrl(ops, budget.maxPrice, minM2), 'SeLoger (multi-communes)');
+      if (state.searchMode === 'neuf' || state.searchMode === 'brs_tva') {
+        const firstOp = ops[0];
+        if (!firstOp) return;
+        const st = firstOp.station;
+        const useTva = state.searchMode === 'brs_tva' && st.has_anru_tva55_or_brs && st.department !== '75';
+        const url = useTva ? buildSelogerNeufTva55Url(st) : buildSelogerNeufUrl(st);
+        launchSearchUrl(url, `SeLoger Neuf (${st.commune})`, state.searchMode);
+      } else {
+        launchSearchUrl(buildSelogerUrl(ops, budget.maxPrice, minM2), 'SeLoger Ancien (multi-communes)', 'ancien');
+      }
     });
 
     $$('#listings-status-filters .pill').forEach((p) =>

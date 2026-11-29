@@ -61,6 +61,8 @@ pub struct CrawlJob {
     pub id: String,
     pub portal: String,
     pub url: String,
+    #[serde(default)]
+    pub buy_type: Option<String>,
     pub max_listings: usize,
     pub max_pages: usize,
     pub close_when_done: bool,
@@ -1944,6 +1946,8 @@ pub fn extract_heating_from_text(raw: &str) -> Option<String> {
         "type de chauffage",
         "mode de chauffage",
         "systeme de chauffage",
+        "sources d'energie",
+        "source d'energie",
         "chauffage",
         "chaudiere",
         "radiateur",
@@ -2279,6 +2283,161 @@ pub fn extract_monthly_brs_fee_from_text(raw: &str, surface_m2: f64) -> Option<D
     None
 }
 
+fn normalize_eligibility_tag(raw: &str) -> Option<String> {
+    let clean = raw.trim();
+    if clean.is_empty() || clean.chars().count() > 40 {
+        return None;
+    }
+    let low = clean
+        .to_lowercase()
+        .replace(['é', 'è', 'ê'], "e")
+        .replace('à', "a");
+    if low.contains("tva 5,5") || low.contains("tva 5.5") || low.contains("tva reduite") {
+        return Some("TVA 5,5%".to_string());
+    }
+    if low == "brs" || low.contains("bail reel solidaire") {
+        return Some("BRS".to_string());
+    }
+    if low == "ptz" || low.contains("pret a taux zero") {
+        return Some("PTZ".to_string());
+    }
+    if low == "lmnp" {
+        return Some("LMNP".to_string());
+    }
+    if low == "lli" || low.contains("logement locatif intermediaire") {
+        return Some("LLI".to_string());
+    }
+    if low.contains("jeanbrun") {
+        return Some("Jeanbrun".to_string());
+    }
+    if low.contains("pinel") {
+        return Some("Pinel".to_string());
+    }
+    if low.contains("re 2020") || low.contains("re2020") {
+        return Some("RE 2020".to_string());
+    }
+    if low.contains("nf habitat") {
+        return Some("NF Habitat".to_string());
+    }
+    if low.contains("denormandie") {
+        return Some("Denormandie".to_string());
+    }
+    if low.contains("malraux") {
+        return Some("Malraux".to_string());
+    }
+    Some(clean.to_string())
+}
+
+pub fn extract_delivery_date_from_text(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let low = line.to_lowercase();
+        if low.trim_end_matches(':').trim() == "livraison" || low.trim_end_matches(':').trim() == "date de livraison" {
+            if let Some(next) = lines.get(idx + 1) {
+                if next.chars().count() >= 3 && next.chars().count() <= 45 {
+                    return Some((*next).to_string());
+                }
+            }
+        } else if let Some(rest) = low.strip_prefix("livraison").or_else(|| low.strip_prefix("date de livraison")) {
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with(':') || trimmed.starts_with('-') || trimmed.starts_with('–') {
+                if let Some(sep) = line.find([':', '-', '–']) {
+                    let val = line[sep + 1..].trim();
+                    if val.chars().count() >= 3 && val.chars().count() <= 45 {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_construction_stage_from_text(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let low = line.to_lowercase();
+        if low.trim_end_matches(':').trim() == "avancement" {
+            if let Some(next) = lines.get(idx + 1) {
+                if next.chars().count() >= 3 && next.chars().count() <= 45 {
+                    return Some((*next).to_string());
+                }
+            }
+        } else if let Some(rest) = low.strip_prefix("avancement") {
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with(':') || trimmed.starts_with('-') || trimmed.starts_with('–') {
+                if let Some(sep) = line.find([':', '-', '–']) {
+                    let val = line[sep + 1..].trim();
+                    if val.chars().count() >= 3 && val.chars().count() <= 45 {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_eligibility_tags_from_text(raw: &str) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let low = line
+            .to_lowercase()
+            .replace(['é', 'è', 'ê'], "e");
+        let block = if low.trim_end_matches(':').trim() == "eligibilite" || low.trim_end_matches(':').trim() == "dispositifs" {
+            lines
+                .iter()
+                .skip(idx + 1)
+                .take(6)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        } else if let Some(rest) = low.strip_prefix("eligibilite") {
+            if rest.trim_start().starts_with(':') {
+                line.split_once(':').map(|(_, r)| r.to_string()).unwrap_or_default()
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+
+        let low_b = block.to_lowercase().replace(['é', 'è', 'ê'], "e").replace('à', "a");
+        for (needle, label) in [
+            ("tva 5,5", "TVA 5,5%"),
+            ("tva 5.5", "TVA 5,5%"),
+            ("tva reduite", "TVA 5,5%"),
+            ("bail reel solidaire", "BRS"),
+            ("lmnp", "LMNP"),
+            ("jeanbrun", "Jeanbrun"),
+            ("pinel", "Pinel"),
+            ("re 2020", "RE 2020"),
+            ("re2020", "RE 2020"),
+            ("nf habitat", "NF Habitat"),
+            ("denormandie", "Denormandie"),
+            ("malraux", "Malraux"),
+        ] {
+            if low_b.contains(needle) && !tags.iter().any(|t| t == label) {
+                tags.push(label.to_string());
+            }
+        }
+        if contains_ascii_word(&low_b, "brs") && !tags.iter().any(|t| t == "BRS") {
+            tags.push("BRS".to_string());
+        }
+        if contains_ascii_word(&low_b, "ptz") && !tags.iter().any(|t| t == "PTZ") {
+            tags.push("PTZ".to_string());
+        }
+        if contains_ascii_word(&low_b, "lli") && !tags.iter().any(|t| t == "LLI") {
+            tags.push("LLI".to_string());
+        }
+        if !tags.is_empty() {
+            break;
+        }
+    }
+    tags
+}
+
 async fn api_ingest_listing(
     State(state): State<AppState>,
     body: axum::body::Bytes,
@@ -2290,12 +2449,30 @@ async fn api_ingest_listing(
         payload.url = Some(canonicalize_listing_url(u));
     }
 
+    // Normalise les tags d'éligibilité fournis (et complète depuis la description si absents)
+    let mut clean_tags: Vec<String> = Vec::new();
+    for raw_tag in &payload.eligibility_tags {
+        if let Some(norm) = normalize_eligibility_tag(raw_tag) {
+            if !clean_tags.iter().any(|t| t.eq_ignore_ascii_case(&norm)) {
+                clean_tags.push(norm);
+            }
+        }
+    }
+    if clean_tags.is_empty() {
+        if let Some(desc) = payload.description.as_deref() {
+            clean_tags = extract_eligibility_tags_from_text(desc);
+        }
+    }
+    payload.eligibility_tags = clean_tags;
+
     let is_manual = payload.source_portal.eq_ignore_ascii_case("Saisie manuelle");
     if !is_manual {
+        let tags_joined = payload.eligibility_tags.join(" ");
+        let desc_with_tags = format!("{} {}", payload.description.as_deref().unwrap_or(""), tags_joined);
         payload.property_type = infer_property_type_from_text(
             payload.property_type,
             &payload.title,
-            payload.description.as_deref().unwrap_or(""),
+            &desc_with_tags,
             payload.url.as_deref(),
             &payload.source_portal,
             payload.construction_year,
@@ -2350,6 +2527,22 @@ async fn api_ingest_listing(
             payload.construction_year = extract_construction_year_from_text(desc);
         }
         if payload
+            .delivery_date
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            payload.delivery_date = extract_delivery_date_from_text(desc);
+        }
+        if payload
+            .construction_stage
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            payload.construction_stage = extract_construction_stage_from_text(desc);
+        }
+        if payload
             .heating_type
             .as_deref()
             .map(|s| s.trim().is_empty())
@@ -2366,6 +2559,18 @@ async fn api_ingest_listing(
             payload.property_condition = extract_property_condition_from_text(desc);
         }
     }
+    payload.delivery_date = payload
+        .delivery_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    payload.construction_stage = payload
+        .construction_stage
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     if let Some(raw_cond) = payload
         .property_condition
         .as_deref()
@@ -2533,6 +2738,17 @@ async fn api_ingest_listing(
         if prev.property_condition.is_none() && payload.property_condition.is_some() {
             prev.property_condition = payload.property_condition.clone();
         }
+        if prev.delivery_date.is_none() && payload.delivery_date.is_some() {
+            prev.delivery_date = payload.delivery_date.clone();
+        }
+        if prev.construction_stage.is_none() && payload.construction_stage.is_some() {
+            prev.construction_stage = payload.construction_stage.clone();
+        }
+        for tag in &payload.eligibility_tags {
+            if !prev.eligibility_tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                prev.eligibility_tags.push(tag.clone());
+            }
+        }
         if !prev.has_balcony_or_terrace && payload.has_balcony_or_terrace {
             prev.has_balcony_or_terrace = true;
         }
@@ -2611,6 +2827,9 @@ async fn api_ingest_listing(
             construction_year: prev.construction_year,
             heating_type: prev.heating_type.clone(),
             property_condition: prev.property_condition.clone(),
+            delivery_date: prev.delivery_date.clone(),
+            construction_stage: prev.construction_stage.clone(),
+            eligibility_tags: prev.eligibility_tags.clone(),
             has_balcony_or_terrace: prev.has_balcony_or_terrace,
             has_elevator: prev.has_elevator,
             has_parking: prev.has_parking,
@@ -2694,6 +2913,9 @@ async fn api_ingest_listing(
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string),
             property_condition: payload.property_condition.clone(),
+            delivery_date: payload.delivery_date.clone(),
+            construction_stage: payload.construction_stage.clone(),
+            eligibility_tags: payload.eligibility_tags.clone(),
             has_balcony_or_terrace: payload.has_balcony_or_terrace,
             has_elevator: payload.has_elevator,
             has_parking: payload.has_parking,
@@ -2918,6 +3140,35 @@ async fn api_reclassify_all_listings(
                     changed = true;
                 }
             }
+            if listing
+                .delivery_date
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                if let Some(deliv) = extract_delivery_date_from_text(desc) {
+                    listing.delivery_date = Some(deliv);
+                    changed = true;
+                }
+            }
+            if listing
+                .construction_stage
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                if let Some(stage) = extract_construction_stage_from_text(desc) {
+                    listing.construction_stage = Some(stage);
+                    changed = true;
+                }
+            }
+            if listing.eligibility_tags.is_empty() {
+                let tags = extract_eligibility_tags_from_text(desc);
+                if !tags.is_empty() {
+                    listing.eligibility_tags = tags;
+                    changed = true;
+                }
+            }
         }
 
         // Recalcule la validation "1 chambre minimum" (permet de valider les 2 chambres / T3 existants)
@@ -2945,6 +3196,9 @@ async fn api_reclassify_all_listings(
             construction_year: listing.construction_year,
             heating_type: listing.heating_type.clone(),
             property_condition: listing.property_condition.clone(),
+            delivery_date: listing.delivery_date.clone(),
+            construction_stage: listing.construction_stage.clone(),
+            eligibility_tags: listing.eligibility_tags.clone(),
             has_balcony_or_terrace: listing.has_balcony_or_terrace,
             has_elevator: listing.has_elevator,
             has_parking: listing.has_parking,
@@ -3247,6 +3501,9 @@ async fn api_resolve_listing_address(
         construction_year: listing.construction_year,
         heating_type: listing.heating_type.clone(),
         property_condition: listing.property_condition.clone(),
+        delivery_date: listing.delivery_date.clone(),
+        construction_stage: listing.construction_stage.clone(),
+        eligibility_tags: listing.eligibility_tags.clone(),
         has_balcony_or_terrace: listing.has_balcony_or_terrace,
         has_elevator: listing.has_elevator,
         has_parking: listing.has_parking,
@@ -5169,6 +5426,8 @@ async fn api_extension_download_zip(
 struct CrawlStartRequest {
     url: String,
     portal: Option<String>,
+    #[serde(default)]
+    buy_type: Option<String>,
     max_listings: Option<usize>,
     max_pages: Option<usize>,
     close_when_done: Option<bool>,
@@ -5340,6 +5599,18 @@ async fn api_crawl_start(
         .portal
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Portail".to_string());
+    let buy_type = match req
+        .buy_type
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("ancien") => Some("ancien".to_string()),
+        Some("neuf") => Some("neuf".to_string()),
+        Some("brs_tva") | Some("tva55") | Some("brs") => Some("brs_tva".to_string()),
+        _ => Some("all".to_string()),
+    };
 
     let job = {
         let mut jobs = state.crawl_jobs.write().await;
@@ -5370,6 +5641,7 @@ async fn api_crawl_start(
             id: job_id.clone(),
             portal: portal.clone(),
             url: clean_url,
+            buy_type,
             max_listings,
             max_pages,
             close_when_done: req.close_when_done.unwrap_or(true),
