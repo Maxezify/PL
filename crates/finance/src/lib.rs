@@ -410,8 +410,9 @@ pub fn compute_action_logement_max(
             return (
                 Decimal::ZERO,
                 Some(format!(
-                    "Prêt Action Logement non retenu : RFR N-2 ({:.0} €) supérieur au plafond PLI Zone A 2026 ({:.0} €).",
-                    rfr, pli_cap
+                    "Prêt Action Logement non retenu : RFR N-2 ({} €) supérieur au plafond PLI Zone A 2026 ({} €).",
+                    fmt_amount(rfr),
+                    fmt_amount(pli_cap)
                 )),
             );
         }
@@ -509,14 +510,16 @@ pub fn compute_ptz_2026(
             deferment_months: 0,
             repayment_months: 0,
             reason: Some(format!(
-                "RFR retenu ({:.0} €) supérieur au plafond PTZ Zone A ({:.0} €).",
-                rfr_retained,
-                dec!(49000) * coeff
+                "RFR retenu ({} €) supérieur au plafond PTZ Zone A ({} €).",
+                fmt_amount(rfr_retained),
+                fmt_amount(dec!(49000) * coeff)
             )),
         };
     };
 
-    let op_cap = dec!(150000) * coeff;
+    // Plafond du coût de l'opération (zone A bis / A) : 150 000 € × coefficient familial, BLOQUÉ à 5 personnes
+    // et plus (360 000 €) — le coefficient jusqu'à 3,3 ne vaut que pour les plafonds de ressources.
+    let op_cap = dec!(150000) * family_coeff(profile.household_size.min(5));
     let eligible_base = purchase_price.min(op_cap);
     let max_amount = round2(eligible_base * quotite);
 
@@ -1513,7 +1516,10 @@ pub fn compute_envelope(
     let (title, subtitle, is_neuf) = match kind {
         EnvelopeKind::AncienPrimo => (
             "Ancien (Primo-accédant)".to_string(),
-            "Frais de notaire DMTO maintenus à 5,81 % (exonéré hausse 2025-2028)".to_string(),
+            format!(
+                "Frais de notaire DMTO maintenus à {} % (exonéré hausse 2025-2028)",
+                fmt_pct(baremes.dmto_ancien_primo_pct, 2)
+            ),
             false,
         ),
         EnvelopeKind::NeufVefa => (
@@ -1541,8 +1547,9 @@ pub fn compute_envelope(
             Some(rfr) if rfr > cap => {
                 eligible = false;
                 ineligibility_reason = Some(format!(
-                    "RFR N-2 ({:.0} €) au-dessus du plafond Zone A 2026 ({:.0} €).",
-                    rfr, cap
+                    "RFR N-2 ({} €) au-dessus du plafond Zone A 2026 ({} €).",
+                    fmt_amount(rfr),
+                    fmt_amount(cap)
                 ));
             }
             None => {
@@ -2065,8 +2072,10 @@ fn compute_property_plan_with_schedule(
                     "TVA 5,5 % (ANRU)"
                 };
                 warnings.push(format!(
-                    "Non éligible {} : votre RFR N-2 ({:.0} €) dépasse le plafond réglementaire Zone A 2026 ({:.0} €).",
-                    label, rfr, cap
+                    "Non éligible {} : votre RFR N-2 ({} €) dépasse le plafond réglementaire Zone A 2026 ({} €).",
+                    label,
+                    fmt_amount(rfr),
+                    fmt_amount(cap)
                 ));
             }
             None => {
@@ -2088,13 +2097,16 @@ fn compute_property_plan_with_schedule(
             let price_ht_m2 = round2((listing.price / dec!(1.055)) / surf_dec);
             if price_ht_m2 > baremes.brs_price_cap_ht_m2_zone_abis {
                 warnings.push(format!(
-                    "Prix HT/m² ({:.0} €/m²) supérieur au plafond réglementaire Zone A bis ({:.0} € HT/m²) : vérifiez si annexes/parking majorent la surface utile.",
-                    price_ht_m2, baremes.brs_price_cap_ht_m2_zone_abis
+                    "Prix HT/m² ({} €/m²) supérieur au plafond réglementaire Zone A bis ({} € HT/m²) : vérifiez si annexes/parking majorent la surface utile.",
+                    fmt_amount(price_ht_m2),
+                    fmt_amount(baremes.brs_price_cap_ht_m2_zone_abis)
                 ));
             } else if price_ht_m2 > baremes.brs_price_cap_ht_m2_zone_a {
                 warnings.push(format!(
-                    "Prix HT/m² ({:.0} €/m²) supérieur au plafond Zone A ({:.0} € HT/m², OK uniquement si commune en Zone A bis ≤ {:.0} € HT/m² ou surfaces annexes).",
-                    price_ht_m2, baremes.brs_price_cap_ht_m2_zone_a, baremes.brs_price_cap_ht_m2_zone_abis
+                    "Prix HT/m² ({} €/m²) supérieur au plafond Zone A ({} € HT/m², OK uniquement si commune en Zone A bis ≤ {} € HT/m² ou surfaces annexes).",
+                    fmt_amount(price_ht_m2),
+                    fmt_amount(baremes.brs_price_cap_ht_m2_zone_a),
+                    fmt_amount(baremes.brs_price_cap_ht_m2_zone_abis)
                 ));
             }
         }
@@ -2111,8 +2123,9 @@ fn compute_property_plan_with_schedule(
         && total_monthly_housing + profile.existing_monthly_debt <= hcsf_limit_exact;
     if !hcsf_ok {
         warnings.push(format!(
-            "Taux d'endettement bancaire HCSF ({:.1} %) supérieur au plafond légal ({:.0} %).",
-            debt_ratio_pct, hcsf_pct
+            "Taux d'endettement bancaire HCSF ({} %) supérieur au plafond légal ({} %).",
+            fmt_pct(debt_ratio_pct, 2),
+            fmt_pct(hcsf_pct, 0)
         ));
     }
 
@@ -2123,8 +2136,10 @@ fn compute_property_plan_with_schedule(
     let budget_ok = if let Some(max_b) = custom_budget {
         if total_monthly_housing > max_b {
             warnings.push(format!(
-                "Coût réel propriétaire ({:.0} €/mois dont {:.0} € de charges) supérieur à votre budget logement tout compris ({:.0} €/mois).",
-                total_monthly_housing, total_owner_charges_monthly, max_b
+                "Coût réel propriétaire ({} €/mois dont {} € de charges) supérieur à votre budget logement tout compris ({} €/mois).",
+                fmt_amount(total_monthly_housing),
+                fmt_amount(total_owner_charges_monthly),
+                fmt_amount(max_b)
             ));
             false
         } else {
@@ -2133,12 +2148,12 @@ fn compute_property_plan_with_schedule(
     } else if profile.include_owner_charges_in_capacity {
         if !total_effort_ok {
             warnings.push(format!(
-                "Accepté HCSF banque ({:.1} %), MAIS effort réel propriétaire tout compris = {:.1} % ({:.0} €/mois dont {:.0} € de charges TF/copro/MRH/entretien > seuil prudent {:.0} %).",
-                debt_ratio_pct,
-                total_effort_ratio_pct,
-                total_monthly_housing,
-                total_owner_charges_monthly,
-                hcsf_pct
+                "Accepté HCSF banque ({} %), MAIS effort réel propriétaire tout compris = {} % ({} €/mois dont {} € de charges TF/copro/MRH/entretien > seuil prudent {} %).",
+                fmt_pct(debt_ratio_pct, 1),
+                fmt_pct(total_effort_ratio_pct, 2),
+                fmt_amount(total_monthly_housing),
+                fmt_amount(total_owner_charges_monthly),
+                fmt_pct(hcsf_pct, 0)
             ));
             false
         } else {
@@ -2147,8 +2162,10 @@ fn compute_property_plan_with_schedule(
     } else {
         if total_effort_ratio_pct > dec!(42) {
             warnings.push(format!(
-                "Attention : effort logement réel tout compris élevé ({:.1} %, soit {:.0} €/mois avec {:.0} € de charges propriétaire).",
-                total_effort_ratio_pct, total_monthly_housing, total_owner_charges_monthly
+                "Attention : effort logement réel tout compris élevé ({} %, soit {} €/mois avec {} € de charges propriétaire).",
+                fmt_pct(total_effort_ratio_pct, 1),
+                fmt_amount(total_monthly_housing),
+                fmt_amount(total_owner_charges_monthly)
             ));
         }
         true
@@ -2156,27 +2173,31 @@ fn compute_property_plan_with_schedule(
 
     if reste_a_vivre < min_rav {
         warnings.push(format!(
-            "Reste à vivre réel après charges propriétaire ({:.0} €) inférieur au repère Île-de-France ({:.0} €).",
-            reste_a_vivre, min_rav
+            "Reste à vivre réel après impôt et charges propriétaire ({} €) inférieur au repère Île-de-France ({} €).",
+            fmt_amount(reste_a_vivre),
+            fmt_amount(min_rav)
         ));
     }
     if saut_de_charge > dec!(300) {
         warnings.push(format!(
-            "Saut de charge réel élevé : +{:.0} €/mois tout compris par rapport à votre budget locataire actuel ({:.0} €/mois).",
-            saut_de_charge, current_tenant_cost
+            "Saut de charge réel élevé : +{} €/mois tout compris par rapport à votre budget locataire actuel ({} €/mois).",
+            fmt_amount(saut_de_charge),
+            fmt_amount(current_tenant_cost)
         ));
     }
     if !usury_ok {
         if principal_taeg_pct > usury_cap && taeg_pct <= usury_cap {
             warnings.push(format!(
-                "TAEG du Prêt Principal LBP seul ({:.2} %) supérieur au taux d'usure ({:.2} %, Art. L314-6) malgré un TAEG global de {:.2} % : passez en délégation d'assurance.",
-                principal_taeg_pct, usury_cap, taeg_pct
+                "TAEG du Prêt Principal LBP seul ({} %) supérieur au taux d'usure ({} %, Art. L314-6) malgré un TAEG global de {} % : passez en délégation d'assurance.",
+                fmt_pct(principal_taeg_pct, 2),
+                fmt_pct(usury_cap, 2),
+                fmt_pct(taeg_pct, 2)
             ));
         } else {
             warnings.push(format!(
-                "TAEG estimé ({:.2} %) supérieur au taux d'usure ({:.2} %) : passez en délégation d'assurance.",
-                taeg_pct.max(principal_taeg_pct),
-                usury_cap
+                "TAEG estimé ({} %) supérieur au taux d'usure ({} %) : passez en délégation d'assurance.",
+                fmt_pct(taeg_pct.max(principal_taeg_pct), 2),
+                fmt_pct(usury_cap, 2)
             ));
         }
     }
@@ -2188,8 +2209,9 @@ fn compute_property_plan_with_schedule(
     }
     if brs_fee_is_estimated && monthly_brs_fee > Decimal::ZERO {
         warnings.push(format!(
-            "Redevance foncière BRS estimée à {:.0} €/mois (~2 €/m²/mois × {:.0} m²) : confirmez le barème OFS exact.",
-            monthly_brs_fee, listing.surface_m2
+            "Redevance foncière BRS estimée à {} €/mois (~2 €/m²/mois × {:.0} m²) : confirmez le barème OFS exact.",
+            fmt_amount(monthly_brs_fee),
+            listing.surface_m2
         ));
     }
 
@@ -2206,9 +2228,9 @@ fn compute_property_plan_with_schedule(
     if let Some(mo_en) = monthly_energy_cost {
         if mo_en >= dec!(108) {
             warnings.push(format!(
-                "Facture énergétique DPE élevée (~{:.0} €/mois, soit ~{:.0} €/an) : vérifier si le chauffage est collectif (inclus dans la copro) ou individuel.",
-                mo_en,
-                mo_en * dec!(12)
+                "Facture énergétique DPE élevée (~{} €/mois, soit ~{} €/an) : vérifier si le chauffage est collectif (inclus dans la copro) ou individuel.",
+                fmt_amount(mo_en),
+                fmt_amount(mo_en * dec!(12))
             ));
         }
     }
@@ -2276,12 +2298,12 @@ mod tests {
         // Vérification exacte contre barème officiel Légifrance 2026 : 300 000 € -> 2 794,25 € HT / 3 353,10 € TTC
         let res = compute_notary_fees(dec!(300000), false, true, &baremes);
         assert_eq!(res.emoluments_ttc, dec!(3353.10));
-        // DMTO primo = 5,81 % × 300 000 = 17 430 €
-        assert_eq!(res.taxes, dec!(17430.00));
+        // DMTO primo = 4,50 % (département) + 1,20 % (commune) + 2,37 % × 4,50 % (frais d'assiette) = 5,80665 %
+        assert_eq!(res.taxes, dec!(17419.95));
         assert_eq!(res.csi, dec!(300.00));
-        // Non-primo subit la hausse à 6,32 %
+        // Non-primo subit la hausse : 5,00 % + 1,20 % + 2,37 % × 5,00 % = 6,3185 %
         let res_non_primo = compute_notary_fees(dec!(300000), false, false, &baremes);
-        assert_eq!(res_non_primo.taxes, dec!(18960.00));
+        assert_eq!(res_non_primo.taxes, dec!(18955.50));
         assert!(res.total < res_non_primo.total);
     }
 
@@ -2309,6 +2331,38 @@ mod tests {
         assert_eq!(ptz4.tranche, Some(4));
         assert_eq!(ptz4.max_amount, dec!(30000.00));
         assert_eq!(ptz4.deferment_months, 0);
+    }
+
+    /// F5 (audit) : le coût d'opération PTZ est plafonné à 360 000 € dès 5 personnes (PTZ max 180 000 € en tranche 1).
+    #[test]
+    fn ptz_operation_cost_cap_stops_at_five_persons() {
+        let mut p = BorrowerProfile::default();
+        p.rfr_n_minus_2 = Some(dec!(20000));
+        // Prix choisis au-dessus du plafond d'opération mais sous le seuil « coût / 9 » de la tranche 1
+        for (household, price, expected_max) in [
+            (1u8, dec!(220000), dec!(75000.00)),
+            (4, dec!(450000), dec!(157500.00)),
+            (5, dec!(450000), dec!(180000.00)),
+            (6, dec!(500000), dec!(180000.00)),
+            (8, dec!(500000), dec!(180000.00)),
+        ] {
+            p.household_size = household;
+            let r = compute_ptz_2026(&p, price, EnvelopeKind::NeufVefa);
+            assert_eq!(r.tranche, Some(1), "{} personnes", household);
+            assert_eq!(r.max_amount, expected_max, "{} personnes", household);
+        }
+    }
+
+    #[test]
+    fn display_helpers_round_instead_of_truncating() {
+        assert_eq!(fmt_amount(dec!(1249.99)), "1\u{202F}250");
+        assert_eq!(fmt_amount(dec!(2.5)), "3");
+        assert_eq!(fmt_amount(dec!(-40.4)), "-40");
+        assert_eq!(fmt_amount(dec!(999.4)), "999");
+        assert_eq!(fmt_pct(dec!(35.06), 1), "35,1");
+        assert_eq!(fmt_pct(dec!(5.4), 2), "5,40");
+        assert_eq!(fmt_pct(dec!(35), 0), "35");
+        assert_eq!(fmt_pct(dec!(5.80665), 2), "5,81");
     }
 
     #[test]

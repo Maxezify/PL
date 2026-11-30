@@ -5,23 +5,30 @@ use maxence_immo_domain::{
 use rust_decimal::Decimal;
 
 fn fmt_eur(v: Decimal) -> String {
-    let rounded = v.round_dp(0);
-    let s = rounded.to_string();
-    let neg = s.starts_with('-');
-    let digits = if neg { &s[1..] } else { &s[..] };
-    let mut out = String::new();
-    for (i, ch) in digits.chars().rev().enumerate() {
-        if i > 0 && i % 3 == 0 {
-            out.push('\u{202F}');
-        }
-        out.push(ch);
-    }
-    let formatted: String = out.chars().rev().collect();
-    if neg {
-        format!("-{} €", formatted)
+    format!("{} €", crate::fmt_amount(v))
+}
+
+/// Montant signé (« +250 € », « -40 € ») arrondi à l'euro, sans troncature.
+fn fmt_eur_signed(v: Decimal) -> String {
+    if v > Decimal::ZERO && !crate::fmt_amount(v).starts_with('0') {
+        format!("+{}", fmt_eur(v))
     } else {
-        format!("{} €", formatted)
+        fmt_eur(v)
     }
+}
+
+/// Durée d'une ligne de prêt (« 25 ans », « 12 ans et 6 mois ») sans troncature des mois.
+fn fmt_duration_months(months: u16) -> String {
+    let (y, m) = (months / 12, months % 12);
+    match (y, m) {
+        (_, 0) => format!("{} ans", y),
+        (0, _) => format!("{} mois", m),
+        _ => format!("{} ans et {} mois", y, m),
+    }
+}
+
+fn pct(v: Decimal, dp: u32) -> String {
+    crate::fmt_pct(v, dp)
 }
 
 fn esc(s: &str) -> String {
@@ -61,8 +68,8 @@ pub fn render_feasibility_dossier_html(
                 <td class='num'>{}</td>
                 <td class='num'>{}</td>
                 <td class='num'>{} / m<br><small>+ {} ch. proprio</small></td>
-                <td class='num'><strong>{} / m</strong><br><small>saut {:+.0} €</small></td>
-                <td class='num'>{:.1} %<br><small>réel {:.1} %</small></td>
+                <td class='num'><strong>{} / m</strong><br><small>saut {}</small></td>
+                <td class='num'>{} %<br><small>réel {} %</small></td>
             </tr>",
             esc(&env.title),
             esc(&env.subtitle),
@@ -74,9 +81,9 @@ pub fn render_feasibility_dossier_html(
             fmt_eur(env.monthly_loan_payment + env.estimated_brs_fee),
             fmt_eur(env.estimated_owner_charges_monthly),
             fmt_eur(env.total_monthly_owner_cost),
-            env.saut_de_charge,
-            env.debt_ratio_pct,
-            env.total_effort_ratio_pct
+            fmt_eur_signed(env.saut_de_charge),
+            pct(env.debt_ratio_pct, 1),
+            pct(env.total_effort_ratio_pct, 1)
         ));
     }
 
@@ -84,11 +91,11 @@ pub fn render_feasibility_dossier_html(
         let mut lines_html = String::new();
         for l in &plan.loan_lines {
             lines_html.push_str(&format!(
-                "<tr><td>{}</td><td class='num'>{}</td><td class='num'>{:.2} %</td><td class='num'>{} ans</td><td class='num'>{}</td></tr>",
+                "<tr><td>{}</td><td class='num'>{}</td><td class='num'>{} %</td><td class='num'>{}</td><td class='num'>{}</td></tr>",
                 esc(&l.label),
                 fmt_eur(l.principal),
-                l.nominal_rate_pct,
-                l.duration_months / 12,
+                pct(l.nominal_rate_pct, 2),
+                fmt_duration_months(l.duration_months),
                 fmt_eur(l.initial_monthly_payment)
             ));
         }
@@ -144,7 +151,7 @@ pub fn render_feasibility_dossier_html(
         let principal_taeg_note = if plan.principal_taeg_pct > Decimal::ZERO
             && (plan.principal_taeg_pct - plan.taeg_pct).abs() >= rust_decimal_macros::dec!(0.05)
         {
-            format!(" (Prêt LBP seul : {:.2} %)", plan.principal_taeg_pct)
+            format!(" (Prêt LBP seul : {} %)", pct(plan.principal_taeg_pct, 2))
         } else {
             String::new()
         };
@@ -174,10 +181,10 @@ pub fn render_feasibility_dossier_html(
                     <div class='kpi'><span>Mensualité crédit{}</span><strong>{} / mois</strong></div>
                     <div class='kpi'><span>Charges propriétaire</span><strong>{} / mois</strong></div>
                     <div class='kpi'><span>Coût mensuel TOUT COMPRIS</span><strong>{} / mois</strong></div>
-                    <div class='kpi'><span>HCSF / Effort réel</span><strong>{:.1} % / {:.1} %</strong></div>
+                    <div class='kpi'><span>HCSF / Effort réel</span><strong>{} % / {} %</strong></div>
                 </div>
-                <p style='font-size:12px;color:#526275;margin:-8px 0 6px;'>Détail charges mensuelles : {}Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{:+.0} €/mois</strong>{}.</p>
-                <p style='font-size:12px;color:#526275;margin:0 0 12px;'>TAEG global estimé : <strong>{:.2} %</strong>{} ({}) · Économie délégation Loi Lemoine : <strong>{}</strong> ({}/mois).</p>
+                <p style='font-size:12px;color:#526275;margin:-8px 0 6px;'>Détail charges mensuelles : {}Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{}/mois</strong>{}.</p>
+                <p style='font-size:12px;color:#526275;margin:0 0 12px;'>TAEG global estimé : <strong>{} %</strong>{} ({}) · Économie délégation Loi Lemoine : <strong>{}</strong> ({}/mois).</p>
                 {}
                 <table>
                     <thead><tr><th>Ligne de financement</th><th class='num'>Capital</th><th class='num'>Taux</th><th class='num'>Durée</th><th class='num'>Échéance init.</th></tr></thead>
@@ -204,17 +211,17 @@ pub fn render_feasibility_dossier_html(
             fmt_eur(plan.monthly_credit_with_insurance + plan.monthly_brs_fee),
             fmt_eur(plan.total_owner_charges_monthly),
             fmt_eur(plan.total_monthly_housing_cost),
-            plan.debt_ratio_pct,
-            plan.total_effort_ratio_pct,
+            pct(plan.debt_ratio_pct, 1),
+            pct(plan.total_effort_ratio_pct, 1),
             brs_note,
             fmt_eur(plan.monthly_property_tax),
             fmt_eur(plan.monthly_copro_charges),
             fmt_eur(plan.monthly_home_insurance),
             fmt_eur(plan.monthly_maintenance),
             fmt_eur(plan.reste_a_vivre),
-            plan.saut_de_charge,
+            fmt_eur_signed(plan.saut_de_charge),
             energy_note,
-            plan.taeg_pct,
+            pct(plan.taeg_pct, 2),
             principal_taeg_note,
             if plan.usury_ok { "usure OK" } else { "usure dépassée" },
             fmt_eur(plan.delegation_total_savings),
@@ -305,7 +312,7 @@ pub fn render_feasibility_dossier_html(
       <div class="kpi"><span>Épargne totale</span><strong>{}</strong></div>
       <div class="kpi"><span>Épargne de précaution conservée</span><strong>{}</strong></div>
       <div class="kpi"><span>Apport personnel mobilisable</span><strong>{}</strong></div>
-      <div class="kpi"><span>Hypothèse LBP ({} ans)</span><strong>{:.2} % + {:.2} % ass.</strong></div>
+      <div class="kpi"><span>Hypothèse LBP ({} ans)</span><strong>{} % + {} % ass.</strong></div>
     </div>
     <p style="font-size:12px;color:#526275;margin:-6px 0 12px;">Ventilation des charges propriétaire intégrées dans le budget : Taxe foncière {} · Copropriété {} (ancien) · Assurance habitation MRH {} · Provision entretien/travaux {}.</p>
   </section>
@@ -366,8 +373,8 @@ pub fn render_feasibility_dossier_html(
         fmt_eur(profile.safety_cushion),
         fmt_eur(down_payment),
         profile.target_duration_years,
-        profile.lbp_nominal_rate_pct,
-        profile.insurance_rate_pct,
+        pct(profile.lbp_nominal_rate_pct, 2),
+        pct(profile.insurance_rate_pct, 2),
         fmt_eur(profile.owner_property_tax_monthly),
         fmt_eur(profile.owner_copro_charges_monthly),
         fmt_eur(profile.owner_home_insurance_monthly),

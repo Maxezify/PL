@@ -10,8 +10,8 @@
   ],
   "baremes": {
     "hcsf_max_debt_ratio": "0.35",
-    "dmto_ancien_primo_pct": "5.81",
-    "dmto_ancien_standard_pct": "6.32",
+    "dmto_ancien_primo_pct": "5.80665",
+    "dmto_ancien_standard_pct": "6.3185",
     "tpf_neuf_pct": "0.715",
     "notary_debours_eur": "1200",
     "usury_under_10y_pct": "4.09",

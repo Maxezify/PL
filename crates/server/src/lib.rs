@@ -649,6 +649,9 @@ async fn api_update_profile(
     State(state): State<AppState>,
     Json(mut profile): Json<BorrowerProfile>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    profile
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Profil refusé : {}", e)))?;
     profile.updated_at = Utc::now();
     state.storage.save_profile(&profile).map_err(internal_err)?;
     state.invalidate_calc_cache();
@@ -667,6 +670,9 @@ async fn api_update_baremes(
     State(state): State<AppState>,
     Json(baremes): Json<Baremes2026>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    baremes
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Barèmes refusés : {}", e)))?;
     state.storage.save_baremes(&baremes).map_err(internal_err)?;
     state.invalidate_calc_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
@@ -3697,6 +3703,18 @@ async fn api_import_backup(
     State(state): State<AppState>,
     Json(bundle): Json<BackupBundle>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    bundle.profile.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Sauvegarde refusée (profil) : {}", e),
+        )
+    })?;
+    bundle.baremes.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Sauvegarde refusée (barèmes) : {}", e),
+        )
+    })?;
     state.storage.import_backup(&bundle).map_err(internal_err)?;
     state.invalidate_stations_cache();
     state.recalculate_all_listings().map_err(internal_err)?;

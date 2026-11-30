@@ -159,15 +159,135 @@ impl Default for BorrowerProfile {
     }
 }
 
+/// Accumulateur de contrôles de bornes, avec des messages lisibles par l'utilisateur.
+struct Checks(Vec<String>);
+
+impl Checks {
+    fn range(&mut self, label: &str, v: Decimal, min: Decimal, max: Decimal) {
+        if v < min || v > max {
+            self.0.push(format!("{} doit être compris entre {} et {} (reçu : {}).", label, min, max, v));
+        }
+    }
+    fn positive_max(&mut self, label: &str, v: Decimal, max: Decimal) {
+        if v <= Decimal::ZERO || v > max {
+            self.0.push(format!("{} doit être strictement positif et au plus {} (reçu : {}).", label, max, v));
+        }
+    }
+    fn range_f64(&mut self, label: &str, v: f64, min: f64, max: f64) {
+        if !v.is_finite() || v < min || v > max {
+            self.0.push(format!("{} doit être compris entre {} et {} (reçu : {}).", label, min, max, v));
+        }
+    }
+    fn range_int(&mut self, label: &str, v: i64, min: i64, max: i64) {
+        if v < min || v > max {
+            self.0.push(format!("{} doit être compris entre {} et {} (reçu : {}).", label, min, max, v));
+        }
+    }
+    fn finish(self) -> Result<(), String> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(self.0.join(" "))
+        }
+    }
+}
+
+const MAX_MONTHLY_EUR: Decimal = dec!(1_000_000);
+const MAX_STOCK_EUR: Decimal = dec!(100_000_000);
+
+impl BorrowerProfile {
+    /// Refuse les profils incohérents (valeurs négatives, taux absurdes…) AVANT tout calcul :
+    /// sans ce contrôle, un taux de -5 % produisait des enveloppes « conformes » avec un TAEG de 0 %.
+    pub fn validate(&self) -> Result<(), String> {
+        let z = Decimal::ZERO;
+        let mut c = Checks(Vec::new());
+        if self.display_name.chars().count() > 200 {
+            c.0.push("Le nom affiché ne doit pas dépasser 200 caractères.".to_string());
+        }
+        c.range("Le revenu mensuel net avant impôt", self.monthly_net_before_tax, z, MAX_MONTHLY_EUR);
+        c.range("L'impôt mensuel prélevé à la source", self.monthly_income_tax, z, self.monthly_net_before_tax.max(z));
+        c.range("Les crédits en cours", self.existing_monthly_debt, z, MAX_MONTHLY_EUR);
+        c.range("Le loyer actuel", self.current_rent, z, MAX_MONTHLY_EUR);
+        c.range("L'assurance habitation locataire", self.current_tenant_insurance_monthly, z, MAX_MONTHLY_EUR);
+        c.range("La taxe foncière mensuelle", self.owner_property_tax_monthly, z, MAX_MONTHLY_EUR);
+        c.range("Les charges de copropriété", self.owner_copro_charges_monthly, z, MAX_MONTHLY_EUR);
+        c.range("L'assurance habitation propriétaire", self.owner_home_insurance_monthly, z, MAX_MONTHLY_EUR);
+        c.range("La provision d'entretien", self.owner_maintenance_monthly, z, MAX_MONTHLY_EUR);
+        if let Some(b) = self.max_total_housing_budget_monthly {
+            c.range("Le budget logement tout compris", b, z, MAX_MONTHLY_EUR);
+        }
+        c.range("L'épargne totale", self.total_savings, z, MAX_STOCK_EUR);
+        c.range("L'épargne de précaution", self.safety_cushion, z, MAX_STOCK_EUR);
+        c.range_int("Le nombre d'occupants", self.household_size as i64, 1, 12);
+        if let Some(rfr) = self.rfr_n_minus_2 {
+            c.range("Le RFR N-2", rfr, z, MAX_STOCK_EUR);
+        }
+        c.range_int("La durée du prêt (ans)", self.target_duration_years as i64, 10, 25);
+        c.positive_max("Le taux nominal LBP (%)", self.lbp_nominal_rate_pct, dec!(20));
+        c.range("Le taux d'assurance emprunteur (%)", self.insurance_rate_pct, z, dec!(3));
+        c.range("Le taux de délégation d'assurance (%)", self.delegation_insurance_rate_pct, z, dec!(3));
+        c.range("Les frais de dossier LBP", self.lbp_dossier_fees, z, dec!(20000));
+        c.range_f64("La vitesse de marche (km/h)", self.walking_speed_kmh, 2.0, 8.0);
+        c.range_int("Le temps de marche maximal (min)", self.max_walk_minutes as i64, 1, 60);
+        c.range_f64("La surface minimale (m²)", self.min_surface_m2, 9.0, 300.0);
+        c.finish()
+    }
+}
+
+impl Baremes2026 {
+    /// Refuse les barèmes hors de toute plausibilité (saisie manuelle, import de sauvegarde ou synchronisation en ligne).
+    pub fn validate(&self) -> Result<(), String> {
+        let z = Decimal::ZERO;
+        let mut c = Checks(Vec::new());
+        c.positive_max("Le ratio HCSF", self.hcsf_max_debt_ratio, Decimal::ONE);
+        c.positive_max("Le taux DMTO primo-accédant (%)", self.dmto_ancien_primo_pct, dec!(20));
+        c.positive_max("Le taux DMTO standard (%)", self.dmto_ancien_standard_pct, dec!(20));
+        c.positive_max("La taxe de publicité foncière neuf (%)", self.tpf_neuf_pct, dec!(10));
+        c.range("Les débours notariaux", self.notary_debours_eur, z, dec!(50000));
+        c.positive_max("Le taux d'usure < 10 ans (%)", self.usury_under_10y_pct, dec!(30));
+        c.positive_max("Le taux d'usure 10 à 20 ans (%)", self.usury_10_to_20y_pct, dec!(30));
+        c.positive_max("Le taux d'usure ≥ 20 ans (%)", self.usury_20y_plus_pct, dec!(30));
+        c.range("Le taux effectif moyen ≥ 20 ans (%)", self.bdf_avg_rate_20y_plus_pct, z, dec!(30));
+        for (label, v) in [
+            ("Le plafond RFR BRS 1 pers.", self.brs_rfr_cap_1p),
+            ("Le plafond RFR BRS 2 pers.", self.brs_rfr_cap_2p),
+            ("Le plafond RFR BRS 3 pers.", self.brs_rfr_cap_3p),
+            ("Le plafond RFR BRS 4 pers.", self.brs_rfr_cap_4p),
+            ("Le plafond RFR BRS 5 pers.", self.brs_rfr_cap_5p),
+            ("Le plafond RFR BRS 6 pers.", self.brs_rfr_cap_6p),
+            ("Le plafond RFR BRS par personne supplémentaire", self.brs_rfr_cap_extra),
+            ("Le plafond RFR TVA 5,5 % 1 pers.", self.tva55_rfr_cap_1p),
+            ("Le plafond RFR TVA 5,5 % 2 pers.", self.tva55_rfr_cap_2p),
+            ("Le plafond PLI Action Logement 1 pers.", self.action_logement_rfr_cap_1p),
+            ("Le plafond PLI Action Logement 2 pers.", self.action_logement_rfr_cap_2p),
+            ("Le plafond PLI Action Logement 3 pers.", self.action_logement_rfr_cap_3p),
+            ("Le plafond PLI Action Logement 4 pers.", self.action_logement_rfr_cap_4p),
+            ("Le plafond PLI Action Logement 5 pers.", self.action_logement_rfr_cap_5p),
+            ("Le plafond PLI Action Logement 6 pers.", self.action_logement_rfr_cap_6p),
+            ("Le plafond PLI Action Logement par personne supplémentaire", self.action_logement_rfr_cap_extra),
+        ] {
+            c.range(label, v, z, dec!(1_000_000));
+        }
+        c.positive_max("Le plafond de prix BRS zone A (€ HT/m²)", self.brs_price_cap_ht_m2_zone_a, dec!(50000));
+        c.positive_max("Le plafond de prix BRS zone A bis (€ HT/m²)", self.brs_price_cap_ht_m2_zone_abis, dec!(50000));
+        c.range("Le montant max du Prêt Action Logement", self.action_logement_max_eur, z, dec!(200000));
+        c.range("Le taux du Prêt Action Logement (%)", self.action_logement_rate_pct, z, dec!(20));
+        c.range_int("La durée max du Prêt Action Logement (mois)", self.action_logement_max_months as i64, 12, 300);
+        c.range("Le reste à vivre minimal 1 pers.", self.min_reste_a_vivre_1p, z, dec!(100000));
+        c.range("Le reste à vivre par personne supplémentaire", self.min_reste_a_vivre_extra_person, z, dec!(100000));
+        c.finish()
+    }
+}
+
 /// Barèmes réglementaires 2026 (éditables depuis l'interface).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Baremes2026 {
     /// Plafond HCSF légal (0.35 = 35%).
     pub hcsf_max_debt_ratio: Decimal,
-    /// Taux DMTO total dans l'ancien pour primo-accédant (75/93/94/77) = 5.81%.
+    /// Taux DMTO total dans l'ancien pour primo-accédant (75/77/93/94) = 4,50 % + 1,20 % + 2,37 % × 4,50 % = 5,80665 %.
     pub dmto_ancien_primo_pct: Decimal,
-    /// Taux DMTO total dans l'ancien hors primo-accédant (hausse 2025-2028) = 6.32%.
+    /// Taux DMTO total dans l'ancien hors primo-accédant (hausse 2025-2028) = 5,00 % + 1,20 % + 2,37 % × 5,00 % = 6,3185 %.
     pub dmto_ancien_standard_pct: Decimal,
     /// Taxe de publicité foncière neuf VEFA = 0.715%.
     pub tpf_neuf_pct: Decimal,
@@ -220,8 +340,8 @@ impl Default for Baremes2026 {
     fn default() -> Self {
         Self {
             hcsf_max_debt_ratio: dec!(0.35),
-            dmto_ancien_primo_pct: dec!(5.81),
-            dmto_ancien_standard_pct: dec!(6.32),
+            dmto_ancien_primo_pct: dec!(5.80665),
+            dmto_ancien_standard_pct: dec!(6.3185),
             tpf_neuf_pct: dec!(0.715),
             notary_debours_eur: dec!(1200),
             usury_under_10y_pct: dec!(4.09),
@@ -780,4 +900,46 @@ pub struct CachedStationIsochrone {
     pub isochrone_10m_geojson: serde_json::Value,
     pub source: String,
     pub updated_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_profile_and_baremes_are_valid() {
+        assert!(BorrowerProfile::default().validate().is_ok());
+        assert!(Baremes2026::default().validate().is_ok());
+    }
+
+    #[test]
+    fn absurd_profiles_are_rejected_with_readable_messages() {
+        let mut p = BorrowerProfile::default();
+        p.lbp_nominal_rate_pct = dec!(-5);
+        p.insurance_rate_pct = dec!(-1);
+        p.target_duration_years = 0;
+        p.household_size = 0;
+        let err = p.validate().unwrap_err();
+        assert!(err.contains("taux nominal"));
+        assert!(err.contains("assurance emprunteur"));
+        assert!(err.contains("durée du prêt"));
+        assert!(err.contains("occupants"));
+
+        let mut p = BorrowerProfile::default();
+        p.monthly_income_tax = p.monthly_net_before_tax + dec!(1);
+        assert!(p.validate().is_err(), "impôt supérieur au revenu");
+    }
+
+    #[test]
+    fn absurd_baremes_are_rejected() {
+        let mut b = Baremes2026::default();
+        b.hcsf_max_debt_ratio = dec!(2);
+        assert!(b.validate().unwrap_err().contains("ratio HCSF"));
+        let mut b = Baremes2026::default();
+        b.usury_20y_plus_pct = Decimal::ZERO;
+        assert!(b.validate().is_err());
+        let mut b = Baremes2026::default();
+        b.action_logement_max_months = 600;
+        assert!(b.validate().is_err());
+    }
 }

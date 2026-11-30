@@ -2405,6 +2405,7 @@
     const form = $('#profile-form');
     if (!box || !form) return;
     const income = Number(form.monthly_net_before_tax?.value || 0);
+    const incomeTax = Math.max(0, Number(form.monthly_income_tax?.value || 0));
     const existingDebt = Number(form.existing_monthly_debt?.value || 0);
     const rent = Number(form.current_rent?.value || 0);
     const tenantIns = Number(form.current_tenant_insurance_monthly?.value || 0);
@@ -2424,7 +2425,7 @@
       Number(state.data?.baremes?.min_reste_a_vivre_1p ?? 950) +
       Number(state.data?.baremes?.min_reste_a_vivre_extra_person ?? 400) * Math.max(0, household - 1);
     const hcsfNet = Math.max(0, income * hcsfRatio - existingDebt);
-    const ravLimit = Math.max(0, income - existingDebt - ancienCharges - minRav);
+    const ravLimit = Math.max(0, income - incomeTax - existingDebt - ancienCharges - minRav);
     const bankCap = Math.min(hcsfNet, ravLimit);
     const targetTotal = customBudget > 0 ? customBudget : (includeCap ? hcsfNet : bankCap + ancienCharges);
     const maxCreditAncien = Math.max(0, Math.min(bankCap, targetTotal - ancienCharges));
@@ -2463,6 +2464,7 @@
     if (!preserveForms || !isEditingForm('#profile-form')) {
       form.display_name.value = p.display_name;
       form.monthly_net_before_tax.value = Number(p.monthly_net_before_tax);
+      form.monthly_income_tax.value = Number(p.monthly_income_tax ?? 0);
       form.total_savings.value = Number(p.total_savings);
       form.safety_cushion.value = Number(p.safety_cushion);
       form.existing_monthly_debt.value = Number(p.existing_monthly_debt);
@@ -3218,6 +3220,7 @@
         ...state.data.profile,
         display_name: fd.get('display_name'),
         monthly_net_before_tax: decStr(fd.get('monthly_net_before_tax')),
+        monthly_income_tax: decStr(fd.get('monthly_income_tax') || '0'),
         total_savings: decStr(fd.get('total_savings')),
         safety_cushion: decStr(fd.get('safety_cushion')),
         existing_monthly_debt: decStr(fd.get('existing_monthly_debt')),

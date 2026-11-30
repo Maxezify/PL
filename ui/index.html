@@ -420,6 +420,11 @@
                 <small>Moyenne des 3 derniers bulletins (« Net à payer avant IR », fixe + 13e mois lissé ; hors primes exceptionnelles)</small>
               </label>
               <label class="field">
+                <span>Impôt sur le revenu prélevé à la source (€ / mois)</span>
+                <input type="number" step="0.01" min="0" name="monthly_income_tax" />
+                <small>Ligne « Impôt sur le revenu prélevé à la source » de vos bulletins : déduit du reste à vivre réel (le ratio HCSF 35 % reste calculé avant impôt)</small>
+              </label>
+              <label class="field">
                 <span>Épargne totale disponible (€)</span>
                 <input type="number" step="0.01" min="0" name="total_savings" required />
                 <small>Livret A, LDDS, PEL, PEE, épargne mobilisable</small>

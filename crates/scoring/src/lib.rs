@@ -397,6 +397,11 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
     }
 }
 
+/// Arrondi à `dp` décimales (demi vers le haut) avant affichage : `format!("{:.0}")` sur un `Decimal` TRONQUE.
+fn rd(v: Decimal, dp: u32) -> Decimal {
+    v.round_dp_with_strategy(dp, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+}
+
 /// Mode A : Classe stratégiquement les 44 gares de l'Est parisien face aux 4 enveloppes LBP de l'utilisateur.
 pub fn rank_stations_for_profile(
     stations: &[Station],
@@ -725,19 +730,19 @@ pub fn score_listing(
             if p.financeable && effort <= 32.0 {
                 strengths.push(format!(
                     "Confortablement finançable (HCSF {:.1} % · tout compris {:.0} €/mois soit {:.1} %)",
-                    hcsf, p.total_monthly_housing_cost, effort
+                    hcsf, rd(p.total_monthly_housing_cost, 0), effort
                 ));
                 96.0
             } else if p.financeable && effort <= 35.5 {
                 strengths.push(format!(
                     "Finançable LBP & budget propriétaire respecté ({:.0} €/mois tout compris · reste à vivre réel {:.0} €)",
-                    p.total_monthly_housing_cost, p.reste_a_vivre
+                    rd(p.total_monthly_housing_cost, 0), rd(p.reste_a_vivre, 0)
                 ));
                 85.0
             } else if p.financeable {
                 warnings.push(format!(
                     "Finançable HCSF ({:.1} %), mais effort logement réel élevé ({:.1} % · {:.0} €/mois tout compris).",
-                    hcsf, effort, p.total_monthly_housing_cost
+                    hcsf, effort, rd(p.total_monthly_housing_cost, 0)
                 ));
                 68.0
             } else if rfr_blocked {
@@ -746,25 +751,25 @@ pub fn score_listing(
             } else if hcsf <= 35.0 && !p.budget_ok {
                 warnings.push(format!(
                     "OK banque HCSF ({:.1} %), MAIS hors budget propriétaire tout compris ({:.0} €/mois dont {:.0} € de charges TF/copro/MRH/entretien).",
-                    hcsf, p.total_monthly_housing_cost, p.total_owner_charges_monthly
+                    hcsf, rd(p.total_monthly_housing_cost, 0), rd(p.total_owner_charges_monthly, 0)
                 ));
                 44.0
             } else if hcsf <= 35.0 && !p.usury_ok {
                 warnings.push(format!(
                     "TAEG ({:.2} %) au-dessus du taux d'usure : délégation d'assurance nécessaire.",
-                    p.taeg_pct
+                    rd(p.taeg_pct, 2)
                 ));
                 48.0
             } else if hcsf <= 35.0 {
                 warnings.push(format!(
                     "Reste à vivre réel ({:.0} €/mois) sous le seuil prudent Île-de-France malgré un HCSF à {:.1} %.",
-                    p.reste_a_vivre, hcsf
+                    rd(p.reste_a_vivre, 0), hcsf
                 ));
                 42.0
             } else if hcsf <= 37.0 {
                 warnings.push(format!(
                     "Légèrement hors capacité HCSF ({:.1} % · {:.0} €/mois tout compris) : négociable ou apport à ajuster.",
-                    hcsf, p.total_monthly_housing_cost
+                    hcsf, rd(p.total_monthly_housing_cost, 0)
                 ));
                 34.0
             } else {
@@ -849,13 +854,13 @@ pub fn score_listing(
             quality_raw += 4.0;
             strengths.push(format!(
                 "Facture énergétique DPE maîtrisée ({:.0}–{:.0} €/an, soit ~{:.0} €/mois)",
-                lo, hi, avg / 12.0
+                rd(lo, 0), rd(hi, 0), avg / 12.0
             ));
         } else if avg >= 1300.0 {
             quality_raw -= 5.0;
             warnings.push(format!(
                 "Facture énergétique DPE élevée ({:.0}–{:.0} €/an, soit ~{:.0} €/mois) : vérifier si chauffage inclus dans la copro.",
-                lo, hi, avg / 12.0
+                rd(lo, 0), rd(hi, 0), avg / 12.0
             ));
         }
     }
