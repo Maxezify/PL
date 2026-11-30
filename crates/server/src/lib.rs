@@ -233,14 +233,68 @@ impl AppState {
     }
 }
 
-fn is_allowed_cors_origin(origin: &str) -> bool {
-    origin.starts_with("http://127.0.0.1:")
-        || origin == "http://127.0.0.1"
-        || origin.starts_with("http://localhost:")
-        || origin == "http://localhost"
-        || origin == "http://tauri.localhost"
-        || origin == "tauri://localhost"
-        || origin.starts_with("chrome-extension://")
+/// Origines de l'interface locale : uniquement le port exact de CE serveur (la fenêtre Tauri charge
+/// `http://127.0.0.1:<port>`). Toute autre appli locale (`http://localhost:3000`, autre appli Tauri…) est étrangère.
+fn is_local_ui_origin(origin: &str, port: u16) -> bool {
+    origin == format!("http://127.0.0.1:{}", port) || origin == format!("http://localhost:{}", port)
+}
+
+fn is_allowed_cors_origin(origin: &str, port: u16) -> bool {
+    is_local_ui_origin(origin, port) || origin.starts_with("chrome-extension://")
+}
+
+/// En-tête `Host` autorisé : seuls `127.0.0.1:<port>` et `localhost:<port>` sont acceptés.
+/// Bloque le DNS rebinding (un site malveillant dont le domaine résout vers 127.0.0.1 envoie son propre nom d'hôte).
+fn is_allowed_host(host: &str, port: u16) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == format!("127.0.0.1:{}", port)
+        || h == format!("localhost:{}", port)
+        || (port == 80 && (h == "127.0.0.1" || h == "localhost"))
+}
+
+fn check_host_header(
+    headers: &HeaderMap,
+    uri: &Uri,
+    port: u16,
+) -> Result<(), (StatusCode, String)> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| uri.authority().map(|a| a.as_str().to_string()));
+    match host {
+        Some(h) if is_allowed_host(&h, port) => Ok(()),
+        _ => Err((
+            StatusCode::FORBIDDEN,
+            "Hôte non autorisé : le moteur local n'accepte que 127.0.0.1 / localhost.".to_string(),
+        )),
+    }
+}
+
+fn provided_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-local-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+}
+
+/// Fetch Metadata : un navigateur indique toujours si la requête vient d'un autre site
+/// (`Sec-Fetch-Site: cross-site | same-site`), même pour un `<img>`, un `<iframe>` ou un `fetch` en mode no-cors
+/// qui n'envoient pas d'en-tête `Origin`. Ces requêtes ne sont acceptées qu'avec le jeton local (extension).
+fn check_fetch_metadata(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, String)> {
+    let site = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_ascii_lowercase());
+    match site.as_deref() {
+        Some("cross-site") | Some("same-site") if provided_token(headers) != Some(expected) => {
+            Err((
+                StatusCode::FORBIDDEN,
+                "Requête provenant d'un autre site refusée.".to_string(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn require_local_or_token(
@@ -248,20 +302,27 @@ async fn require_local_or_token(
     req: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, String)> {
+    // 1. Toujours : nom d'hôte local exact (anti DNS rebinding), y compris pour /api/health et l'UI.
+    check_host_header(req.headers(), req.uri(), state.port)?;
     let path = req.uri().path();
-    // /api/health reste accessible à l'extension pour afficher l'état de connexion
-    if path.starts_with("/api/") && path != "/api/health" && req.method() != Method::OPTIONS {
-        check_extension_token(req.headers(), &state.local_token)?;
+    // /api/health reste accessible à l'extension non appairée pour afficher l'état de connexion
+    // (version + validité éventuelle du jeton, aucune donnée personnelle).
+    if path != "/api/health" && req.method() != Method::OPTIONS {
+        // 2. Requêtes intersites (img/iframe/no-cors sans Origin) : jeton obligatoire.
+        check_fetch_metadata(req.headers(), &state.local_token)?;
+        // 3. Origine : UI locale (port exact) sans jeton, extension Chrome avec jeton, tout le reste refusé.
+        check_extension_token(req.headers(), &state.local_token, state.port)?;
     }
     Ok(next.run(req).await)
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let port = state.port;
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|origin, _| {
+        .allow_origin(AllowOrigin::predicate(move |origin, _| {
             origin
                 .to_str()
-                .map(is_allowed_cors_origin)
+                .map(|o| is_allowed_cors_origin(o, port))
                 .unwrap_or(false)
         }))
         .allow_methods([
@@ -419,12 +480,13 @@ async fn serve_ui_asset(uri: Uri) -> Response {
     (StatusCode::NOT_FOUND, "UI asset not found").into_response()
 }
 
-fn check_extension_token(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, String)> {
+fn check_extension_token(
+    headers: &HeaderMap,
+    expected: &str,
+    port: u16,
+) -> Result<(), (StatusCode, String)> {
     // 1. Si le client fournit X-Local-Token (même sans en-tête Origin), on valide TOUJOURS sa valeur exacte.
-    let provided_opt = headers
-        .get("x-local-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim);
+    let provided_opt = provided_token(headers);
     if let Some(provided) = provided_opt {
         if provided != expected {
             return Err((
@@ -449,17 +511,11 @@ fn check_extension_token(headers: &HeaderMap, expected: &str) -> Result<(), (Sta
     }
 
     // 3. Vérification de l'en-tête Origin :
-    // - Localhost / Tauri -> autorisé
+    // - UI locale sur le port exact de ce serveur -> autorisé
     // - chrome-extension:// -> jeton obligatoire
-    // - Toute autre origine externe -> 403
+    // - Toute autre origine (y compris une autre appli sur localhost:<autre port>) -> 403
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let is_local_ui = origin.starts_with("http://127.0.0.1:")
-            || origin == "http://127.0.0.1"
-            || origin.starts_with("http://localhost:")
-            || origin == "http://localhost"
-            || origin == "http://tauri.localhost"
-            || origin == "tauri://localhost";
-        if !is_local_ui {
+        if !is_local_ui_origin(origin, port) {
             if !origin.starts_with("chrome-extension://") {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -6070,13 +6126,15 @@ mod tests {
         // 1. Requête UI locale (127.0.0.1) sans jeton -> OK
         let mut h_local = HeaderMap::new();
         h_local.insert(header::ORIGIN, "http://127.0.0.1:8787".parse().unwrap());
-        assert!(check_extension_token(&h_local, expected).is_ok());
+        assert!(check_extension_token(&h_local, expected, 8787).is_ok());
 
         // 2. Requête avec mauvais X-Local-Token SANS Origin -> DOIT échouer (401)
         let mut h_bad_no_origin = HeaderMap::new();
         h_bad_no_origin.insert("x-local-token", "wrong-token".parse().unwrap());
         assert_eq!(
-            check_extension_token(&h_bad_no_origin, expected).unwrap_err().0,
+            check_extension_token(&h_bad_no_origin, expected, 8787)
+                .unwrap_err()
+                .0,
             StatusCode::UNAUTHORIZED
         );
 
@@ -6084,7 +6142,9 @@ mod tests {
         let mut h_ext_missing = HeaderMap::new();
         h_ext_missing.insert("x-maxence-client", "chrome-extension".parse().unwrap());
         assert_eq!(
-            check_extension_token(&h_ext_missing, expected).unwrap_err().0,
+            check_extension_token(&h_ext_missing, expected, 8787)
+                .unwrap_err()
+                .0,
             StatusCode::UNAUTHORIZED
         );
 
@@ -6092,13 +6152,15 @@ mod tests {
         let mut h_ext_ok = HeaderMap::new();
         h_ext_ok.insert("x-maxence-client", "chrome-extension".parse().unwrap());
         h_ext_ok.insert("x-local-token", expected.parse().unwrap());
-        assert!(check_extension_token(&h_ext_ok, expected).is_ok());
+        assert!(check_extension_token(&h_ext_ok, expected, 8787).is_ok());
 
         // 5. Origine chrome-extension:// sans jeton -> 401
         let mut h_chrome_no_tok = HeaderMap::new();
         h_chrome_no_tok.insert(header::ORIGIN, "chrome-extension://abcdefghijklmnop".parse().unwrap());
         assert_eq!(
-            check_extension_token(&h_chrome_no_tok, expected).unwrap_err().0,
+            check_extension_token(&h_chrome_no_tok, expected, 8787)
+                .unwrap_err()
+                .0,
             StatusCode::UNAUTHORIZED
         );
 
@@ -6107,8 +6169,203 @@ mod tests {
         h_evil.insert(header::ORIGIN, "https://evil.example.com".parse().unwrap());
         h_evil.insert("x-local-token", expected.parse().unwrap());
         assert_eq!(
-            check_extension_token(&h_evil, expected).unwrap_err().0,
+            check_extension_token(&h_evil, expected, 8787)
+                .unwrap_err()
+                .0,
             StatusCode::FORBIDDEN
+        );
+
+        // 7. Autre application locale (serveur de dev sur un autre port, autre appli Tauri) -> 403
+        for foreign in [
+            "http://localhost:3000",
+            "http://127.0.0.1:9999",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "null",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::ORIGIN, foreign.parse().unwrap());
+            assert_eq!(
+                check_extension_token(&h, expected, 8787).unwrap_err().0,
+                StatusCode::FORBIDDEN,
+                "origine {} acceptée à tort",
+                foreign
+            );
+        }
+    }
+
+    #[test]
+    fn host_header_must_be_this_local_server() {
+        assert!(is_allowed_host("127.0.0.1:8787", 8787));
+        assert!(is_allowed_host("localhost:8787", 8787));
+        assert!(is_allowed_host("LOCALHOST:8787", 8787));
+        // DNS rebinding : le navigateur envoie le nom de domaine de l'attaquant
+        assert!(!is_allowed_host("evil.example:8787", 8787));
+        assert!(!is_allowed_host("127.0.0.1.evil.example:8787", 8787));
+        assert!(!is_allowed_host("127.0.0.1:3000", 8787));
+        assert!(!is_allowed_host("127.0.0.1", 8787));
+        assert!(!is_allowed_host("", 8787));
+    }
+
+    #[test]
+    fn cross_site_requests_require_the_local_token() {
+        let expected = "secret-token-123";
+        for site in ["cross-site", "same-site", "Cross-Site"] {
+            let mut h = HeaderMap::new();
+            h.insert("sec-fetch-site", site.parse().unwrap());
+            assert_eq!(
+                check_fetch_metadata(&h, expected).unwrap_err().0,
+                StatusCode::FORBIDDEN
+            );
+            h.insert("x-local-token", expected.parse().unwrap());
+            assert!(check_fetch_metadata(&h, expected).is_ok());
+        }
+        for site in ["same-origin", "none"] {
+            let mut h = HeaderMap::new();
+            h.insert("sec-fetch-site", site.parse().unwrap());
+            assert!(check_fetch_metadata(&h, expected).is_ok());
+        }
+        assert!(check_fetch_metadata(&HeaderMap::new(), expected).is_ok());
+    }
+
+    /// Scénarios de l'audit du 30/11/2026, rejoués à travers le vrai routeur (middleware + CORS).
+    #[tokio::test]
+    async fn router_blocks_dns_rebinding_foreign_local_apps_and_cross_site_reads() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage,
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token.clone(),
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+
+        async fn status(app: &Router, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
+            let mut builder = Request::builder().method(Method::GET).uri(uri);
+            for (k, v) in headers {
+                builder = builder.header(*k, *v);
+            }
+            app.clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status()
+        }
+        const LOCAL: (&str, &str) = ("host", "127.0.0.1:8787");
+
+        // 1. DNS rebinding : nom d'hôte de l'attaquant -> 403, partout (API, santé, UI)
+        for uri in ["/api/bootstrap", "/api/baremes", "/api/health", "/"] {
+            assert_eq!(
+                status(&app, uri, &[("host", "evil.example:8787")]).await,
+                StatusCode::FORBIDDEN,
+                "{} accessible via un Host étranger",
+                uri
+            );
+        }
+        // 2. UI locale (même origine) -> OK
+        assert_eq!(
+            status(
+                &app,
+                "/api/baremes",
+                &[LOCAL, ("sec-fetch-site", "same-origin")]
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, "/", &[LOCAL, ("sec-fetch-site", "same-origin")]).await,
+            StatusCode::OK
+        );
+        // 3. Autre appli locale (localhost:3000) -> 403
+        assert_eq!(
+            status(
+                &app,
+                "/api/baremes",
+                &[
+                    LOCAL,
+                    ("origin", "http://localhost:3000"),
+                    ("sec-fetch-site", "cross-site")
+                ]
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        // 4. Lecture intersite sans Origin (<img>, <iframe>, fetch no-cors) -> 403
+        assert_eq!(
+            status(
+                &app,
+                "/api/bootstrap",
+                &[LOCAL, ("sec-fetch-site", "cross-site")]
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        // 5. Extension Chrome appairée (jeton) -> OK ; sans jeton -> 401
+        assert_eq!(
+            status(
+                &app,
+                "/api/baremes",
+                &[
+                    LOCAL,
+                    ("origin", "chrome-extension://abcdef"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("x-maxence-client", "chrome-extension"),
+                    ("x-local-token", token.as_str())
+                ]
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(
+                &app,
+                "/api/baremes",
+                &[
+                    LOCAL,
+                    ("origin", "chrome-extension://abcdef"),
+                    ("x-maxence-client", "chrome-extension")
+                ]
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        // 6. /api/health reste joignable par l'extension non appairée (Host local exigé)
+        assert_eq!(
+            status(
+                &app,
+                "/api/health",
+                &[
+                    LOCAL,
+                    ("origin", "chrome-extension://abcdef"),
+                    ("sec-fetch-site", "cross-site")
+                ]
+            )
+            .await,
+            StatusCode::OK
+        );
+        // 7. Navigation directe (barre d'adresse, dossier ouvert dans le navigateur par l'appli) -> OK
+        assert_eq!(
+            status(
+                &app,
+                "/api/baremes",
+                &[("host", "localhost:8787"), ("sec-fetch-site", "none")]
+            )
+            .await,
+            StatusCode::OK
         );
     }
 
