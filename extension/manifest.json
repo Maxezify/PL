@@ -2,13 +2,38 @@
   "manifest_version": 3,
   "name": "Maxence-Immo — Capture Annonces (ON/OFF)",
   "version": "0.3.2",
-  "description": "Capture automatiquement les annonces immobilières consultées (mode ON/OFF ou collecte assistée multi-pages) et les analyse dans Maxence-Immo (ADEME DPE, IGN 10 min, La Banque Postale).",
-  "permissions": ["storage", "activeTab", "tabs", "scripting"],
+  "description": "Capture les annonces des portails immobiliers reconnus (mode ON/OFF ou collecte assistée multi-pages) et les analyse dans Maxence-Immo (ADEME DPE, IGN 10 min, La Banque Postale). Sur un autre site : capture à la demande depuis le popup.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs",
+    "scripting"
+  ],
   "host_permissions": [
-    "http://127.0.0.1:8787/*",
-    "http://localhost:8787/*",
-    "https://*/*",
-    "http://*/*"
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*.seloger.com/*",
+    "https://*.selogerneuf.com/*",
+    "https://*.bienici.com/*",
+    "https://*.leboncoin.fr/*",
+    "https://*.pap.fr/*",
+    "https://*.orpi.com/*",
+    "https://*.laforet.com/*",
+    "https://*.century21.fr/*",
+    "https://*.guy-hoquet.com/*",
+    "https://*.foncia.com/*",
+    "https://*.nexity.fr/*",
+    "https://*.logic-immo.com/*",
+    "https://*.immobilier.notaires.fr/*",
+    "https://*.immobilier.lefigaro.fr/*",
+    "https://*.moteurimmo.fr/*",
+    "https://*.bouygues-immobilier.com/*",
+    "https://*.kaufmanbroad.fr/*",
+    "https://*.cogedim.com/*",
+    "https://*.vinci-immobilier.com/*",
+    "https://*.eiffage-immobilier.fr/*",
+    "https://*.icade-immobilier.com/*",
+    "https://*.coopfonciere.com/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -29,8 +54,35 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://*/*", "http://*/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://*.seloger.com/*",
+        "https://*.selogerneuf.com/*",
+        "https://*.bienici.com/*",
+        "https://*.leboncoin.fr/*",
+        "https://*.pap.fr/*",
+        "https://*.orpi.com/*",
+        "https://*.laforet.com/*",
+        "https://*.century21.fr/*",
+        "https://*.guy-hoquet.com/*",
+        "https://*.foncia.com/*",
+        "https://*.nexity.fr/*",
+        "https://*.logic-immo.com/*",
+        "https://*.immobilier.notaires.fr/*",
+        "https://*.immobilier.lefigaro.fr/*",
+        "https://*.moteurimmo.fr/*",
+        "https://*.bouygues-immobilier.com/*",
+        "https://*.kaufmanbroad.fr/*",
+        "https://*.cogedim.com/*",
+        "https://*.vinci-immobilier.com/*",
+        "https://*.eiffage-immobilier.fr/*",
+        "https://*.icade-immobilier.com/*",
+        "https://*.coopfonciere.com/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]

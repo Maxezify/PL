@@ -3882,6 +3882,40 @@ struct UpdateManifest {
     version: Option<String>,
     commit: Option<String>,
     published_at: Option<String>,
+    #[serde(default)]
+    installer_name: Option<String>,
+    /// Empreinte SHA-256 (hex minuscule) de l'installeur, calculée par la CI au moment de la publication.
+    #[serde(default)]
+    installer_sha256: Option<String>,
+}
+
+/// Empreinte SHA-256 en hexadécimal minuscule.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+/// Vérifie l'installeur téléchargé contre l'empreinte publiée dans le manifeste de la release.
+/// Sans empreinte valide, l'installation automatique est refusée (téléchargement manuel uniquement).
+pub fn verify_installer_digest(bytes: &[u8], expected_sha256: Option<&str>) -> Result<(), String> {
+    let expected = expected_sha256
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.len() == 64 && e.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            "Le manifeste de mise à jour ne contient pas d'empreinte SHA-256 valide : installation automatique refusée, téléchargez l'installeur depuis la page des releases.".to_string()
+        })?;
+    let actual = sha256_hex(bytes);
+    if actual != expected {
+        return Err(format!(
+            "Empreinte SHA-256 de l'installeur invalide (attendue {}…, obtenue {}…) : fichier rejeté et non exécuté.",
+            &expected[..12],
+            &actual[..12]
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -4176,19 +4210,38 @@ async fn api_install_update(
         ));
     }
 
-    let mut version = release.tag_name.trim_start_matches('v').to_string();
-    if let Some(m_asset) = manifest_asset {
-        if m_asset.browser_download_url.starts_with(&expected_prefix) {
-            if let Ok(resp) = state.http.get(&m_asset.browser_download_url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(manifest) = resp.json::<UpdateManifest>().await {
-                        if let Some(v) = manifest.version.filter(|v| !v.trim().is_empty()) {
-                            version = v.trim_start_matches('v').to_string();
-                        }
-                    }
-                }
-            }
+    // Manifeste OBLIGATOIRE : il porte l'empreinte SHA-256 de l'installeur publiée par la CI.
+    let manifest_asset = manifest_asset
+        .filter(|m| m.browser_download_url.starts_with(&expected_prefix))
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Manifeste de mise à jour introuvable : installation automatique refusée, téléchargez l'installeur depuis la page des releases.".to_string(),
+            )
+        })?;
+    let manifest = state
+        .http
+        .get(&manifest_asset.browser_download_url)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Manifeste injoignable : {}", e)))?
+        .json::<UpdateManifest>()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Manifeste illisible : {}", e)))?;
+    if let Some(name) = manifest.installer_name.as_deref() {
+        if !name.eq_ignore_ascii_case(&installer.name) {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!(
+                    "Le manifeste décrit « {} » mais la release propose « {} » : installation refusée.",
+                    name, installer.name
+                ),
+            ));
         }
+    }
+    let mut version = release.tag_name.trim_start_matches('v').to_string();
+    if let Some(v) = manifest.version.as_deref().filter(|v| !v.trim().is_empty()) {
+        version = v.trim_start_matches('v').to_string();
     }
 
     // 1. Sauvegarde automatique de sécurité avant la mise à jour (toutes vos données locales)
@@ -4248,6 +4301,9 @@ async fn api_install_update(
             "Fichier téléchargé incomplet ou invalide.".to_string(),
         ));
     }
+    // Intégrité : l'installeur n'est écrit sur disque et lancé que si son empreinte correspond au manifeste
+    verify_installer_digest(&bytes, manifest.installer_sha256.as_deref())
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
 
     let safe_stem = installer
         .name
@@ -6387,6 +6443,21 @@ mod tests {
         assert_eq!(extract_zone_a_price_cap(&text), Some(Decimal::new(4423, 0)));
         let no_zone = strip_html_to_normalized_text("<p>Il a 4 200 adhérents.</p>").to_lowercase();
         assert_eq!(extract_zone_a_price_cap(&no_zone), None);
+    }
+
+    #[test]
+    fn installer_is_rejected_without_matching_sha256() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let payload = b"installeur";
+        let good = sha256_hex(payload);
+        assert!(verify_installer_digest(payload, Some(&good)).is_ok());
+        assert!(verify_installer_digest(payload, Some(&good.to_uppercase())).is_ok());
+        assert!(verify_installer_digest(b"installeur modifie", Some(&good)).is_err());
+        assert!(verify_installer_digest(payload, None).is_err());
+        assert!(verify_installer_digest(payload, Some("abc")).is_err());
     }
 
     #[test]

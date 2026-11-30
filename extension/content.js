@@ -48,7 +48,15 @@
     { host: 'eiffage-immobilier.fr', name: 'Eiffage Immobilier' },
     { host: 'icade-immobilier.com', name: 'Icade Immobilier' },
     { host: 'coopfonciere.com', name: 'Coop Foncière (BRS)' },
+    { host: 'immobilier.lefigaro.fr', name: 'Figaro Immobilier' },
   ];
+
+  // Correspondance stricte : le domaine exact ou l'un de ses sous-domaines (« evilpap.fr » ou
+  // « pap.fr.exemple.com » ne sont PAS le portail pap.fr).
+  function hostMatches(hostname, portalHost) {
+    const h = String(hostname || '').toLowerCase().replace(/\.$/, '');
+    return h === portalHost || h.endsWith(`.${portalHost}`);
+  }
 
   // Table de référence des communes cibles Est & Sud-Est parisien (nettoyage fiable)
   const POSTAL_TO_COMMUNE = {
@@ -101,13 +109,13 @@
 
   function detectPortalName() {
     const h = window.location.hostname.toLowerCase();
-    const match = KNOWN_PORTALS.find((p) => h.includes(p.host));
+    const match = KNOWN_PORTALS.find((p) => hostMatches(h, p.host));
     return match ? match.name : h.replace(/^www\./, '');
   }
 
   function isKnownPortalHost(hostname = typeof window !== 'undefined' ? window.location.hostname : '') {
     const h = String(hostname || '').toLowerCase();
-    return KNOWN_PORTALS.some((p) => h.includes(p.host));
+    return KNOWN_PORTALS.some((p) => hostMatches(h, p.host));
   }
 
   function escHtml(raw) {

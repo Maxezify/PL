@@ -14,9 +14,11 @@ jobs:
     name: Tests unitaires Rust (Core)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Lancer les tests du workspace
         run: cargo test --workspace
 
@@ -25,9 +27,11 @@ jobs:
     needs: test-core
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             . -> target
@@ -51,19 +55,24 @@ jobs:
           if (-not $nsis) { throw "Installeur NSIS introuvable" }
           Copy-Item $nsis.FullName "Maxence-Immo-Setup-x64.exe" -Force
           Compress-Archive -Path extension\* -DestinationPath maxence-immo-chrome-extension.zip -Force
+          # Empreintes SHA-256 : l'application refuse d'exécuter un installeur dont l'empreinte ne correspond pas
+          $installerSha = (Get-FileHash "Maxence-Immo-Setup-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $extensionSha = (Get-FileHash "maxence-immo-chrome-extension.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           $manifest = @{
             version = $version
             commit = $sha
             published_at = (Get-Date).ToUniversalTime().ToString("o")
             installer_name = "Maxence-Immo-Setup-x64.exe"
+            installer_sha256 = $installerSha
             extension_name = "maxence-immo-chrome-extension.zip"
+            extension_sha256 = $extensionSha
           } | ConvertTo-Json
           Set-Content -Path "update-manifest.json" -Value $manifest -Encoding UTF8
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Publier les artefacts téléchargeables
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Maxence-Immo-Windows-x64
           path: |
@@ -75,7 +84,7 @@ jobs:
 
       - name: Publier / Mettre à jour la GitHub Release (pour le bouton Mise à jour)
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.pkg.outputs.version }}
           name: Maxence-Immo v${{ steps.pkg.outputs.version }}
