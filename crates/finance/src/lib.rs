@@ -38,7 +38,7 @@ pub fn fmt_amount(v: Decimal) -> String {
     let s = rounded.abs().trunc().to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push('\u{202F}');
         }
         out.push(ch);
@@ -222,12 +222,35 @@ pub struct GuaranteeBreakdown {
     pub label: String,
 }
 
+fn pct_of(amount: Decimal, rate_pct: Decimal) -> Decimal {
+    amount * rate_pct / dec!(100)
+}
+
+/// Participation au Fonds Mutuel de Garantie Crédit Logement (estimation paramétrable dans les barèmes).
+fn credit_logement_fmg(amount: Decimal, baremes: &Baremes2026) -> Decimal {
+    round2(baremes.credit_logement_fmg_fixed_eur + pct_of(amount, baremes.credit_logement_fmg_rate_pct))
+}
+
+fn resolve_guarantee_type(guarantee_type: GuaranteeType, age_bracket: AgeBracket) -> GuaranteeType {
+    match guarantee_type {
+        // Barème Initio : un des emprunteurs a entre 18 et 36 ans inclus (bascule en Classic au 37e anniversaire)
+        GuaranteeType::CreditLogementAuto => match age_bracket {
+            AgeBracket::Under36 | AgeBracket::Age36 => GuaranteeType::CreditLogementInitio,
+            AgeBracket::Over36 => GuaranteeType::CreditLogementClassic,
+        },
+        other => other,
+    }
+}
+
 /// Calcule les frais de garantie La Banque Postale (Crédit Logement Initio < 37 ans / Classic / Hypothèque).
+/// Crédit Logement ne publie pas de grille officielle : tous les paramètres sont des ESTIMATIONS éditables
+/// dans les barèmes (à remplacer par les montants de l'offre de prêt LBP).
 pub fn compute_guarantee(
     borrowed_principal: Decimal,
     age_bracket: AgeBracket,
     guarantee_type: GuaranteeType,
     is_neuf: bool,
+    baremes: &Baremes2026,
 ) -> GuaranteeBreakdown {
     if borrowed_principal <= Decimal::ZERO {
         return GuaranteeBreakdown {
@@ -238,53 +261,57 @@ pub fn compute_guarantee(
         };
     }
 
-    let resolved = match guarantee_type {
-        GuaranteeType::CreditLogementAuto => match age_bracket {
-            AgeBracket::Under36 | AgeBracket::Age36 => GuaranteeType::CreditLogementInitio,
-            AgeBracket::Over36 => GuaranteeType::CreditLogementClassic,
-        },
-        other => other,
-    };
-
-    match resolved {
+    let refund_rate = baremes.credit_logement_refund_rate_pct;
+    match resolve_guarantee_type(guarantee_type, age_bracket) {
         GuaranteeType::CreditLogementInitio => {
-            // Barème Initio (< 37 ans) : 0 € de commission de caution au départ,
-            // versement FMG initial (~0,80% + 200 € forfaitaire), commission prélevée à la fin sur la restitution.
-            let fmg = round2(dec!(200) + borrowed_principal * dec!(0.0080));
-            let deferred_commission = round2(dec!(300) + borrowed_principal * dec!(0.0022));
-            let gross_refund = round2(fmg * dec!(0.70));
-            let estimated_refund = (gross_refund - deferred_commission).max(Decimal::ZERO);
+            // Initio : seul le FMG est versé au départ ; la commission (plus élevée qu'en Classic) est prélevée
+            // en fin de prêt sur la restitution du FMG.
+            let fmg = credit_logement_fmg(borrowed_principal, baremes);
+            let deferred_commission = round2(
+                baremes.credit_logement_initio_commission_fixed_eur
+                    + pct_of(borrowed_principal, baremes.credit_logement_initio_commission_rate_pct),
+            );
+            let gross_refund = round2(pct_of(fmg, refund_rate));
+            let estimated_refund = round2((gross_refund - deferred_commission).max(Decimal::ZERO));
             GuaranteeBreakdown {
                 upfront: fmg,
-                estimated_refund: round2(estimated_refund),
+                estimated_refund,
                 net_cost: round2(fmg - estimated_refund),
-                label: "Crédit Logement Initio (< 37 ans, 0 € commission au départ)".to_string(),
+                label: "Crédit Logement Initio (< 37 ans, 0 € commission au départ) · estimation"
+                    .to_string(),
             }
         }
         GuaranteeType::CreditLogementClassic | GuaranteeType::CreditLogementAuto => {
-            // Barème Classic Crédit Logement : commission plafonnée (~300 à 650 €) + FMG (~0,80 % + 200 €)
-            let commission = round2((dec!(300) + borrowed_principal * dec!(0.00175)).min(dec!(650)));
-            let fmg = round2(dec!(200) + borrowed_principal * dec!(0.0080));
+            let commission = round2(
+                (baremes.credit_logement_classic_commission_fixed_eur
+                    + pct_of(borrowed_principal, baremes.credit_logement_classic_commission_rate_pct))
+                .min(baremes.credit_logement_classic_commission_cap_eur),
+            );
+            let fmg = credit_logement_fmg(borrowed_principal, baremes);
             let upfront = round2(commission + fmg);
-            let estimated_refund = round2(fmg * dec!(0.70));
+            let estimated_refund = round2(pct_of(fmg, refund_rate));
             GuaranteeBreakdown {
                 upfront,
                 estimated_refund,
                 net_cost: round2(upfront - estimated_refund),
-                label: "Crédit Logement Classic (caution mutuelle LBP)".to_string(),
+                label: "Crédit Logement Classic (caution mutuelle LBP) · estimation".to_string(),
             }
         }
         GuaranteeType::HypothequePpd => {
-            let rate = if is_neuf { dec!(0.0155) } else { dec!(0.0095) };
-            let upfront = round2(dec!(450) + borrowed_principal * rate);
+            let rate = if is_neuf {
+                baremes.hypotheque_neuf_rate_pct
+            } else {
+                baremes.hypotheque_ancien_rate_pct
+            };
+            let upfront = round2(baremes.hypotheque_fixed_eur + pct_of(borrowed_principal, rate));
             GuaranteeBreakdown {
                 upfront,
                 estimated_refund: Decimal::ZERO,
                 net_cost: upfront,
                 label: if is_neuf {
-                    "Hypothèque conventionnelle (VEFA)".to_string()
+                    "Hypothèque conventionnelle (VEFA) · estimation".to_string()
                 } else {
-                    "Hypothèque Légale Spéciale (ex-PPD)".to_string()
+                    "Hypothèque Légale Spéciale (ex-PPD) · estimation".to_string()
                 },
             }
         }
@@ -294,7 +321,7 @@ pub fn compute_guarantee(
 /// Calcule les frais de garantie complets d'un montage (Prêt Principal LBP + PTZ 0 %, hors Action Logement),
 /// et retourne également la part strictement imputable au Prêt Principal pour le contrôle d'usure Art. L314-6.
 /// - Crédit Logement (Initio / Classic) : tarification par prêt garanti ; le PTZ bénéficie d'une exonération
-///   de commission de caution (seul le versement au FMG est dû, restituable à ~70 % en fin de prêt).
+///   de commission de caution (seul le versement au FMG est dû, restituable en fin de prêt).
 /// - Hypothèque / PPD : acte unique portant sur le cumul Prêt Principal + PTZ (proratisé pour le TAEG principal).
 pub fn compute_guarantee_bundle(
     principal_loan: Decimal,
@@ -302,51 +329,40 @@ pub fn compute_guarantee_bundle(
     age_bracket: AgeBracket,
     guarantee_type: GuaranteeType,
     is_neuf: bool,
+    baremes: &Baremes2026,
 ) -> (GuaranteeBreakdown, Decimal) {
     let p_pos = principal_loan.max(Decimal::ZERO);
     let ptz_pos = ptz_amount.max(Decimal::ZERO);
     if p_pos <= Decimal::ZERO && ptz_pos <= Decimal::ZERO {
         return (
-            compute_guarantee(Decimal::ZERO, age_bracket, guarantee_type, is_neuf),
+            compute_guarantee(Decimal::ZERO, age_bracket, guarantee_type, is_neuf, baremes),
             Decimal::ZERO,
         );
     }
 
-    let resolved = match guarantee_type {
-        GuaranteeType::CreditLogementAuto => match age_bracket {
-            AgeBracket::Under36 | AgeBracket::Age36 => GuaranteeType::CreditLogementInitio,
-            AgeBracket::Over36 => GuaranteeType::CreditLogementClassic,
-        },
-        other => other,
-    };
-
+    let resolved = resolve_guarantee_type(guarantee_type, age_bracket);
     match resolved {
         GuaranteeType::CreditLogementInitio
         | GuaranteeType::CreditLogementClassic
         | GuaranteeType::CreditLogementAuto => {
-            let main_g = compute_guarantee(p_pos, age_bracket, resolved, is_neuf);
+            let main_g = compute_guarantee(p_pos, age_bracket, resolved, is_neuf, baremes);
             if ptz_pos <= Decimal::ZERO {
                 let p_up = main_g.upfront;
                 return (main_g, p_up);
             }
-            // Barème PTZ Crédit Logement : 0 € de commission de caution, FMG seul (~0,80 % + 200 €), restitué à ~70 %
-            let ptz_fmg = round2(dec!(200) + ptz_pos * dec!(0.0080));
-            let ptz_refund = round2(ptz_fmg * dec!(0.70));
+            // PTZ garanti par Crédit Logement : 0 € de commission de caution, FMG seul, restituable
+            let ptz_fmg = credit_logement_fmg(ptz_pos, baremes);
+            let ptz_refund = round2(pct_of(ptz_fmg, baremes.credit_logement_refund_rate_pct));
             let ptz_net = round2(ptz_fmg - ptz_refund);
             let total_upfront = round2(main_g.upfront + ptz_fmg);
             let total_refund = round2(main_g.estimated_refund + ptz_refund);
             let total_net = round2(main_g.net_cost + ptz_net);
-            let base_label = if p_pos > Decimal::ZERO {
-                main_g.label
-            } else if resolved == GuaranteeType::CreditLogementInitio {
-                "Crédit Logement Initio (PTZ seul)".to_string()
-            } else {
-                "Crédit Logement Classic (PTZ seul)".to_string()
-            };
             let label = if p_pos > Decimal::ZERO {
-                format!("{} + FMG PTZ", base_label)
+                format!("{} + FMG PTZ", main_g.label)
+            } else if resolved == GuaranteeType::CreditLogementInitio {
+                "Crédit Logement Initio (PTZ seul) · estimation".to_string()
             } else {
-                base_label
+                "Crédit Logement Classic (PTZ seul) · estimation".to_string()
             };
             (
                 GuaranteeBreakdown {
@@ -355,12 +371,16 @@ pub fn compute_guarantee_bundle(
                     net_cost: total_net,
                     label,
                 },
-                main_g.upfront,
+                if p_pos > Decimal::ZERO {
+                    main_g.upfront
+                } else {
+                    Decimal::ZERO
+                },
             )
         }
         GuaranteeType::HypothequePpd => {
             let total_cap = p_pos + ptz_pos;
-            let total_g = compute_guarantee(total_cap, age_bracket, resolved, is_neuf);
+            let total_g = compute_guarantee(total_cap, age_bracket, resolved, is_neuf, baremes);
             let p_up = if total_cap > Decimal::ZERO && p_pos > Decimal::ZERO {
                 round2(total_g.upfront * (p_pos / total_cap))
             } else {
@@ -387,14 +407,15 @@ pub fn action_logement_rfr_cap(household_size: u8, baremes: &Baremes2026) -> Dec
     }
 }
 
-/// Calcule le montant maximal éligible du Prêt Accession Action Logement (30 000 €, 40 % max opération,
+/// Calcule le montant maximal éligible du Prêt Accession Action Logement (30 000 €, 40 % max opération hors BRS,
 /// taux 1 %, durée max 25 ans / 300 mois, réservé aux salariés du privé primo-accédants sous plafond PLI).
 pub fn compute_action_logement_max(
     profile: &BorrowerProfile,
     baremes: &Baremes2026,
     purchase_price: Decimal,
-    is_neuf: bool,
+    kind: EnvelopeKind,
 ) -> (Decimal, Option<String>) {
+    let is_neuf = kind != EnvelopeKind::AncienPrimo;
     if !is_neuf || !profile.private_sector_action_logement {
         return (Decimal::ZERO, None);
     }
@@ -417,10 +438,15 @@ pub fn compute_action_logement_max(
             );
         }
     }
-    let max_amount = baremes
-        .action_logement_max_eur
-        .min(round2(purchase_price * dec!(0.40)))
-        .max(Decimal::ZERO);
+    // Limite de 40 % du coût de l'opération, sauf en Bail Réel Solidaire (et vente HLM) selon Action Logement
+    let max_amount = if kind == EnvelopeKind::NeufBrs {
+        baremes.action_logement_max_eur
+    } else {
+        baremes
+            .action_logement_max_eur
+            .min(round2(purchase_price * dec!(0.40)))
+    }
+    .max(Decimal::ZERO);
     (max_amount, None)
 }
 
@@ -1204,6 +1230,7 @@ fn allocate(
         profile.age_bracket,
         profile.guarantee_type,
         ctx.is_neuf,
+        ctx.baremes,
     );
     let mut principal_guarantee_upfront = Decimal::ZERO;
     let mut dossier_fees = Decimal::ZERO;
@@ -1230,6 +1257,7 @@ fn allocate(
             profile.age_bracket,
             profile.guarantee_type,
             ctx.is_neuf,
+            ctx.baremes,
         );
         let stable =
             next_guarantee.upfront == guarantee.upfront && next_dossier == dossier_fees;
@@ -1325,7 +1353,7 @@ fn build_montage(ctx: &MontageContext, price: Decimal, cap: Option<Decimal>) -> 
     let notary =
         compute_notary_fees_for_kind(price, ctx.kind, profile.is_first_time_buyer, baremes);
     let ptz = compute_ptz_2026(profile, price, ctx.kind);
-    let (al_raw, al_note) = compute_action_logement_max(profile, baremes, price, ctx.is_neuf);
+    let (al_raw, al_note) = compute_action_logement_max(profile, baremes, price, ctx.kind);
     let ptz_max = if ptz.eligible {
         ptz.max_amount
     } else {
@@ -1613,6 +1641,28 @@ pub fn estimate_owner_charges_for_kind(
         home_insurance,
         maintenance,
         total,
+    }
+}
+
+/// Zonage ABC : le moteur applique les paramètres PTZ / BRS / TVA 5,5 % de la zone A / A bis.
+/// C'est certain pour Paris et la petite couronne dense ; ailleurs (Seine-et-Marne, Plateau briard…),
+/// le zonage doit être vérifié commune par commune (zone B1 : tranches, plafonds et quotités PTZ différents).
+pub fn zoning_check_warning(postal_code: &str, commune: &str) -> Option<String> {
+    let cp = postal_code.trim();
+    let dept = cp.get(0..2).unwrap_or("");
+    let plateau_briard = matches!(cp, "94440" | "94490" | "94510" | "94520" | "94880");
+    let dense_core = cp.len() == 5
+        && cp.chars().all(|c| c.is_ascii_digit())
+        && matches!(dept, "75" | "92" | "93" | "94")
+        && !plateau_briard;
+    if dense_core {
+        None
+    } else {
+        Some(format!(
+            "Zonage ABC à vérifier pour {} ({}) : PTZ et plafonds BRS / TVA 5,5 % sont calculés avec les paramètres de la zone A / A bis — confirmez la zone sur le simulateur officiel de service-public.fr.",
+            if commune.trim().is_empty() { "cette commune" } else { commune.trim() },
+            if cp.is_empty() { "code postal inconnu" } else { cp }
+        ))
     }
 }
 
@@ -2058,6 +2108,11 @@ fn compute_property_plan_with_schedule(
     let min_rav = caps.min_reste_a_vivre;
 
     let mut warnings = montage_warnings;
+    if is_neuf {
+        if let Some(w) = zoning_check_warning(&listing.postal_code, &listing.commune) {
+            warnings.push(w);
+        }
+    }
     if let Some(note) = al_note {
         warnings.push(note);
     }
@@ -2585,7 +2640,7 @@ mod tests {
         p.target_duration_years = 25;
         p.rfr_n_minus_2 = Some(dec!(34000)); // <= 43 953 € PLI 1p
 
-        let (al_ok, note_ok) = compute_action_logement_max(&p, &baremes, dec!(220000), true);
+        let (al_ok, note_ok) = compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
         assert_eq!(al_ok, dec!(30000));
         assert!(note_ok.is_none());
 
@@ -2600,7 +2655,7 @@ mod tests {
 
         // RFR 45 000 € (> 43 953 € PLI 1p, même si <= 49 000 € PTZ Tranche 4) -> Action Logement = 0 € !
         p.rfr_n_minus_2 = Some(dec!(45000));
-        let (al_over_pli, note_over) = compute_action_logement_max(&p, &baremes, dec!(220000), true);
+        let (al_over_pli, note_over) = compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
         assert_eq!(al_over_pli, Decimal::ZERO);
         assert!(note_over.as_deref().is_some_and(|n| n.contains("PLI")));
         let env_over = compute_envelope(&p, &baremes, EnvelopeKind::NeufVefa);
@@ -2610,7 +2665,28 @@ mod tests {
         // Non primo-accédant -> Action Logement = 0 €
         p.rfr_n_minus_2 = Some(dec!(30000));
         p.is_first_time_buyer = false;
-        assert_eq!(compute_action_logement_max(&p, &baremes, dec!(220000), true).0, Decimal::ZERO);
+        assert_eq!(compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0, Decimal::ZERO);
+    }
+
+    #[test]
+    fn zoning_is_flagged_outside_paris_and_dense_inner_suburbs() {
+        assert!(zoning_check_warning("75020", "Paris 20e").is_none());
+        assert!(zoning_check_warning("93100", "Montreuil").is_none());
+        assert!(zoning_check_warning("94300", "Vincennes").is_none());
+        assert!(zoning_check_warning("77600", "Bussy-Saint-Georges").is_some());
+        assert!(zoning_check_warning("94440", "Santeny").is_some());
+        assert!(zoning_check_warning("", "").is_some());
+    }
+
+    #[test]
+    fn action_logement_40pct_cap_does_not_apply_to_brs() {
+        let baremes = Baremes2026::default();
+        let p = BorrowerProfile::default();
+        // 60 000 € : 40 % = 24 000 € en VEFA, mais 30 000 € en BRS
+        let (vefa, _) = compute_action_logement_max(&p, &baremes, dec!(60000), EnvelopeKind::NeufVefa);
+        let (brs, _) = compute_action_logement_max(&p, &baremes, dec!(60000), EnvelopeKind::NeufBrs);
+        assert_eq!(vefa, dec!(24000.00));
+        assert_eq!(brs, dec!(30000));
     }
 
     #[test]
@@ -3165,12 +3241,14 @@ mod tests {
 
     #[test]
     fn guarantee_bundle_includes_ptz_fmg_without_inflating_principal_taeg() {
+        let baremes = Baremes2026::default();
         let (g_only, p_only) = compute_guarantee_bundle(
             dec!(120000),
             Decimal::ZERO,
             AgeBracket::Under36,
             GuaranteeType::CreditLogementInitio,
             true,
+            &baremes,
         );
         let (g_with_ptz, p_with_ptz) = compute_guarantee_bundle(
             dec!(120000),
@@ -3178,11 +3256,30 @@ mod tests {
             AgeBracket::Under36,
             GuaranteeType::CreditLogementInitio,
             true,
+            &baremes,
         );
-        // PTZ FMG = 200 + 0.80% * 60 000 = 680 €
-        assert_eq!(g_with_ptz.upfront - g_only.upfront, dec!(680.00));
+        // PTZ FMG = 10 € + 1,00 % × 60 000 = 610 € (barème estimatif par défaut)
+        assert_eq!(g_with_ptz.upfront - g_only.upfront, dec!(610.00));
         // Part imputable au Prêt Principal inchangée (Art. L314-6)
         assert_eq!(p_with_ptz, p_only);
         assert!(g_with_ptz.label.contains("FMG PTZ"));
+        assert!(g_with_ptz.label.contains("estimation"));
+    }
+
+    /// Calage des estimations Crédit Logement sur l'exemple public le plus cité (Classic, 200 000 €) :
+    /// commission 650 € + FMG 2 010 € = 2 660 €.
+    #[test]
+    fn credit_logement_classic_estimate_matches_public_200k_example() {
+        let baremes = Baremes2026::default();
+        let g = compute_guarantee(
+            dec!(200000),
+            AgeBracket::Over36,
+            GuaranteeType::CreditLogementAuto,
+            false,
+            &baremes,
+        );
+        assert_eq!(g.upfront, dec!(2660.00));
+        // Restitution prudente : 65 % du FMG (2 010 €) = 1 306,50 €
+        assert_eq!(g.estimated_refund, dec!(1306.50));
     }
 }

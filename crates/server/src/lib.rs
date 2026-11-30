@@ -4317,6 +4317,44 @@ struct BaremesSyncReport {
     period_label: String,
     sources: Vec<String>,
     synced_at: String,
+    /// Champs saisis manuellement et conservés (non écrasés par la synchronisation).
+    preserved_manual_fields: Vec<String>,
+    /// Valeurs en ligne rejetées par les contrôles de plausibilité.
+    rejected: Vec<String>,
+}
+
+/// Fusionne de nouvelles valeurs officielles avec les barèmes courants : tout champ que l'utilisateur a modifié
+/// depuis la dernière synchronisation (valeur courante ≠ instantané officiel précédent) est conservé.
+pub fn merge_official_baremes(
+    current: &Baremes2026,
+    last_official: &Baremes2026,
+    new_official: &Baremes2026,
+) -> (Baremes2026, Vec<String>) {
+    let to_map = |b: &Baremes2026| match serde_json::to_value(b) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let cur = to_map(current);
+    let last = to_map(last_official);
+    let mut merged = to_map(new_official);
+    let mut preserved = Vec::new();
+    for (key, cur_val) in &cur {
+        if last.get(key) != Some(cur_val) && merged.get(key) != Some(cur_val) {
+            merged.insert(key.clone(), cur_val.clone());
+            preserved.push(key.clone());
+        }
+    }
+    let merged = serde_json::from_value(serde_json::Value::Object(merged))
+        .unwrap_or_else(|_| new_official.clone());
+    (merged, preserved)
+}
+
+fn within_abs(new: Decimal, reference: Decimal, max_delta: Decimal) -> bool {
+    (new - reference).abs() <= max_delta
+}
+
+fn within_rel(new: Decimal, reference: Decimal, max_ratio: Decimal) -> bool {
+    reference > Decimal::ZERO && ((new - reference).abs() / reference) <= max_ratio
 }
 
 #[derive(Serialize)]
@@ -4638,13 +4676,7 @@ pub fn extract_anil_psla_brs_ceilings(html: &str) -> Option<AnilBrsCeilings> {
         8_500,
         60,
     );
-    let price_cap_ht_m2_zone_a = extract_euro_int_after(
-        &text,
-        &["zone a ", " a "],
-        3_500,
-        6_500,
-        50,
-    );
+    let price_cap_ht_m2_zone_a = extract_zone_a_price_cap(&text);
     Some(AnilBrsCeilings {
         cap_1p,
         cap_2p,
@@ -4656,6 +4688,34 @@ pub fn extract_anil_psla_brs_ceilings(html: &str) -> Option<AnilBrsCeilings> {
         price_cap_ht_m2_zone_a,
         price_cap_ht_m2_zone_abis,
     })
+}
+
+/// Plafond de prix HT/m² en zone A : marqueur « zone a » strict, en excluant « zone a bis »
+/// (l'ancien marqueur " a " capturait le premier nombre suivant n'importe quel « a » du texte).
+fn extract_zone_a_price_cap(text_lower: &str) -> Option<Decimal> {
+    let marker = "zone a";
+    let mut from = 0usize;
+    while let Some(rel) = text_lower[from..].find(marker) {
+        let after = from + rel + marker.len();
+        let rest = text_lower[after..].trim_start_matches([' ', ':', '\u{a0}']);
+        let next_is_letter = text_lower[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic());
+        if !rest.starts_with("bis") && !next_is_letter {
+            let mut end = text_lower.len().min(after + 50);
+            while end > after && !text_lower.is_char_boundary(end) {
+                end -= 1;
+            }
+            // Sentinelle non vide : un marqueur vide ferait boucler extract_euro_int_after indéfiniment
+            let probe = format!("§{}", &text_lower[after..end]);
+            if let Some(v) = extract_euro_int_after(&probe, &["§"], 3_500, 6_500, 60) {
+                return Some(v);
+            }
+        }
+        from = after;
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4769,14 +4829,8 @@ async fn fetch_live_bdf_usury(
                 prev_y, prev_q
             ),
         ),
-        (
-            "economie.gouv.fr (Taux d'usure officiel)".to_string(),
-            "https://www.economie.gouv.fr/particuliers/gerer-mon-argent/emprunter-et-sassurer/pret-ce-quil-faut-savoir-sur-le-taux-dusure".to_string(),
-        ),
-        (
-            "service-public.gouv.fr (Taux d'usure officiel)".to_string(),
-            "https://www.service-public.gouv.fr/particuliers/actualites/A17054".to_string(),
-        ),
+        // Pas de repli vers des pages de vulgarisation (economie.gouv, service-public) : elles peuvent afficher
+        // les seuils d'un trimestre précédent. À défaut de page Banque de France, le référentiel JSON fait foi.
     ];
 
     for (label, url) in candidates {
@@ -4847,7 +4901,7 @@ async fn fetch_live_action_logement_terms(http: &Client) -> Option<(String, Acti
 }
 
 async fn sync_baremes_internal(state: &AppState) -> Result<BaremesSyncReport, (StatusCode, String)> {
-    let mut baremes = state.storage.get_baremes().unwrap_or_default();
+    let current = state.storage.get_baremes().unwrap_or_default();
     let mut sources: Vec<String> = Vec::new();
     let mut period_label = "Barèmes actuels conservés (mode hors-ligne)".to_string();
     let mut live_official_json_ok = false;
@@ -4880,98 +4934,194 @@ async fn sync_baremes_internal(state: &AppState) -> Result<BaremesSyncReport, (S
         fetch_live_action_logement_terms(&state.http)
     );
 
+    let mut rejected: Vec<String> = Vec::new();
+    // Référence = dernières valeurs officielles connues (ou barèmes courants au premier passage)
+    let last_official = state
+        .storage
+        .get_baremes_official_snapshot()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| current.clone());
+    let mut official = last_official.clone();
+
     if let Some(doc) = json_doc {
-        baremes = doc.baremes;
-        live_official_json_ok = true;
-        any_live_update = true;
-        if let Some(lbl) = doc.period_label {
-            period_label = lbl;
-        }
-        if let Some(srcs) = doc.sources {
-            sources.extend(srcs);
-        } else {
-            sources.push("Référentiel officiel DMTO / BRS / Action Logement".to_string());
+        match doc.baremes.validate() {
+            Ok(()) => {
+                official = doc.baremes;
+                live_official_json_ok = true;
+                any_live_update = true;
+                if let Some(lbl) = doc.period_label {
+                    period_label = lbl;
+                }
+                if let Some(srcs) = doc.sources {
+                    sources.extend(srcs);
+                } else {
+                    sources.push("Référentiel officiel DMTO / BRS / Action Logement".to_string());
+                }
+            }
+            Err(e) => rejected.push(format!("Référentiel JSON en ligne incohérent ignoré : {}", e)),
         }
     }
 
     if let Some((bdf_label, r_20p, r_10_20, r_u10, avg_20p)) = bdf_res {
-        baremes.usury_20y_plus_pct = r_20p;
-        baremes.usury_10_to_20y_pct = r_10_20;
-        if let Some(u10) = r_u10 {
-            baremes.usury_under_10y_pct = u10;
-        }
-        baremes.bdf_avg_rate_20y_plus_pct = avg_20p;
-        live_bdf_ok = true;
-        any_live_update = true;
-        sources.insert(
-            0,
-            format!(
-                "{} (en direct : usure ≥20 ans = {:.2} %, 10–20 ans = {:.2} %, taux moyen = {:.2} %)",
-                bdf_label, r_20p, r_10_20, avg_20p
-            ),
-        );
-        if !live_official_json_ok {
-            period_label = format!("{} + sources officielles en direct", bdf_label);
+        // Plausibilité : variation trimestrielle ≤ 1,5 pt et taux moyen < seuil d'usure
+        let max_delta = Decimal::new(150, 2);
+        let plausible = within_abs(r_20p, official.usury_20y_plus_pct, max_delta)
+            && within_abs(r_10_20, official.usury_10_to_20y_pct, max_delta)
+            && r_u10.is_none_or(|u| within_abs(u, official.usury_under_10y_pct, max_delta))
+            && avg_20p < r_20p;
+        if plausible {
+            official.usury_20y_plus_pct = r_20p;
+            official.usury_10_to_20y_pct = r_10_20;
+            if let Some(u10) = r_u10 {
+                official.usury_under_10y_pct = u10;
+            }
+            official.bdf_avg_rate_20y_plus_pct = avg_20p;
+            live_bdf_ok = true;
+            any_live_update = true;
+            sources.insert(
+                0,
+                format!(
+                    "{} (en direct : usure ≥20 ans = {:.2} %, 10–20 ans = {:.2} %, taux moyen = {:.2} %)",
+                    bdf_label, r_20p, r_10_20, avg_20p
+                ),
+            );
+            if !live_official_json_ok {
+                period_label = format!("{} + sources officielles en direct", bdf_label);
+            }
+        } else {
+            rejected.push(format!(
+                "{} : seuils lus ({} % / {} %) trop éloignés des valeurs connues ({} % / {} %) — ignorés.",
+                bdf_label,
+                r_20p,
+                r_10_20,
+                official.usury_20y_plus_pct,
+                official.usury_10_to_20y_pct
+            ));
         }
     }
 
     if let Some((anil_label, ceilings)) = anil_res {
-        baremes.brs_rfr_cap_1p = ceilings.cap_1p;
-        baremes.brs_rfr_cap_2p = ceilings.cap_2p;
-        baremes.brs_rfr_cap_3p = ceilings.cap_3p;
-        baremes.brs_rfr_cap_4p = ceilings.cap_4p;
-        baremes.brs_rfr_cap_5p = ceilings.cap_5p;
-        baremes.brs_rfr_cap_6p = ceilings.cap_6p;
-        if let Some(ext) = ceilings.cap_extra {
-            baremes.brs_rfr_cap_extra = ext;
+        // Plausibilité : plafonds de ressources à ±15 % des valeurs connues
+        let max_ratio = Decimal::new(15, 2);
+        let plausible = within_rel(ceilings.cap_1p, official.brs_rfr_cap_1p, max_ratio)
+            && within_rel(ceilings.cap_2p, official.brs_rfr_cap_2p, max_ratio)
+            && within_rel(ceilings.cap_3p, official.brs_rfr_cap_3p, max_ratio)
+            && within_rel(ceilings.cap_4p, official.brs_rfr_cap_4p, max_ratio)
+            && within_rel(ceilings.cap_5p, official.brs_rfr_cap_5p, max_ratio)
+            && within_rel(ceilings.cap_6p, official.brs_rfr_cap_6p, max_ratio);
+        if plausible {
+            official.brs_rfr_cap_1p = ceilings.cap_1p;
+            official.brs_rfr_cap_2p = ceilings.cap_2p;
+            official.brs_rfr_cap_3p = ceilings.cap_3p;
+            official.brs_rfr_cap_4p = ceilings.cap_4p;
+            official.brs_rfr_cap_5p = ceilings.cap_5p;
+            official.brs_rfr_cap_6p = ceilings.cap_6p;
+            if let Some(ext) = ceilings
+                .cap_extra
+                .filter(|e| within_rel(*e, official.brs_rfr_cap_extra, max_ratio))
+            {
+                official.brs_rfr_cap_extra = ext;
+            }
+            official.tva55_rfr_cap_1p = ceilings.cap_1p;
+            official.tva55_rfr_cap_2p = ceilings.cap_2p;
+            // Plafonds de prix : retenus seulement s'ils sont cohérents entre eux (zone A < zone A bis)
+            match (ceilings.price_cap_ht_m2_zone_a, ceilings.price_cap_ht_m2_zone_abis) {
+                (Some(pa), Some(pabis))
+                    if pa < pabis
+                        && within_rel(pa, official.brs_price_cap_ht_m2_zone_a, max_ratio)
+                        && within_rel(pabis, official.brs_price_cap_ht_m2_zone_abis, max_ratio) =>
+                {
+                    official.brs_price_cap_ht_m2_zone_a = pa;
+                    official.brs_price_cap_ht_m2_zone_abis = pabis;
+                }
+                (None, None) => {}
+                _ => rejected.push(format!(
+                    "{} : plafonds de prix HT/m² incohérents ignorés.",
+                    anil_label
+                )),
+            }
+            any_live_update = true;
+            sources.insert(
+                if live_bdf_ok { 1 } else { 0 },
+                format!(
+                    "{} (en direct : 1p = {} €, 2p = {} €, 3p = {} €)",
+                    anil_label, ceilings.cap_1p, ceilings.cap_2p, ceilings.cap_3p
+                ),
+            );
+        } else {
+            rejected.push(format!(
+                "{} : plafonds de ressources lus trop éloignés des valeurs connues — ignorés.",
+                anil_label
+            ));
         }
-        baremes.tva55_rfr_cap_1p = ceilings.cap_1p;
-        baremes.tva55_rfr_cap_2p = ceilings.cap_2p;
-        if let Some(pa) = ceilings.price_cap_ht_m2_zone_a {
-            baremes.brs_price_cap_ht_m2_zone_a = pa;
-        }
-        if let Some(pabis) = ceilings.price_cap_ht_m2_zone_abis {
-            baremes.brs_price_cap_ht_m2_zone_abis = pabis;
-        }
-        any_live_update = true;
-        sources.insert(
-            if live_bdf_ok { 1 } else { 0 },
-            format!(
-                "{} (en direct : 1p = {} €, 2p = {} €, 3p = {} €)",
-                anil_label, ceilings.cap_1p, ceilings.cap_2p, ceilings.cap_3p
-            ),
-        );
     }
 
     if let Some((al_label, terms)) = al_res {
-        baremes.action_logement_max_eur = terms.max_eur;
-        baremes.action_logement_rate_pct = terms.rate_pct;
-        baremes.action_logement_max_months = terms.max_months;
-        any_live_update = true;
-        sources.push(format!(
-            "{} (en direct : {} € à {:.2} %, max {} ans)",
-            al_label,
-            terms.max_eur,
-            terms.rate_pct,
-            terms.max_months / 12
-        ));
+        let plausible = within_rel(terms.max_eur, official.action_logement_max_eur, Decimal::new(50, 2))
+            && within_abs(terms.rate_pct, official.action_logement_rate_pct, Decimal::new(200, 2))
+            && (120..=300).contains(&terms.max_months);
+        if plausible {
+            official.action_logement_max_eur = terms.max_eur;
+            official.action_logement_rate_pct = terms.rate_pct;
+            official.action_logement_max_months = terms.max_months;
+            any_live_update = true;
+            sources.push(format!(
+                "{} (en direct : {} € à {:.2} %, max {} ans)",
+                al_label,
+                terms.max_eur,
+                terms.rate_pct,
+                terms.max_months / 12
+            ));
+        } else {
+            rejected.push(format!(
+                "{} : conditions lues incohérentes ({} € à {} %, {} mois) — ignorées.",
+                al_label, terms.max_eur, terms.rate_pct, terms.max_months
+            ));
+        }
     }
 
     let synced_at = Utc::now().to_rfc3339();
+    let mut preserved_manual_fields = Vec::new();
     if any_live_update {
-        state.storage.save_baremes(&baremes).map_err(internal_err)?;
-        let _ = state.storage.set_baremes_last_sync(&synced_at);
-        state.invalidate_calc_cache();
-        state.recalculate_all_listings().map_err(internal_err)?;
-        state.emit_event(
-            "baremes_synced",
-            serde_json::json!({ "live_bdf_ok": live_bdf_ok, "synced_at": synced_at }),
-        );
+        if let Err(e) = official.validate() {
+            rejected.push(format!("Barèmes synchronisés incohérents, rien n'a été modifié : {}", e));
+        } else {
+            let (merged, preserved) = merge_official_baremes(&current, &last_official, &official);
+            preserved_manual_fields = preserved;
+            merged.validate().map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Fusion des barèmes incohérente, rien n'a été modifié : {}", e),
+                )
+            })?;
+            state.storage.save_baremes(&merged).map_err(internal_err)?;
+            state
+                .storage
+                .set_baremes_official_snapshot(&official)
+                .map_err(internal_err)?;
+            let _ = state.storage.set_baremes_last_sync(&synced_at);
+            state.invalidate_calc_cache();
+            state.recalculate_all_listings().map_err(internal_err)?;
+            state.emit_event(
+                "baremes_synced",
+                serde_json::json!({ "live_bdf_ok": live_bdf_ok, "synced_at": synced_at }),
+            );
+            if !preserved_manual_fields.is_empty() {
+                sources.push(format!(
+                    "Valeurs saisies manuellement conservées : {}",
+                    preserved_manual_fields.join(", ")
+                ));
+            }
+        }
     } else if sources.is_empty() {
         sources.push(
             "Sources en ligne indisponibles — vos barèmes enregistrés ont été conservés intacts."
                 .to_string(),
         );
+    }
+    for r in &rejected {
+        sources.push(format!("⚠ {}", r));
     }
 
     Ok(BaremesSyncReport {
@@ -4980,6 +5130,8 @@ async fn sync_baremes_internal(state: &AppState) -> Result<BaremesSyncReport, (S
         period_label,
         sources,
         synced_at,
+        preserved_manual_fields,
+        rejected,
     })
 }
 
@@ -6210,6 +6362,31 @@ mod tests {
                 foreign
             );
         }
+    }
+
+    #[test]
+    fn sync_keeps_manual_edits_and_updates_untouched_fields() {
+        let last_official = Baremes2026::default();
+        let mut current = last_official.clone();
+        // L'utilisateur a saisi sa propre restitution FMG (issue de son offre LBP)
+        current.credit_logement_refund_rate_pct = Decimal::new(72, 0);
+        let mut new_official = last_official.clone();
+        new_official.usury_20y_plus_pct = Decimal::new(529, 2);
+        new_official.credit_logement_refund_rate_pct = Decimal::new(60, 0);
+
+        let (merged, preserved) = merge_official_baremes(&current, &last_official, &new_official);
+        assert_eq!(merged.usury_20y_plus_pct, Decimal::new(529, 2), "champ non modifié : mis à jour");
+        assert_eq!(merged.credit_logement_refund_rate_pct, Decimal::new(72, 0), "saisie manuelle conservée");
+        assert_eq!(preserved, vec!["credit_logement_refund_rate_pct".to_string()]);
+    }
+
+    #[test]
+    fn anil_zone_a_price_cap_ignores_zone_a_bis_and_random_words() {
+        let html = "<p>Il a 4 200 adhérents.</p><table><tr><td>Zone A bis</td><td>5 837 €</td></tr><tr><td>Zone A</td><td>4 423 €</td></tr></table>";
+        let text = strip_html_to_normalized_text(html).to_lowercase();
+        assert_eq!(extract_zone_a_price_cap(&text), Some(Decimal::new(4423, 0)));
+        let no_zone = strip_html_to_normalized_text("<p>Il a 4 200 adhérents.</p>").to_lowercase();
+        assert_eq!(extract_zone_a_price_cap(&no_zone), None);
     }
 
     #[test]

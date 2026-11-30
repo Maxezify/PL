@@ -275,6 +275,17 @@ impl Baremes2026 {
         c.range_int("La durée max du Prêt Action Logement (mois)", self.action_logement_max_months as i64, 12, 300);
         c.range("Le reste à vivre minimal 1 pers.", self.min_reste_a_vivre_1p, z, dec!(100000));
         c.range("Le reste à vivre par personne supplémentaire", self.min_reste_a_vivre_extra_person, z, dec!(100000));
+        c.range("Le taux FMG Crédit Logement (%)", self.credit_logement_fmg_rate_pct, z, dec!(5));
+        c.range("La part fixe FMG Crédit Logement", self.credit_logement_fmg_fixed_eur, z, dec!(5000));
+        c.range("Le taux de restitution du FMG (%)", self.credit_logement_refund_rate_pct, z, dec!(100));
+        c.range("La commission Classic (part fixe)", self.credit_logement_classic_commission_fixed_eur, z, dec!(10000));
+        c.range("La commission Classic (%)", self.credit_logement_classic_commission_rate_pct, z, dec!(5));
+        c.range("Le plafond de commission Classic", self.credit_logement_classic_commission_cap_eur, z, dec!(10000));
+        c.range("La commission Initio (part fixe)", self.credit_logement_initio_commission_fixed_eur, z, dec!(10000));
+        c.range("La commission Initio (%)", self.credit_logement_initio_commission_rate_pct, z, dec!(5));
+        c.range("La part fixe de l'hypothèque", self.hypotheque_fixed_eur, z, dec!(10000));
+        c.range("Le taux d'hypothèque ancien (%)", self.hypotheque_ancien_rate_pct, z, dec!(5));
+        c.range("Le taux d'hypothèque neuf (%)", self.hypotheque_neuf_rate_pct, z, dec!(5));
         c.finish()
     }
 }
@@ -334,6 +345,23 @@ pub struct Baremes2026 {
     pub min_reste_a_vivre_1p: Decimal,
     /// Supplément reste à vivre par personne additionnelle (€).
     pub min_reste_a_vivre_extra_person: Decimal,
+    /// Garantie Crédit Logement — ESTIMATIONS à ajuster avec l'offre LBP (pas de grille officielle publique).
+    /// Participation au FMG = taux × capital + part fixe (≈ 2 010 € pour 200 000 € selon les simulateurs publics).
+    pub credit_logement_fmg_rate_pct: Decimal,
+    pub credit_logement_fmg_fixed_eur: Decimal,
+    /// Part du FMG restituée en fin de prêt (60 à 80 % selon Crédit Logement ; 65 % retenu par prudence).
+    pub credit_logement_refund_rate_pct: Decimal,
+    /// Commission de caution barème Classic = part fixe + taux × capital, plafonnée.
+    pub credit_logement_classic_commission_fixed_eur: Decimal,
+    pub credit_logement_classic_commission_rate_pct: Decimal,
+    pub credit_logement_classic_commission_cap_eur: Decimal,
+    /// Commission de caution barème Initio (18-36 ans), différée et prélevée sur la restitution du FMG.
+    pub credit_logement_initio_commission_fixed_eur: Decimal,
+    pub credit_logement_initio_commission_rate_pct: Decimal,
+    /// Hypothèque (estimation tous frais d'acte) = part fixe + taux × capital (ancien : HLSPD ex-PPD ; neuf : conventionnelle).
+    pub hypotheque_fixed_eur: Decimal,
+    pub hypotheque_ancien_rate_pct: Decimal,
+    pub hypotheque_neuf_rate_pct: Decimal,
 }
 
 impl Default for Baremes2026 {
@@ -371,6 +399,17 @@ impl Default for Baremes2026 {
             action_logement_rfr_cap_extra: dec!(14039),
             min_reste_a_vivre_1p: dec!(950),
             min_reste_a_vivre_extra_person: dec!(400),
+            credit_logement_fmg_rate_pct: dec!(1.00),
+            credit_logement_fmg_fixed_eur: dec!(10),
+            credit_logement_refund_rate_pct: dec!(65),
+            credit_logement_classic_commission_fixed_eur: dec!(300),
+            credit_logement_classic_commission_rate_pct: dec!(0.175),
+            credit_logement_classic_commission_cap_eur: dec!(650),
+            credit_logement_initio_commission_fixed_eur: dec!(300),
+            credit_logement_initio_commission_rate_pct: dec!(0.22),
+            hypotheque_fixed_eur: dec!(450),
+            hypotheque_ancien_rate_pct: dec!(0.95),
+            hypotheque_neuf_rate_pct: dec!(1.55),
         }
     }
 }
@@ -903,6 +942,7 @@ pub struct CachedStationIsochrone {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 

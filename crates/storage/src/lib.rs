@@ -280,6 +280,16 @@ impl Storage {
         self.set_kv("baremes", baremes)
     }
 
+    /// Dernières valeurs OFFICIELLES issues d'une synchronisation : sert à distinguer les champs que
+    /// l'utilisateur a modifiés à la main (≠ instantané) de ceux qu'une nouvelle synchro peut mettre à jour.
+    pub fn get_baremes_official_snapshot(&self) -> Result<Option<Baremes2026>> {
+        self.get_kv("baremes_official_snapshot")
+    }
+
+    pub fn set_baremes_official_snapshot(&self, baremes: &Baremes2026) -> Result<()> {
+        self.set_kv("baremes_official_snapshot", baremes)
+    }
+
     pub fn get_baremes_last_sync(&self) -> Result<Option<String>> {
         self.get_kv("baremes_last_sync_at")
     }

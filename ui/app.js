@@ -2627,6 +2627,14 @@
     f.brs_rfr_cap_2p.value = Number(b.brs_rfr_cap_2p);
     f.action_logement_max_eur.value = Number(b.action_logement_max_eur);
     f.min_reste_a_vivre_1p.value = Number(b.min_reste_a_vivre_1p);
+    if (b.credit_logement_fmg_rate_pct != null) f.credit_logement_fmg_rate_pct.value = Number(b.credit_logement_fmg_rate_pct);
+    if (b.credit_logement_fmg_fixed_eur != null) f.credit_logement_fmg_fixed_eur.value = Number(b.credit_logement_fmg_fixed_eur);
+    if (b.credit_logement_refund_rate_pct != null) f.credit_logement_refund_rate_pct.value = Number(b.credit_logement_refund_rate_pct);
+    if (b.credit_logement_classic_commission_cap_eur != null) f.credit_logement_classic_commission_cap_eur.value = Number(b.credit_logement_classic_commission_cap_eur);
+    if (b.credit_logement_classic_commission_fixed_eur != null) f.credit_logement_classic_commission_fixed_eur.value = Number(b.credit_logement_classic_commission_fixed_eur);
+    if (b.credit_logement_classic_commission_rate_pct != null) f.credit_logement_classic_commission_rate_pct.value = Number(b.credit_logement_classic_commission_rate_pct);
+    if (b.credit_logement_initio_commission_fixed_eur != null) f.credit_logement_initio_commission_fixed_eur.value = Number(b.credit_logement_initio_commission_fixed_eur);
+    if (b.credit_logement_initio_commission_rate_pct != null) f.credit_logement_initio_commission_rate_pct.value = Number(b.credit_logement_initio_commission_rate_pct);
   }
 
   function triggerBackupDownload() {
@@ -3303,6 +3311,14 @@
         tva55_rfr_cap_2p: decStr(fd.get('brs_rfr_cap_2p')),
         action_logement_max_eur: decStr(fd.get('action_logement_max_eur')),
         min_reste_a_vivre_1p: decStr(fd.get('min_reste_a_vivre_1p')),
+        credit_logement_fmg_rate_pct: decStr(fd.get('credit_logement_fmg_rate_pct')),
+        credit_logement_fmg_fixed_eur: decStr(fd.get('credit_logement_fmg_fixed_eur')),
+        credit_logement_refund_rate_pct: decStr(fd.get('credit_logement_refund_rate_pct')),
+        credit_logement_classic_commission_cap_eur: decStr(fd.get('credit_logement_classic_commission_cap_eur')),
+        credit_logement_classic_commission_fixed_eur: decStr(fd.get('credit_logement_classic_commission_fixed_eur')),
+        credit_logement_classic_commission_rate_pct: decStr(fd.get('credit_logement_classic_commission_rate_pct')),
+        credit_logement_initio_commission_fixed_eur: decStr(fd.get('credit_logement_initio_commission_fixed_eur')),
+        credit_logement_initio_commission_rate_pct: decStr(fd.get('credit_logement_initio_commission_rate_pct')),
       };
       try {
         state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });

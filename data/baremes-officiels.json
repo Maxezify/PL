@@ -1,6 +1,6 @@
 {
-  "schema_version": 2,
-  "updated_at": "2026-11-28",
+  "schema_version": 3,
+  "updated_at": "2026-11-30",
   "period_label": "T4 2026 (Banque de France · DGFiP · ANIL · Action Logement)",
   "sources": [
     "Banque de France — Taux d'usure & Taux effectifs moyens T4 2026 (JO du 26/09/2026)",
@@ -40,6 +40,17 @@
     "action_logement_rfr_cap_6p": "126001",
     "action_logement_rfr_cap_extra": "14039",
     "min_reste_a_vivre_1p": "950",
-    "min_reste_a_vivre_extra_person": "400"
+    "min_reste_a_vivre_extra_person": "400",
+    "credit_logement_fmg_rate_pct": "1.00",
+    "credit_logement_fmg_fixed_eur": "10",
+    "credit_logement_refund_rate_pct": "65",
+    "credit_logement_classic_commission_fixed_eur": "300",
+    "credit_logement_classic_commission_rate_pct": "0.175",
+    "credit_logement_classic_commission_cap_eur": "650",
+    "credit_logement_initio_commission_fixed_eur": "300",
+    "credit_logement_initio_commission_rate_pct": "0.22",
+    "hypotheque_fixed_eur": "450",
+    "hypotheque_ancien_rate_pct": "0.95",
+    "hypotheque_neuf_rate_pct": "1.55"
   }
 }
