@@ -56,6 +56,10 @@ pub struct BorrowerProfile {
     pub display_name: String,
     /// Revenu mensuel net avant impôt sur le revenu (base légale HCSF 35%).
     pub monthly_net_before_tax: Decimal,
+    /// Impôt sur le revenu prélevé à la source (€ / mois). Déduit du reste à vivre réel
+    /// (le ratio HCSF 35 %, lui, se calcule réglementairement sur le revenu AVANT impôt).
+    #[serde(default)]
+    pub monthly_income_tax: Decimal,
     /// Mensualités de crédits déjà en cours.
     pub existing_monthly_debt: Decimal,
     /// Loyer actuel mensuel charges comprises (locataire).
@@ -123,6 +127,7 @@ impl Default for BorrowerProfile {
         Self {
             display_name: "Maxence".to_string(),
             monthly_net_before_tax: dec!(3200),
+            monthly_income_tax: dec!(0),
             existing_monthly_debt: dec!(0),
             current_rent: dec!(950),
             current_tenant_insurance_monthly: default_tenant_insurance(),
