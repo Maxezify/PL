@@ -1,0 +1,4 @@
+# Bibliothèques tierces embarquées dans l'application : copiées à l'octet près sur toutes les plateformes.
+# Sans cette règle, le checkout Windows de la CI convertit les fins de ligne (LF → CRLF) des fichiers .js/.css,
+# ce qui change leur contenu par rapport à la version officielle vérifiée.
+ui/vendor/** -text

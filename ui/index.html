@@ -9,8 +9,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <!-- Leaflet 1.9.4 embarqué (licence BSD-2, ui/vendor) : aucune dépendance à un CDN, empreintes officielles vérifiées -->
-  <link rel="stylesheet" href="/vendor/leaflet-1.9.4/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" />
+  <!-- Leaflet 1.9.4 embarqué (licence BSD-2, ui/vendor) : aucune dépendance à un CDN. L'identité des fichiers avec
+       la version officielle est vérifiée par scripts/tests/vendor.test.mjs et par le build Windows (pas d'attribut
+       « integrity » : servi depuis le binaire signé, il ne protège de rien et bloquerait la carte au moindre octet modifié). -->
+  <link rel="stylesheet" href="/vendor/leaflet-1.9.4/leaflet.css" />
   <script>
     (() => {
       // Thème clair par défaut ; le sombre uniquement s'il a été choisi avec le bouton (jamais imposé par Windows).
@@ -990,7 +992,7 @@
     </div>
   </div>
 
-  <script src="/vendor/leaflet-1.9.4/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="></script>
+  <script src="/vendor/leaflet-1.9.4/leaflet.js"></script>
   <script src="/roadmap.js"></script>
   <script src="/app.js"></script>
 </body>

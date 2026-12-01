@@ -415,6 +415,18 @@ fn format_km(meters: u32) -> String {
     format!("{} km", km.trim_end_matches(".0").replace('.', ","))
 }
 
+/// Pouvoir d'achat (sur 40) selon la surface achetable sur le marché libre, continu pour départager les gares :
+/// 4 pts à 8 m² sous la surface minimale, 26 pts à la surface minimale, 40 pts à 16 m² au-dessus.
+fn purchasing_power_points(m2: f64, min_m2: f64) -> f64 {
+    if !m2.is_finite() || m2 <= min_m2 - 8.0 {
+        4.0
+    } else if m2 < min_m2 {
+        4.0 + 22.0 * (m2 - (min_m2 - 8.0)) / 8.0
+    } else {
+        (26.0 + 14.0 * (m2 - min_m2) / 16.0).min(40.0)
+    }
+}
+
 /// Lignes de métro en service prises en compte (le Grand Paris Express est traité à part).
 fn is_metro_in_service(line: &str) -> bool {
     matches!(line, "M1" | "M7" | "M8" | "M9" | "M11" | "M14")
@@ -481,18 +493,10 @@ pub fn rank_stations_for_profile(
             .max(buyable_brs.unwrap_or(0.0));
 
         // Score stratégique /100
-        // 1. Pouvoir d'achat en m² (40 pts)
-        let power_pts: f64 = if best_m2 >= 50.0 {
-            40.0
-        } else if best_m2 >= 42.0 {
-            34.0
-        } else if best_m2 >= min_m2 {
-            26.0
-        } else if best_m2 >= min_m2 - 5.0 {
-            14.0
-        } else {
-            4.0
-        };
+        // 1. Pouvoir d'achat en m² (40 pts), sur le marché libre (ancien ou neuf). Le BRS, rare, à revente
+        // encadrée et sous plafonds de ressources, est un bonus du critère 3, pas la base du classement.
+        let market_m2 = buyable_ancien.max(buyable_neuf);
+        let power_pts = purchasing_power_points(market_m2, min_m2);
 
         // 2. Qualité transport & horizon (35 pts)
         let has_metro_est = st.lines.iter().any(|l| is_metro_in_service(l));
@@ -533,9 +537,14 @@ pub fn rank_stations_for_profile(
             // Marché trop étroit à 10 min à pied pour que le prix médian soit représentatif de la gare elle-même
             market_pts = (market_pts - 2.0).max(3.0);
         }
-        if st.has_anru_tva55_or_brs && (acc_neuf || acc_brs) {
-            market_pts = (market_pts + 4.0).min(15.0);
+        // Leviers : neuf à TVA 5,5 % accessible (+2), BRS accessible (+2)
+        if st.has_anru_tva55_or_brs && acc_neuf {
+            market_pts += 2.0;
         }
+        if acc_brs {
+            market_pts += 2.0;
+        }
+        let market_pts = market_pts.min(15.0);
 
         // 4. Risque inondation PPRI (10 pts)
         let risk_pts: f64 = match st.flood_risk {
@@ -1036,6 +1045,27 @@ mod tests {
         }
         // TVA 5,5 % : même prix hors taxes, environ 12 % de moins qu'à 20 %
         assert!((NEUF_PREMIUM_OVER_ANCIEN * TVA_55_OVER_TVA_20 - 1.1429).abs() < 0.001);
+    }
+
+    #[test]
+    fn purchasing_power_is_continuous_and_monotonic() {
+        let min = 34.0;
+        assert_eq!(purchasing_power_points(20.0, min), 4.0);
+        assert_eq!(purchasing_power_points(26.0, min), 4.0);
+        assert!((purchasing_power_points(30.0, min) - 15.0).abs() < 1e-9);
+        assert_eq!(purchasing_power_points(34.0, min), 26.0);
+        assert!((purchasing_power_points(42.0, min) - 33.0).abs() < 1e-9);
+        assert_eq!(purchasing_power_points(50.0, min), 40.0);
+        assert_eq!(purchasing_power_points(80.0, min), 40.0);
+        assert_eq!(purchasing_power_points(f64::NAN, min), 4.0);
+        // Continue au seuil et croissante partout : deux surfaces différentes ne donnent pas le même score
+        assert!((purchasing_power_points(33.999, min) - 26.0).abs() < 0.01);
+        let mut prev = 0.0;
+        for tenth in 200..=600 {
+            let p = purchasing_power_points(tenth as f64 / 10.0, min);
+            assert!(p >= prev);
+            prev = p;
+        }
     }
     use rust_decimal_macros::dec;
 

@@ -22,7 +22,7 @@ jobs:
       - name: Lancer les tests du workspace
         run: cargo test --workspace
       - name: Tests JavaScript (collecte, signature des mises à jour, feuille de route)
-        run: node --test extension/tests/crawl.test.mjs scripts/tests/sign-update.test.mjs scripts/tests/roadmap.test.mjs
+        run: node --test extension/tests/crawl.test.mjs scripts/tests/sign-update.test.mjs scripts/tests/roadmap.test.mjs scripts/tests/vendor.test.mjs
 
   build-windows:
     name: Compiler Maxence-Immo.exe (Windows x64)
@@ -38,6 +38,21 @@ jobs:
           workspaces: |
             . -> target
             src-tauri -> src-tauri/target
+
+      - name: Vérifier les bibliothèques embarquées (octets identiques aux versions officielles)
+        shell: pwsh
+        run: |
+          # Le checkout Windows ne doit pas avoir converti les fins de ligne (.gitattributes : ui/vendor/** -text)
+          $expected = @{
+            "ui/vendor/leaflet-1.9.4/leaflet.js"  = "20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+            "ui/vendor/leaflet-1.9.4/leaflet.css" = "p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+          }
+          foreach ($path in $expected.Keys) {
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $actual = [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))
+            if ($actual -ne $expected[$path]) { throw "$path modifié au checkout (sha256-$actual) : la carte serait cassée." }
+            Write-Host "$path : identique à la version officielle"
+          }
 
       - name: Installer tauri-cli v2
         run: cargo install tauri-cli --version "^2.0" --locked
