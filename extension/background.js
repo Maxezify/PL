@@ -506,11 +506,13 @@ function buildFallbackNextPageUrl(rawUrl, nextPage) {
       return u.toString();
     }
     if (host.includes('selogerneuf.com')) {
-      if (u.searchParams.has('page') || u.pathname.toLowerCase().includes('/classified-search')) {
-        u.searchParams.set('page', String(target));
-      } else {
+      if (u.searchParams.has('LISTING-LISTpg') && !u.pathname.toLowerCase().startsWith('/recherche')) {
         u.searchParams.set('LISTING-LISTpg', String(target));
+      } else {
+        u.searchParams.delete('LISTING-LISTpg');
+        u.searchParams.set('page', String(target));
       }
+      u.hash = '';
       return u.toString();
     }
     if (host.includes('bienici.com')) {
@@ -543,7 +545,8 @@ async function waitForPageCardsChange(tabId, prevFirstCardUrl, timeoutMs = 6000)
 async function runCrawlLoop(ctx) {
   const unlimitedListings = !ctx.job.max_listings || ctx.job.max_listings <= 0;
   const unlimitedPages = !ctx.job.max_pages || ctx.job.max_pages <= 0;
-  const pageCap = unlimitedPages ? 50 : ctx.job.max_pages;
+  // « Illimité » : jusqu'à 200 pages (la fin réelle est détectée par la pagination ou l'absence de nouvelles annonces)
+  const pageCap = unlimitedPages ? 200 : ctx.job.max_pages;
   const buyType = ctx.job.buy_type || 'all';
   const fmtPage = (p) => (unlimitedPages ? `page ${p}` : `page ${p}/${pageCap}`);
 
@@ -572,6 +575,7 @@ async function runCrawlLoop(ctx) {
         type: 'CRAWL_SCAN_SEARCH_PAGE',
         currentPage: page,
         buyType,
+        targetRooms: 2,
         hud: ctx.job,
       });
 
@@ -592,11 +596,28 @@ async function runCrawlLoop(ctx) {
     if (ctx.stopRequested || ctx.windowClosed || !scanRes) break;
 
     const cards = scanRes.cards || [];
+    const filteredOut = scanRes.filteredOutRooms || 0;
     if (!cards.length) {
+      if (filteredOut > 0 && scanRes.hasNextPage && page < pageCap) {
+        // Page sans aucun T2 (toutes les cartes sont d'autres typologies) : on passe directement à la suivante
+        await reportCrawlStatus(ctx, {
+          pages_done: page,
+          current_action: `Page ${page} : ${filteredOut} annonce${filteredOut > 1 ? 's' : ''} hors T2 ignorée${filteredOut > 1 ? 's' : ''}.`,
+        });
+        const target = scanRes.nextPageHref;
+        if (!target) break;
+        await chrome.tabs.update(ctx.searchTabId, { url: target });
+        continue;
+      }
       await reportCrawlStatus(ctx, {
         current_action: `Aucune annonce individuelle détectée sur la page ${page}.`,
       });
       break;
+    }
+    if (filteredOut > 0) {
+      await reportCrawlStatus(ctx, {
+        current_action: `Page ${page} : ${cards.length} annonce${cards.length > 1 ? 's' : ''} T2 à analyser, ${filteredOut} hors T2 ignorée${filteredOut > 1 ? 's' : ''}.`,
+      });
     }
 
     // Garde-fou anti-boucle : si aucune carte inédite sur une page suivante, on a atteint la fin
@@ -608,7 +629,8 @@ async function runCrawlLoop(ctx) {
       break;
     }
 
-    const prevFirstCardUrl = cards[0]?.url || '';
+    // Signature de page = première fiche AVANT filtrage (identique à CRAWL_GET_PAGE_SIGNATURE)
+    const prevFirstCardUrl = scanRes.firstCardUrl || cards[0]?.url || '';
 
     let cardPos = 0;
     for (const card of cards) {
@@ -740,8 +762,11 @@ async function runCrawlLoop(ctx) {
         currentPage: page,
       });
 
-      // Attend réellement le renouvellement des cartes dans le DOM (SPA SeLoger / Leboncoin) ou la navigation
-      let transition = await waitForPageCardsChange(ctx.searchTabId, prevFirstCardUrl, 5500);
+      // Attend réellement le renouvellement des cartes dans le DOM (SPA SeLoger / Leboncoin) ou la navigation ;
+      // sans clic (SeLoger Neuf, pagination introuvable), on navigue directement vers l'URL de la page suivante.
+      let transition = nextRes?.clicked
+        ? await waitForPageCardsChange(ctx.searchTabId, prevFirstCardUrl, 5500)
+        : { changed: false, captcha: false };
       if (!transition.changed) {
         const targetUrl =
           nextRes?.href ||

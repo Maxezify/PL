@@ -21,6 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Lancer les tests du workspace
         run: cargo test --workspace
+      - name: Tests de la collecte (extension Chrome)
+        run: node --test extension/tests/crawl.test.mjs
 
   build-windows:
     name: Compiler Maxence-Immo.exe (Windows x64)
@@ -47,6 +49,9 @@ jobs:
       - name: Empaqueter l'extension Web Chrome & préparer le manifeste de mise à jour
         id: pkg
         shell: pwsh
+        env:
+          # Clé privée Ed25519 (PEM) de signature des mises à jour — voir docs/SIGNATURE-MISES-A-JOUR.md
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $conf = Get-Content "src-tauri/tauri.conf.json" | ConvertFrom-Json
           $version = $conf.version
@@ -58,6 +63,31 @@ jobs:
           # Empreintes SHA-256 : l'application refuse d'exécuter un installeur dont l'empreinte ne correspond pas
           $installerSha = (Get-FileHash "Maxence-Immo-Setup-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $extensionSha = (Get-FileHash "maxence-immo-chrome-extension.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          # Signature Ed25519 de « version + commit + SHA-256 de l'installeur »
+          $signature = $null
+          $publicKeyActive = Select-String -Path "keys/update-signing-public.pem" -Pattern '^-----BEGIN PUBLIC KEY-----$' -Quiet
+          if ($env:UPDATE_SIGNING_KEY) {
+            $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+            if (-not $openssl) { $openssl = "C:\Program Files\Git\usr\bin\openssl.exe" }
+            & $openssl version
+            $keyFile = Join-Path $env:RUNNER_TEMP "update-signing.pem"
+            [IO.File]::WriteAllText($keyFile, $env:UPDATE_SIGNING_KEY)
+            [IO.File]::WriteAllText("update-message.txt", "maxence-immo-update:v1:${version}:${sha}:${installerSha}")
+            & $openssl pkeyutl -sign -inkey $keyFile -rawin -in update-message.txt -out update.sig
+            $signExit = $LASTEXITCODE
+            Remove-Item $keyFile -Force
+            if ($signExit -ne 0) { throw "Signature de la mise à jour impossible (clé UPDATE_SIGNING_KEY invalide ?)" }
+            if ($publicKeyActive) {
+              & $openssl pkeyutl -verify -pubin -inkey keys/update-signing-public.pem -rawin -in update-message.txt -sigfile update.sig
+              if ($LASTEXITCODE -ne 0) { throw "Le secret UPDATE_SIGNING_KEY ne correspond pas à keys/update-signing-public.pem : l'application refuserait cette mise à jour." }
+            }
+            $signature = [Convert]::ToBase64String([IO.File]::ReadAllBytes("update.sig"))
+            Remove-Item update.sig, update-message.txt -Force
+          } elseif ($publicKeyActive) {
+            throw "keys/update-signing-public.pem contient une clé mais le secret UPDATE_SIGNING_KEY est absent : l'application refuserait cette mise à jour."
+          }
+
           $manifest = @{
             version = $version
             commit = $sha
@@ -66,6 +96,7 @@ jobs:
             installer_sha256 = $installerSha
             extension_name = "maxence-immo-chrome-extension.zip"
             extension_sha256 = $extensionSha
+            signature = $signature
           } | ConvertTo-Json
           Set-Content -Path "update-manifest.json" -Value $manifest -Encoding UTF8
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

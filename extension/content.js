@@ -757,6 +757,73 @@
     return out;
   }
 
+  /**
+   * SeLoger Neuf (fiche /program/{id}/) : lecture STRICTE du programme dans
+   * `props.initialReduxState.detailsAnnonce.annonce` (jamais `salesOffice`, `agencyPrograms` ni `nearbyPrograms`,
+   * qui décrivent le bureau de vente du promoteur et d'autres programmes).
+   */
+  function extractSelogerNeufProgram(root) {
+    const annonce = root?.props?.initialReduxState?.detailsAnnonce?.annonce;
+    if (!annonce || typeof annonce !== 'object') return null;
+    const geo = annonce.ssotGeoData && typeof annonce.ssotGeoData === 'object' ? annonce.ssotGeoData : {};
+    const lots = [];
+    for (const pt of Array.isArray(annonce.propertyTypes) ? annonce.propertyTypes : []) {
+      for (const lot of Array.isArray(pt?.propertiesByType) ? pt.propertiesByType : []) {
+        const rooms = Number(lot?.rooms ?? pt?.rooms);
+        const price = Number(lot?.price);
+        const living = Number(lot?.livingArea);
+        const usable = Number(lot?.usableLivingArea);
+        const surface = Number.isFinite(living) && living > 0 ? living : Number.isFinite(usable) && usable > 0 ? usable : null;
+        if (!Number.isFinite(rooms) || !Number.isFinite(price) || price < 30000 || price > 5000000) continue;
+        lots.push({ id: lot?.id ?? null, rooms, price: Math.round(price), surface_m2: surface != null ? Math.round(surface * 100) / 100 : null });
+      }
+    }
+    const t2Lots = lots
+      .filter((l) => l.rooms === 2 && l.surface_m2 != null && l.surface_m2 >= 20 && l.surface_m2 <= 120)
+      .sort((a, b) => a.price - b.price || a.surface_m2 - b.surface_m2);
+    const postal = String(geo.postalCode || '').trim();
+    const city = String(geo.cityName || '').trim();
+    const street = typeof geo.address === 'string' && geo.address.trim() ? geo.address.trim() : null;
+    const lat = Number(geo.coordinates?.lat);
+    const lon = Number(geo.coordinates?.lon);
+    const hasCoord = Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) > 1 && Math.abs(lon) > 0.01;
+    let delivery = null;
+    const avail = typeof annonce.availability === 'string' ? annonce.availability.match(/^(\d{4})-(\d{2})/) : null;
+    if (avail) {
+      const q = Math.min(4, Math.max(1, Math.ceil(parseInt(avail[2], 10) / 3)));
+      delivery = `${q === 1 ? '1er' : `${q}e`} trimestre ${avail[1]}`;
+    }
+    return {
+      name: typeof annonce.name === 'string' ? annonce.name.trim() : null,
+      postal_code: /^\d{5}$/.test(postal) ? postal : '',
+      commune: city,
+      street,
+      coord: hasCoord ? { lat, lon } : null,
+      coord_is_exact: Boolean(hasCoord && street && geo.isRandomised === false),
+      lots,
+      t2Lots,
+      delivery,
+      availability_label: typeof annonce.propertiesAvailability === 'string' ? annonce.propertiesAvailability : null,
+    };
+  }
+
+  /** Résumé des lots T2 d'un programme (« 3 lots T2 de 290 000 € à 300 000 €, 43,38 à 43,72 m² »). */
+  function summarizeNeufT2Lots(t2Lots) {
+    if (!t2Lots || !t2Lots.length) return '';
+    const fmt = (n) => Math.round(n).toLocaleString('fr-FR').replace(/ | /g, ' ');
+    const fmtS = (n) => String(n).replace('.', ',');
+    const prices = t2Lots.map((l) => l.price);
+    const surfs = t2Lots.map((l) => l.surface_m2);
+    const pMin = Math.min(...prices);
+    const pMax = Math.max(...prices);
+    const sMin = Math.min(...surfs);
+    const sMax = Math.max(...surfs);
+    const n = t2Lots.length;
+    const priceTxt = pMin === pMax ? `${fmt(pMin)} €` : `de ${fmt(pMin)} € à ${fmt(pMax)} €`;
+    const surfTxt = sMin === sMax ? `${fmtS(sMin)} m²` : `${fmtS(sMin)} à ${fmtS(sMax)} m²`;
+    return `${n} lot${n > 1 ? 's' : ''} T2 disponible${n > 1 ? 's' : ''} ${priceTxt} (${surfTxt}) — lot retenu : le moins cher.`;
+  }
+
   function extractFromNextData(rawUrl = window.location.href) {
     const host = (() => {
       try {
@@ -849,7 +916,37 @@
 
     // Sur SeLoger Neuf, les lots du programme sont regroupés dans des tableaux (lots / units / typologies / availabilities).
     // On extrait explicitement le meilleur lot T2 (2 pièces) sans jamais capturer le prix d'un Studio "à partir de".
-    if (isSelogerNeufHost) {
+    const neufProgram = isSelogerNeufHost ? extractSelogerNeufProgram(root) : null;
+    if (neufProgram) {
+      out.neuf_program = neufProgram;
+      out.location_locked = Boolean(neufProgram.postal_code);
+      if (neufProgram.postal_code) out.postal_code = neufProgram.postal_code;
+      if (neufProgram.commune) out.commune = neufProgram.commune;
+      out.raw_address = neufProgram.street
+        ? `${neufProgram.street}, ${neufProgram.postal_code} ${neufProgram.commune}`.trim()
+        : null;
+      if (neufProgram.coord) {
+        out.coord = neufProgram.coord;
+        out.coord_is_exact = neufProgram.coord_is_exact;
+      }
+      if (neufProgram.name && neufProgram.name.length >= 2 && neufProgram.name.length <= 70) {
+        out.program_name = neufProgram.name;
+      }
+      if (neufProgram.delivery) out.delivery_date = neufProgram.delivery;
+      out.is_new = true;
+      const best = neufProgram.t2Lots[0];
+      if (best) {
+        out.price = best.price;
+        out.surface_m2 = best.surface_m2;
+        out.rooms = 2;
+        out.bedrooms = 1;
+      } else {
+        // Données structurées complètes mais aucun lot T2 : programme non pertinent pour un T2
+        out.no_t2_available = true;
+      }
+    }
+
+    if (isSelogerNeufHost && !neufProgram) {
       const t2Lots = [];
       let totalLotsSeen = 0;
       let lotNodes = 0;
@@ -1494,6 +1591,16 @@
   }
 
   function parsePostalAndCommune(headerText, fullBodyText, rawUrl, ldObjects, structured) {
+    // Localisation issue des données structurées du programme (SeLoger Neuf) : elle fait foi.
+    // Le texte de la page contient l'adresse du bureau de vente du promoteur, à ne jamais utiliser.
+    if (structured.location_locked && structured.postal_code) {
+      return {
+        postal_code: structured.postal_code,
+        commune: structured.commune || POSTAL_TO_COMMUNE[structured.postal_code] || '',
+        district: structured.district || '',
+        raw_address: structured.raw_address || null,
+      };
+    }
     let postal_code = '';
     let commune = '';
     let district = structured.district || '';
@@ -2560,6 +2667,10 @@
           : Boolean(parkingFromText === true);
 
     let storedDescription = (structured.description || bodyText).slice(0, 6000);
+    const lotsSummary = summarizeNeufT2Lots(structured.neuf_program?.t2Lots);
+    if (lotsSummary) {
+      storedDescription = `${lotsSummary}\n${storedDescription}`.slice(0, 6000);
+    }
     // Préserve le critère structuré "Type de vente : Neuf" (ex: Leboncoin immo_sell_type=new) pour le serveur
     if (structuredForType.is_new && !/\bneuf\b|vefa|premi[èe]re\s+occupation/i.test(`${title} ${storedDescription}`)) {
       storedDescription = `Type de vente : Neuf.\n${storedDescription}`.slice(0, 6000);
@@ -2653,11 +2764,14 @@
         return u.toString();
       }
       if (host.includes('selogerneuf.com')) {
-        if (u.searchParams.has('page') || u.pathname.toLowerCase().includes('/classified-search')) {
-          u.searchParams.set('page', String(target));
-        } else {
+        // Recherche 2026 (/recherche/?…) : paramètre « page » ; LISTING-LISTpg uniquement pour l'ancien format
+        if (u.searchParams.has('LISTING-LISTpg') && !u.pathname.toLowerCase().startsWith('/recherche')) {
           u.searchParams.set('LISTING-LISTpg', String(target));
+        } else {
+          u.searchParams.delete('LISTING-LISTpg');
+          u.searchParams.set('page', String(target));
         }
+        u.hash = '';
         return u.toString();
       }
       if (host.includes('bienici.com')) {
@@ -2856,6 +2970,15 @@
       formatHeatingType,
       buildNextPageUrl,
       buildCaptureKey,
+      isIndividualListingHref,
+      extractSearchResultCards,
+      extractSelogerNeufProgram,
+      readSelogerNeufSearchState,
+      cardRoomsHint,
+      summarizeNeufT2Lots,
+      findNextPageControl,
+      detectHigherPageInDom,
+      detectCaptchaOnPage,
     };
     return;
   }
@@ -2923,7 +3046,8 @@
       }
       if (host.includes('selogerneuf.com')) {
         if (/\/immobilier\/(achat|neuf)\//.test(path)) return false;
-        return /\/(annonces\/(?:neuf|achat)|programmes?)\//.test(path);
+        // Nouveau format (2026) : /program/{id}/ ; ancien format : /annonces/neuf/... ou /programme(s)/...
+        return /^\/program\/\d+\/?$/.test(path) || /\/(annonces\/(?:neuf|achat)|programmes?)\//.test(path);
       }
       if (host.includes('leboncoin.fr')) {
         return /\/ad\/ventes_immobilieres\/\d+/.test(path);
@@ -3025,7 +3149,50 @@
     return false;
   }
 
-  function extractSearchResultCards(currentPage = 1, buyType = 'all') {
+  /**
+   * Pagination exacte SeLoger Neuf : `initialReduxState.searchPrograms.<hash>` donne total, page courante et nombre de pages.
+   * Fiable uniquement après un chargement complet (le JSON Next.js n'est pas rafraîchi lors d'une navigation interne) :
+   * on ne l'utilise que si la page indiquée correspond à celle de l'URL.
+   */
+  function readSelogerNeufSearchState() {
+    try {
+      const raw = document.getElementById('__NEXT_DATA__')?.textContent;
+      if (!raw) return null;
+      const sp = JSON.parse(raw)?.props?.initialReduxState?.searchPrograms;
+      if (!sp || typeof sp !== 'object') return null;
+      const urlPage = parseInt(new URL(window.location.href).searchParams.get('page') || '1', 10) || 1;
+      for (const v of Object.values(sp)) {
+        const totalPages = Number(v?.totalPages);
+        const cur = Number(v?.currentPage);
+        if (Number.isFinite(totalPages) && Number.isFinite(cur) && cur === urlPage) {
+          return { total: Number(v.total) || 0, currentPage: cur, totalPages };
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /**
+   * Nombre de pièces affiché sur une carte de résultats (texte souvent concaténé : « Appartement 3 pièces2 chambres65 m² ») :
+   * 2 si la carte mentionne « 2 pièces » (y compris « du studio au 5 pièces »), N si elle n'affiche QUE d'autres
+   * typologies, null si rien d'explicite (dans le doute, la fiche est ouverte).
+   */
+  function cardRoomsHint(cardText) {
+    const t = String(cardText || '').toLowerCase();
+    const counts = new Set();
+    for (const m of t.matchAll(/(?<!\d)(\d{1,2})\s*pi[èe]ces?(?![a-zà-ÿ])/g)) counts.add(parseInt(m[1], 10));
+    for (const m of t.matchAll(/\bdu\s+(studio|\d{1,2})\s*(?:pi[èe]ces?)?\s+au\s+(\d{1,2})\s*pi[èe]ces?/g)) {
+      const lo = m[1] === 'studio' ? 1 : parseInt(m[1], 10);
+      for (let r = lo; r <= parseInt(m[2], 10); r += 1) counts.add(r);
+    }
+    if (!counts.size) return null;
+    if (counts.has(2)) return 2;
+    return Math.min(...counts);
+  }
+
+  function extractSearchResultCards(currentPage = 1, buyType = 'all', targetRooms = 2) {
+    let filteredOutRooms = 0;
+    const isSelogerNeufPage = /selogerneuf\.com$/i.test(window.location.hostname);
     // Nettoyer d'éventuels marqueurs précédents
     document.querySelectorAll('[data-maxence-card-idx]').forEach((el) => {
       el.removeAttribute('data-maxence-card-idx');
@@ -3036,11 +3203,14 @@
     const cards = [];
     const filterMode = String(buyType || 'all').toLowerCase();
 
+    let firstCardUrl = null;
     for (const a of anchors) {
       if (!isIndividualListingHref(a.href)) continue;
       const canon = canonicalizeListingUrl(a.href);
       if (seen.has(canon)) continue;
       seen.add(canon);
+      // Première fiche AVANT tout filtrage : sert de signature de page (même calcul que CRAWL_GET_PAGE_SIGNATURE)
+      if (!firstCardUrl) firstCardUrl = canon;
 
       const container =
         a.closest('article, [data-testid*="card" i], [data-qa-id="aditem_container"], [class*="ClassifiedCard" i], [class*="Card" i], li') || a;
@@ -3065,6 +3235,14 @@
         }
       }
 
+      // Recherche T2 : on n'ouvre pas les fiches dont la carte n'affiche QUE d'autres typologies (studio, 3 pièces et +)
+      // (sauf SeLoger Neuf : le filtre nb_pieces de la recherche garantit déjà des lots T2 dans chaque programme)
+      const roomsHint = isSelogerNeufPage ? null : cardRoomsHint(cardText);
+      if (targetRooms && roomsHint != null && roomsHint !== targetRooms) {
+        filteredOutRooms += 1;
+        continue;
+      }
+
       // Repérer l'élément qui affiche le prix sur la carte (textContent évite les reflows sur chaque nœud)
       let priceEl = a;
       let priceText = '';
@@ -3084,6 +3262,24 @@
       cards.push({ idx, url: canon, priceText });
     }
 
+    // SeLoger Neuf : pagination exacte issue de l'état de la page (pas de clic hasardeux)
+    if (/selogerneuf\.com$/i.test(window.location.hostname)) {
+      const st = readSelogerNeufSearchState();
+      if (st) {
+        const has = st.currentPage < st.totalPages;
+        return {
+          captcha: false,
+          cards,
+          firstCardUrl,
+          filteredOutRooms,
+          hasNextPage: has,
+          nextPageHref: has ? buildNextPageUrl(window.location.href, st.currentPage + 1) : null,
+          totalPages: st.totalPages,
+          totalResults: st.total,
+        };
+      }
+    }
+
     const nextCtrl = findNextPageControl(currentPage);
     const hasHigherPage = Boolean(nextCtrl) || detectHigherPageInDom(currentPage);
     const nextPageHref =
@@ -3093,6 +3289,8 @@
     return {
       captcha: false,
       cards,
+      firstCardUrl,
+      filteredOutRooms,
       hasNextPage: hasHigherPage,
       nextPageHref,
     };
@@ -3391,7 +3589,13 @@
         } else {
           await new Promise((r) => setTimeout(r, 350));
         }
-        sendResponse(extractSearchResultCards(msg.currentPage || 1, msg.buyType || 'all'));
+        sendResponse(
+          extractSearchResultCards(
+            msg.currentPage || 1,
+            msg.buyType || 'all',
+            msg.targetRooms === undefined ? 2 : msg.targetRooms
+          )
+        );
       })();
       return true;
     }
@@ -3415,6 +3619,16 @@
     if (msg?.type === 'CRAWL_GO_NEXT_PAGE') {
       (async () => {
         const curPage = msg.currentPage || 1;
+        // SeLoger Neuf : navigation par URL exacte (page suivante calculée depuis l'état de la page)
+        if (/selogerneuf\.com$/i.test(window.location.hostname)) {
+          const st = readSelogerNeufSearchState();
+          const nextNum = st ? st.currentPage + 1 : curPage + 1;
+          sendResponse({
+            clicked: false,
+            href: !st || st.currentPage < st.totalPages ? buildNextPageUrl(window.location.href, nextNum) : null,
+          });
+          return;
+        }
         let nextCtrl = findNextPageControl(curPage);
         if (!nextCtrl) {
           // Scroll en bas pour monter une pagination lazy-loaded

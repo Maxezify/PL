@@ -3887,6 +3887,76 @@ struct UpdateManifest {
     /// Empreinte SHA-256 (hex minuscule) de l'installeur, calculée par la CI au moment de la publication.
     #[serde(default)]
     installer_sha256: Option<String>,
+    /// Signature Ed25519 (base64) du message `update_signing_message(version, commit, installer_sha256)`.
+    #[serde(default)]
+    signature: Option<String>,
+}
+
+/// Clé publique Ed25519 de vérification des mises à jour, embarquée à la compilation.
+/// Sans bloc PEM de clé publique dans ce fichier, seule l'empreinte SHA-256 est vérifiée.
+const UPDATE_SIGNING_PUBLIC_KEY_PEM: &str = include_str!("../../../keys/update-signing-public.pem");
+
+/// Extrait la clé Ed25519 brute (32 octets) d'un PEM « PUBLIC KEY » (SubjectPublicKeyInfo produit par OpenSSL).
+pub fn parse_ed25519_public_key_pem(pem: &str) -> Option<[u8; 32]> {
+    use base64::Engine;
+    // Marqueurs exacts sur leur propre ligne (un commentaire qui les cite ne doit jamais activer la vérification)
+    let body: String = pem
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| *l != "-----BEGIN PUBLIC KEY-----")
+        .skip(1)
+        .take_while(|l| *l != "-----END PUBLIC KEY-----")
+        .collect();
+    if body.is_empty() {
+        return None;
+    }
+    let der = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
+    // SEQUENCE { SEQUENCE { OID 1.3.101.112 (Ed25519) } BIT STRING (32 octets) }
+    const SPKI_PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    if der.len() != 44 || der[..12] != SPKI_PREFIX {
+        return None;
+    }
+    der[12..].try_into().ok()
+}
+
+/// Message signé par la CI : lie la version, le commit et l'empreinte exacte de l'installeur.
+pub fn update_signing_message(version: &str, commit: &str, installer_sha256: &str) -> String {
+    format!(
+        "maxence-immo-update:v1:{}:{}:{}",
+        version.trim().trim_start_matches('v'),
+        commit.trim(),
+        installer_sha256.trim().to_ascii_lowercase()
+    )
+}
+
+/// Vérifie une signature Ed25519 (base64) sur le message de mise à jour.
+pub fn verify_update_signature(
+    public_key: &[u8; 32],
+    message: &str,
+    signature_b64: &str,
+) -> Result<(), String> {
+    use base64::Engine;
+    let sig = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .map_err(|_| "Signature de mise à jour illisible (base64 invalide).".to_string())?;
+    if sig.len() != 64 {
+        return Err("Signature de mise à jour invalide (longueur incorrecte).".to_string());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(message.as_bytes(), &sig)
+        .map_err(|_| {
+            "Signature de mise à jour invalide : installeur rejeté et non exécuté.".to_string()
+        })
+}
+
+/// Anti-retour arrière : jamais d'installation automatique d'une version antérieure à celle en cours.
+pub fn is_downgrade(current_version: &str, candidate_version: &str) -> bool {
+    matches!(
+        (parse_semver_tuple(current_version), parse_semver_tuple(candidate_version)),
+        (Some(cur), Some(cand)) if cand < cur
+    )
 }
 
 /// Empreinte SHA-256 en hexadécimal minuscule.
@@ -3920,6 +3990,8 @@ pub fn verify_installer_digest(bytes: &[u8], expected_sha256: Option<&str>) -> R
 
 #[derive(Serialize)]
 struct UpdateCheckResponse {
+    /// Vrai si une clé publique est embarquée : seules les mises à jour signées seront installées.
+    signature_enforced: bool,
     status: String,
     current_version: String,
     current_commit: String,
@@ -4058,6 +4130,7 @@ async fn api_check_update(State(state): State<AppState>) -> Json<UpdateCheckResp
         Ok(r) => r,
         Err(code) if code == "NO_RELEASE" => {
             return Json(UpdateCheckResponse {
+        signature_enforced: parse_ed25519_public_key_pem(UPDATE_SIGNING_PUBLIC_KEY_PEM).is_some(),
                 status: "no_release".to_string(),
                 current_version,
                 current_commit,
@@ -4076,6 +4149,7 @@ async fn api_check_update(State(state): State<AppState>) -> Json<UpdateCheckResp
         }
         Err(err_msg) => {
             return Json(UpdateCheckResponse {
+        signature_enforced: parse_ed25519_public_key_pem(UPDATE_SIGNING_PUBLIC_KEY_PEM).is_some(),
                 status: "offline".to_string(),
                 current_version,
                 current_commit,
@@ -4146,6 +4220,7 @@ async fn api_check_update(State(state): State<AppState>) -> Json<UpdateCheckResp
     let extension_url = extension.map(|a| a.browser_download_url.clone());
 
     Json(UpdateCheckResponse {
+        signature_enforced: parse_ed25519_public_key_pem(UPDATE_SIGNING_PUBLIC_KEY_PEM).is_some(),
         status: if update_available {
             "update_available".to_string()
         } else {
@@ -4304,6 +4379,30 @@ async fn api_install_update(
     // Intégrité : l'installeur n'est écrit sur disque et lancé que si son empreinte correspond au manifeste
     verify_installer_digest(&bytes, manifest.installer_sha256.as_deref())
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    if is_downgrade(env!("CARGO_PKG_VERSION"), &version) {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!(
+                "La release proposée (v{}) est antérieure à la version installée (v{}) : installation refusée.",
+                version,
+                env!("CARGO_PKG_VERSION")
+            ),
+        ));
+    }
+    // Authenticité : si une clé publique est embarquée, la signature Ed25519 de la CI est obligatoire
+    if let Some(public_key) = parse_ed25519_public_key_pem(UPDATE_SIGNING_PUBLIC_KEY_PEM) {
+        let signed_version = manifest.version.as_deref().unwrap_or_default();
+        let signed_commit = manifest.commit.as_deref().unwrap_or_default();
+        let signature = manifest.signature.as_deref().ok_or_else(|| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Mise à jour non signée alors que la vérification de signature est activée : installation refusée.".to_string(),
+            )
+        })?;
+        let message = update_signing_message(signed_version, signed_commit, &sha256_hex(&bytes));
+        verify_update_signature(&public_key, &message, signature)
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    }
 
     let safe_stem = installer
         .name
@@ -6443,6 +6542,46 @@ mod tests {
         assert_eq!(extract_zone_a_price_cap(&text), Some(Decimal::new(4423, 0)));
         let no_zone = strip_html_to_normalized_text("<p>Il a 4 200 adhérents.</p>").to_lowercase();
         assert_eq!(extract_zone_a_price_cap(&no_zone), None);
+    }
+
+    /// Vecteur de test produit avec OpenSSL 3 (clé de TEST jetable, jamais utilisée en production) :
+    /// openssl pkeyutl -sign -inkey test.pem -rawin -in message.txt
+    #[test]
+    fn ed25519_update_signature_from_openssl_is_verified() {
+        let pem = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAk7S9hOJwuZ5SUA162b0ZnEnjjPE/NECeuN8pd01Z+hM=\n-----END PUBLIC KEY-----\n";
+        let key = parse_ed25519_public_key_pem(pem).expect("clé Ed25519 valide");
+        let sha = "133b5f714cd964b1f8c41ac0a8960a3080658aaa4ae836fbda0d8b60d15c110b";
+        let msg = update_signing_message("v0.4.1", "cb11d2b", sha);
+        assert_eq!(msg, format!("maxence-immo-update:v1:0.4.1:cb11d2b:{}", sha));
+        let sig = "lb/gK40SQXbSIDd9/EBzpr5XHP2HnUv4GfcvDwHqRoXLBXpXzwB6ICDiNeSzZ5ZMsaLPfl6LVDrW6v29xC9dBQ==";
+        assert!(verify_update_signature(&key, &msg, sig).is_ok());
+        // Installeur, version ou commit différents : refus
+        let other = update_signing_message("0.4.1", "cb11d2b", &"0".repeat(64));
+        assert!(verify_update_signature(&key, &other, sig).is_err());
+        assert!(verify_update_signature(&key, &update_signing_message("0.4.2", "cb11d2b", sha), sig).is_err());
+        assert!(verify_update_signature(&key, &msg, "pas-une-signature").is_err());
+    }
+
+    #[test]
+    fn placeholder_key_file_disables_signature_but_never_parses_garbage() {
+        assert!(parse_ed25519_public_key_pem("# aucune clé").is_none());
+        assert!(parse_ed25519_public_key_pem(
+            "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
+        )
+        .is_none());
+        // Le fichier livré dans le dépôt doit être soit vide de clé, soit une clé Ed25519 valide
+        let has_block = UPDATE_SIGNING_PUBLIC_KEY_PEM
+            .lines()
+            .any(|l| l.trim() == "-----BEGIN PUBLIC KEY-----");
+        assert_eq!(has_block, parse_ed25519_public_key_pem(UPDATE_SIGNING_PUBLIC_KEY_PEM).is_some());
+    }
+
+    #[test]
+    fn older_releases_are_never_installed() {
+        assert!(is_downgrade("0.4.0", "0.3.2"));
+        assert!(!is_downgrade("0.4.0", "0.4.0"));
+        assert!(!is_downgrade("0.4.0", "0.4.1"));
+        assert!(!is_downgrade("0.4.0", "inconnue"));
     }
 
     #[test]

@@ -300,6 +300,10 @@
           <span>Version installée :</span>
           <strong class="mono">v${esc(info.current_version)}${esc(shaSuffix)}</strong>
         </div>
+        <div class="update-version-row">
+          <span>Vérification des mises à jour :</span>
+          <strong>${info.signature_enforced ? 'empreinte SHA-256 + signature Ed25519' : 'empreinte SHA-256 (signature non configurée)'}</strong>
+        </div>
         ${
           info.latest_version
             ? `<div class="update-version-row">
@@ -1265,10 +1269,8 @@
       leboncoin: [buildLeboncoinUrl([op], inspBudget.maxPrice, inspMinM2, state.searchMode), `Leboncoin 1 km (${st.name})`, state.searchMode],
       bienici: [buildBieniciUrl(st, inspBudget.maxPrice, inspMinM2, state.searchMode), `Bien'ici (${st.name})`, state.searchMode],
       selogerneuf: [
-        inspIsTva55 || (st.has_anru_tva55_or_brs && st.department !== '75' && state.searchMode !== 'neuf')
-          ? buildSelogerNeufTva55Url(st)
-          : buildSelogerNeufUrl(st),
-        `SeLoger Neuf (${st.name})`,
+        buildSelogerNeufUrl([op], inspBudget.maxPrice, inspMinM2),
+        `SeLoger Neuf (${st.name})${inspIsTva55 ? ' · TVA 5,5 % / BRS' : ''}`,
         state.searchMode === 'brs_tva' ? 'brs_tva' : 'neuf',
       ],
     };
@@ -1463,19 +1465,24 @@
     return url;
   }
 
-  function selogerNeufSlug(slug) {
-    if (slug === 'paris-12e') return 'paris-12eme';
-    if (slug === 'paris-20e') return 'paris-20eme';
-    if (slug === 'paris-19e') return 'paris-19eme';
-    return slug;
-  }
-
-  function buildSelogerNeufUrl(st) {
-    return `https://www.selogerneuf.com/immobilier/achat/immo-${selogerNeufSlug(st.commune_slug)}-${st.department}/bien-appartement/`;
-  }
-
-  function buildSelogerNeufTva55Url(st) {
-    return `https://www.selogerneuf.com/immobilier/neuf/immo-${selogerNeufSlug(st.commune_slug)}-${st.department}/bien-programme/investissement-loi-tva-55/`;
+  /**
+   * SeLoger Neuf (recherche 2026) : T2 uniquement à la source (nb_pieces=2), communes des gares (placeIds = mêmes
+   * identifiants AVIV que SeLoger, AD08 commune / AD09 arrondissement), budget (pxmax) et surface minimale (surfacemin).
+   * Les anciennes URL « /immobilier/achat/immo-… » ne listent plus aucun programme.
+   * Le mode TVA 5,5 % / BRS n'a pas de filtre dédié : il est appliqué fiche par fiche pendant la collecte.
+   */
+  function buildSelogerNeufUrl(ops, maxPrice, minM2) {
+    const ids = [...new Set(ops.flatMap((o) => o.station.seloger_location_ids || []))].filter(Boolean);
+    const params = [
+      'idtypebien=1,2',
+      'nb_pieces=2',
+      'idtt=9',
+      'tri=selection',
+      `placeIds=${ids.length ? ids.join(',') : 'AD04FR5'}`,
+    ];
+    if (Number(maxPrice) > 0) params.push(`pxmax=${Math.round(maxPrice)}`);
+    if (Number(minM2) > 0) params.push(`surfacemin=${Math.round(minM2)}`);
+    return `https://www.selogerneuf.com/recherche/?${params.join('&')}`;
   }
 
   function buildSelogerAlertSummary(ops, budget, minM2, url) {
@@ -1510,18 +1517,14 @@
     const uniqueNeufOps = [];
     const seenNeufSlug = new Set();
     for (const o of ops) {
-      const slugKey = `${selogerNeufSlug(o.station.commune_slug)}-${o.station.department}`;
+      const slugKey = (o.station.seloger_location_ids || []).join(',') || `${o.station.commune_slug}-${o.station.department}`;
       if (!seenNeufSlug.has(slugKey)) {
         seenNeufSlug.add(slugKey);
         uniqueNeufOps.push(o);
       }
     }
     const primaryNeufOp = uniqueNeufOps[0] || ops[0] || null;
-    const primaryNeufUrl = primaryNeufOp
-      ? isBrsTvaMode && primaryNeufOp.station.has_anru_tva55_or_brs && primaryNeufOp.station.department !== '75'
-        ? buildSelogerNeufTva55Url(primaryNeufOp.station)
-        : buildSelogerNeufUrl(primaryNeufOp.station)
-      : 'https://www.selogerneuf.com/';
+    const allNeufUrl = buildSelogerNeufUrl(ops, budget.maxPrice, minM2);
 
     const selogerAncienUrl = buildSelogerUrl(ops, budget.maxPrice, minM2);
     const lbcUrl = buildLeboncoinUrl(ops, budget.maxPrice, minM2, state.searchMode);
@@ -1637,12 +1640,18 @@
           </div>
 
           <div class="search-actions-row" style="flex-wrap:wrap;">
+            ${
+              uniqueNeufOps.length > 1
+                ? `<button type="button" class="btn btn-primary btn-sm" data-hero-neuf-station="__all__">Toutes les communes (${uniqueNeufOps.length})${isAutoCrawl ? ' ⚡' : ' ↗'}</button>`
+                : ''
+            }
             ${uniqueNeufOps
               .slice(0, 6)
               .map((o) => {
                 const st = o.station;
                 const useTva = isBrsTvaMode && st.has_anru_tva55_or_brs && st.department !== '75';
-                return `<button type="button" class="btn ${o === primaryNeufOp ? 'btn-primary' : 'btn-secondary'} btn-sm" data-hero-neuf-station="${esc(st.id)}">${esc(st.commune)}${useTva ? ' · TVA 5,5 %' : ''}${isAutoCrawl ? ' ⚡' : ' ↗'}</button>`;
+                const isPrimary = uniqueNeufOps.length === 1 && o === primaryNeufOp;
+                return `<button type="button" class="btn ${isPrimary ? 'btn-primary' : 'btn-secondary'} btn-sm" data-hero-neuf-station="${esc(st.id)}">${esc(st.commune)}${useTva ? ' · TVA 5,5 %' : ''}${isAutoCrawl ? ' ⚡' : ' ↗'}</button>`;
               })
               .join('')}
           </div>
@@ -1714,12 +1723,14 @@
     if (isNeufMode) {
       $$('[data-hero-neuf-station]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          if (btn.dataset.heroNeufStation === '__all__') {
+            launchSearchUrl(allNeufUrl, `SeLoger Neuf (${uniqueNeufOps.length} communes)`, state.searchMode);
+            return;
+          }
           const op = ops.find((o) => o.station.id === btn.dataset.heroNeufStation);
           if (!op) return;
           const st = op.station;
-          const useTva = isBrsTvaMode && st.has_anru_tva55_or_brs && st.department !== '75';
-          const url = useTva ? buildSelogerNeufTva55Url(st) : buildSelogerNeufUrl(st);
-          launchSearchUrl(url, `SeLoger Neuf (${st.commune})`, state.searchMode);
+          launchSearchUrl(buildSelogerNeufUrl([op], budget.maxPrice, minM2), `SeLoger Neuf (${st.commune})`, state.searchMode);
         });
       });
     } else {
@@ -1807,10 +1818,8 @@
         } else if (portal === 'bienici') {
           launchSearchUrl(buildBieniciUrl(st, budget.maxPrice, minM2, state.searchMode), `Bien'ici (${st.name})`, state.searchMode);
         } else if (portal === 'selogerneuf') {
-          const useTva = st.has_anru_tva55_or_brs && st.department !== '75' && (isBrsTvaMode || state.searchMode === 'all');
-          const url = useTva ? buildSelogerNeufTva55Url(st) : buildSelogerNeufUrl(st);
           const neufBuyType = isBrsTvaMode ? 'brs_tva' : 'neuf';
-          launchSearchUrl(url, `SeLoger Neuf (${st.name})`, neufBuyType);
+          launchSearchUrl(buildSelogerNeufUrl([op], budget.maxPrice, minM2), `SeLoger Neuf (${st.name})`, neufBuyType);
         }
       });
     });
@@ -2885,6 +2894,61 @@
     }
   }
 
+  /**
+   * Ramène un lien de recherche collé par l'utilisateur aux T2 et à la page 1 :
+   * - SeLoger Neuf (/recherche/) : nb_pieces=2 (filtre exact à la source) ;
+   * - SeLoger (classified-search) : 2 pièces min et 1 chambre min si absents (les cartes 3 pièces et + sont ensuite
+   *   écartées pendant la collecte sans ouvrir leur fiche).
+   */
+  function normalizeT2SearchUrl(rawUrl) {
+    const changes = [];
+    let u;
+    try {
+      u = new URL(String(rawUrl || '').trim());
+    } catch (_) {
+      return { url: null, changes, error: 'Lien invalide.' };
+    }
+    if (u.protocol !== 'https:') return { url: null, changes, error: 'Seuls les liens https:// sont acceptés.' };
+    const host = u.hostname.toLowerCase();
+    u.hash = '';
+    if (u.searchParams.has('page')) {
+      u.searchParams.delete('page');
+      changes.push('retour à la page 1');
+    }
+    let portal = host.replace(/^www\./, '');
+    let buyType = 'all';
+    if (host === 'selogerneuf.com' || host.endsWith('.selogerneuf.com')) {
+      portal = 'SeLoger Neuf';
+      buyType = state.searchMode === 'brs_tva' ? 'brs_tva' : 'neuf';
+      if (!u.pathname.toLowerCase().startsWith('/recherche')) {
+        return { url: null, changes, error: 'Pour SeLoger Neuf, collez un lien de recherche « selogerneuf.com/recherche/?… ».' };
+      }
+      if (u.searchParams.get('nb_pieces') !== '2') {
+        u.searchParams.set('nb_pieces', '2');
+        changes.push('nb_pieces=2');
+      }
+    } else if (host === 'seloger.com' || host.endsWith('.seloger.com')) {
+      portal = 'SeLoger';
+      if (u.searchParams.get('projectTypes') === 'Resale') buyType = 'ancien';
+      if (u.pathname.toLowerCase().includes('classified-search')) {
+        if (!u.searchParams.has('numberOfRoomsMin')) {
+          u.searchParams.set('numberOfRoomsMin', '2');
+          changes.push('2 pièces min');
+        }
+        if (!u.searchParams.has('numberOfBedroomsMin')) {
+          u.searchParams.set('numberOfBedroomsMin', '1');
+          changes.push('1 chambre min');
+        }
+      }
+    } else if (host.endsWith('leboncoin.fr')) {
+      portal = 'Leboncoin';
+    } else if (host.endsWith('bienici.com')) {
+      portal = "Bien'ici";
+    }
+    // URLSearchParams encode les virgules : on les rétablit pour garder un lien identique à celui du portail
+    return { url: u.toString().replace(/%2C/gi, ','), portal, buyType, changes, error: null };
+  }
+
   function launchSearchUrl(url, portalLabel, buyType = null) {
     if (state.searchLaunchMode === 'auto') {
       startAssistedCrawl(url, portalLabel, buyType);
@@ -2997,6 +3061,18 @@
 
   /* ==================== EVENTS & INIT ==================== */
   function bindEvents() {
+    $('#btn-crawl-custom-url')?.addEventListener('click', () => {
+      const input = $('#crawl-custom-url');
+      const res = normalizeT2SearchUrl(input?.value);
+      if (!res.url) {
+        toast(res.error || 'Lien invalide.', 'error');
+        return;
+      }
+      if (input) input.value = res.url;
+      if (res.changes.length) toast(`Lien ajusté : ${res.changes.join(', ')}.`, 'info');
+      startAssistedCrawl(res.url, res.portal, res.buyType);
+    });
+
     $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
     if (window.matchMedia) {
       const darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
@@ -3184,12 +3260,8 @@
       const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
       const ops = getSelectedSearchOpportunities();
       if (state.searchMode === 'neuf' || state.searchMode === 'brs_tva') {
-        const firstOp = ops[0];
-        if (!firstOp) return;
-        const st = firstOp.station;
-        const useTva = state.searchMode === 'brs_tva' && st.has_anru_tva55_or_brs && st.department !== '75';
-        const url = useTva ? buildSelogerNeufTva55Url(st) : buildSelogerNeufUrl(st);
-        launchSearchUrl(url, `SeLoger Neuf (${st.commune})`, state.searchMode);
+        if (!ops.length) return;
+        launchSearchUrl(buildSelogerNeufUrl(ops, budget.maxPrice, minM2), `SeLoger Neuf (${ops.length} gare${ops.length > 1 ? 's' : ''})`, state.searchMode);
       } else {
         launchSearchUrl(buildSelogerUrl(ops, budget.maxPrice, minM2), 'SeLoger Ancien (multi-communes)', 'ancien');
       }

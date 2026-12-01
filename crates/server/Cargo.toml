@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+base64 = "0.22"
 chrono.workspace = true
 maxence-immo-domain = { path = "../domain" }
 maxence-immo-finance = { path = "../finance" }
@@ -14,6 +15,7 @@ maxence-immo-scoring = { path = "../scoring" }
 maxence-immo-storage = { path = "../storage" }
 mime_guess.workspace = true
 reqwest.workspace = true
+ring = "0.17"
 rust-embed.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
