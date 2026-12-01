@@ -1,7 +1,8 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Coordonnées géographiques WGS84 (EPSG:4326).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -632,7 +633,7 @@ pub enum FloodRiskLevel {
     EleveMarneSeine,
 }
 
-/// Gare du référentiel Est Parisien (RER A + GPE M15 Sud / M15 Est / M16).
+/// Gare du référentiel Est & Sud parisien (RER A, métros M1/M7/M8/M9/M11/M14, GPE M15 Sud / M15 Est).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Station {
     pub id: String,
@@ -655,10 +656,22 @@ pub struct Station {
     pub horizon_label: String,
     /// Temps de trajet estimé vers Paris Centre (Châtelet / Nation) en minutes.
     pub minutes_to_paris_center: u16,
-    /// Prix médian DVF de référence pour un T2 (€/m²).
+    /// Prix médian (€/m²) des ventes de T2 anciens DVF 2024-2025 dans le rayon `dvf_radius_m` autour de la gare.
     pub median_t2_price_per_m2: Decimal,
-    /// Volume annuel estimé de transactions T2 dans le secteur.
+    /// 1er quartile (€/m²) de ces ventes : un quart des T2 se sont vendus moins cher.
+    #[serde(default)]
+    pub dvf_t2_q1_price_per_m2: Decimal,
+    /// 3e quartile (€/m²) de ces ventes : un quart des T2 se sont vendus plus cher.
+    #[serde(default)]
+    pub dvf_t2_q3_price_per_m2: Decimal,
+    /// Nombre de ventes de T2 anciens DVF 2024-2025 dans le rayon (liquidité du marché, sur 2 ans).
     pub dvf_t2_sample_count: u32,
+    /// Rayon de l'échantillon DVF en mètres (1 000 m, élargi à 1 500 puis 2 000 m si moins de 20 ventes).
+    #[serde(default)]
+    pub dvf_radius_m: u32,
+    /// Point de vigilance hors inondation (bruit aérien, absence de logements, prix hors budget…). Vide si aucun.
+    #[serde(default)]
+    pub vigilance_note: String,
     pub flood_risk: FloodRiskLevel,
     pub flood_note: String,
     /// Présence fréquente de programmes neufs TVA 5,5 % / BRS à proximité.
@@ -919,6 +932,95 @@ pub struct ChecklistItem {
     pub note: String,
 }
 
+/// État d'une étape de la feuille de route.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoadmapStepState {
+    #[serde(default)]
+    pub done: bool,
+    /// Date de réalisation (AAAA-MM-JJ), renseignée par l'interface.
+    #[serde(default)]
+    pub done_at: Option<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Avancement de la feuille de route personnelle (onglet « Feuille de route »).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoadmapProgress {
+    /// Date de démarrage de la feuille de route (AAAA-MM-JJ) : point d'ancrage fixe des premières échéances,
+    /// pour qu'elles ne glissent pas jour après jour.
+    #[serde(default)]
+    pub start_date: Option<String>,
+    /// Date cible de signature de l'acte authentique (AAAA-MM-JJ) ; vide = calculée par l'interface.
+    #[serde(default)]
+    pub target_date: Option<String>,
+    /// Piste suivie : `auto`, `ancien`, `neuf` ou `brs`.
+    #[serde(default)]
+    pub route: Option<String>,
+    /// État de chaque étape, par identifiant stable.
+    #[serde(default)]
+    pub steps: BTreeMap<String, RoadmapStepState>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl RoadmapProgress {
+    pub const MAX_STEPS: usize = 200;
+    pub const MAX_NOTE_CHARS: usize = 4000;
+
+    /// Refuse toute donnée hors format (identifiants, dates, tailles) avant enregistrement.
+    pub fn validate(&self) -> Result<(), String> {
+        fn check_date(raw: &str, what: &str) -> Result<(), String> {
+            let d = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .map_err(|_| format!("{what} invalide : « {raw} » (format attendu AAAA-MM-JJ)."))?;
+            let min = NaiveDate::from_ymd_opt(2024, 1, 1).expect("date fixe");
+            let max = NaiveDate::from_ymd_opt(2040, 12, 31).expect("date fixe");
+            if d < min || d > max {
+                return Err(format!("{what} hors limites : {raw}."));
+            }
+            Ok(())
+        }
+        if let Some(t) = self.target_date.as_deref().filter(|t| !t.is_empty()) {
+            check_date(t, "Date cible")?;
+        }
+        if let Some(s) = self.start_date.as_deref().filter(|s| !s.is_empty()) {
+            check_date(s, "Date de départ")?;
+        }
+        if let Some(r) = self.route.as_deref() {
+            if !matches!(r, "auto" | "ancien" | "neuf" | "brs") {
+                return Err(format!("Piste inconnue : « {r} »."));
+            }
+        }
+        if self.steps.len() > Self::MAX_STEPS {
+            return Err(format!(
+                "Trop d'étapes ({} > {}).",
+                self.steps.len(),
+                Self::MAX_STEPS
+            ));
+        }
+        for (id, step) in &self.steps {
+            let id_ok = !id.is_empty()
+                && id.len() <= 48
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !id_ok {
+                return Err(format!("Identifiant d'étape invalide : « {id} »."));
+            }
+            if step.note.chars().count() > Self::MAX_NOTE_CHARS {
+                return Err(format!(
+                    "Note trop longue pour l'étape {id} (max {} caractères).",
+                    Self::MAX_NOTE_CHARS
+                ));
+            }
+            if let Some(d) = step.done_at.as_deref().filter(|d| !d.is_empty()) {
+                check_date(d, "Date de réalisation")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Fichier de sauvegarde complet exportable / réimportable (versionné).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupBundle {
@@ -931,6 +1033,9 @@ pub struct BackupBundle {
     pub listings: Vec<Listing>,
     pub checklist: Vec<ChecklistItem>,
     pub cached_isochrones: Vec<CachedStationIsochrone>,
+    /// Avancement de la feuille de route (absent des sauvegardes antérieures à v0.5 : vide par défaut).
+    #[serde(default)]
+    pub roadmap: RoadmapProgress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -945,6 +1050,54 @@ pub struct CachedStationIsochrone {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roadmap_progress_validation_rejects_malformed_input() {
+        let mut ok = RoadmapProgress {
+            target_date: Some("2027-06-30".into()),
+            route: Some("brs".into()),
+            ..Default::default()
+        };
+        ok.steps
+            .insert("compromis-conditions".into(), RoadmapStepState::default());
+        assert!(ok.validate().is_ok());
+
+        let mut bad = ok.clone();
+        bad.target_date = Some("30/06/2027".into());
+        assert!(bad.validate().is_err());
+        bad.target_date = Some("1999-01-01".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad = ok.clone();
+        bad.start_date = Some("2026-13-01".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad = ok.clone();
+        bad.route = Some("viager".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad = ok.clone();
+        bad.steps
+            .insert("<script>".into(), RoadmapStepState::default());
+        assert!(bad.validate().is_err());
+
+        let mut bad = ok.clone();
+        bad.steps.insert(
+            "note-longue".into(),
+            RoadmapStepState {
+                note: "x".repeat(RoadmapProgress::MAX_NOTE_CHARS + 1),
+                ..Default::default()
+            },
+        );
+        assert!(bad.validate().is_err());
+
+        let mut bad = ok.clone();
+        for i in 0..=RoadmapProgress::MAX_STEPS {
+            bad.steps
+                .insert(format!("e{i}"), RoadmapStepState::default());
+        }
+        assert!(bad.validate().is_err());
+    }
 
     #[test]
     fn default_profile_and_baremes_are_valid() {

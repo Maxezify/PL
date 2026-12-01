@@ -2,7 +2,9 @@
   const DEFAULT_MAP_POINT_TYPES = {
     interchange: true,
     rera: true,
+    m14: true,
     m1: true,
+    m7: true,
     m8: true,
     m9: true,
     m11: true,
@@ -32,11 +34,16 @@
     } catch (_) {}
   }
 
+  // Lignes de métro en service prises en compte (le Grand Paris Express est traité à part)
+  const METRO_LINES_IN_SERVICE = ['M1', 'M7', 'M8', 'M9', 'M11', 'M14'];
+
   const state = {
     data: null,
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     activeView: 'overview',
-    dirtyViews: new Set(['overview', 'map', 'search', 'listings', 'finance', 'backup']),
+    dirtyViews: new Set(['overview', 'roadmap', 'map', 'search', 'listings', 'finance', 'backup']),
+    roadmapOpen: new Set(),
+    roadmapSaveTimer: null,
     mapFilter: 'all',
     mapPointTypes: loadSavedPointTypes(),
     mapIsoSelectedOnly: false,
@@ -442,6 +449,8 @@
     state.dirtyViews.delete(viewName);
     if (viewName === 'overview') {
       renderOverview();
+    } else if (viewName === 'roadmap') {
+      renderRoadmap();
     } else if (viewName === 'search') {
       renderSearchView();
     } else if (viewName === 'listings') {
@@ -453,6 +462,171 @@
     } else if (viewName === 'map' && state.map) {
       renderMap();
     }
+  }
+
+  /* ==================== FEUILLE DE ROUTE ==================== */
+
+  function localIsoToday() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function roadmapProgress() {
+    if (!state.data) return { steps: {} };
+    if (!state.data.roadmap) state.data.roadmap = { steps: {} };
+    if (!state.data.roadmap.steps) state.data.roadmap.steps = {};
+    return state.data.roadmap;
+  }
+
+  function buildRoadmapModel() {
+    if (!state.data || !window.MaxenceRoadmap) return null;
+    const d = state.data;
+    return window.MaxenceRoadmap.buildRoadmap({
+      today: localIsoToday(),
+      profile: d.profile,
+      envelopes: d.envelopes,
+      opportunities: d.station_opportunities,
+      listings: d.listings,
+      checklist: d.checklist,
+      progress: roadmapProgress(),
+    });
+  }
+
+  function updateRoadmapBadge(model = null) {
+    const badge = $('#nav-badge-roadmap');
+    if (!badge) return;
+    const m = model || buildRoadmapModel();
+    if (!m) return;
+    badge.textContent = `${m.stats.pct} %`;
+    badge.classList.toggle('badge-alert', m.stats.overdue > 0);
+    badge.title = m.stats.overdue ? `${m.stats.overdue} étape(s) en retard` : `${m.stats.done}/${m.stats.total} étapes faites`;
+  }
+
+  function renderRoadmap() {
+    const rootEl = $('#roadmap-root');
+    if (!rootEl) return;
+    if (!window.MaxenceRoadmap) {
+      rootEl.innerHTML = '<p class="rm-muted">Module de feuille de route indisponible : rechargez la page.</p>';
+      return;
+    }
+    const progress = roadmapProgress();
+    if (!progress.start_date) {
+      // Premier affichage : la date du jour devient l'ancre fixe des premières échéances
+      progress.start_date = localIsoToday();
+      saveRoadmapNow();
+    }
+    const model = buildRoadmapModel();
+    if (!model) return;
+    // Conserver la saisie en cours d'une note pendant un re-rendu
+    const active = document.activeElement;
+    const activeNote = active && active.dataset ? active.dataset.rmNote : null;
+    const caret = activeNote ? [active.selectionStart, active.selectionEnd] : null;
+    rootEl.innerHTML = window.MaxenceRoadmap.renderRoadmapHtml(model, { openIds: state.roadmapOpen });
+    if (activeNote) {
+      const again = rootEl.querySelector(`[data-rm-note="${CSS.escape(activeNote)}"]`);
+      if (again) {
+        again.focus();
+        if (caret) again.setSelectionRange(caret[0], caret[1]);
+      }
+    }
+    updateRoadmapBadge(model);
+  }
+
+  function scheduleRoadmapSave() {
+    clearTimeout(state.roadmapSaveTimer);
+    state.roadmapSaveTimer = setTimeout(saveRoadmapNow, 600);
+  }
+
+  async function saveRoadmapNow() {
+    clearTimeout(state.roadmapSaveTimer);
+    const progress = roadmapProgress();
+    try {
+      const saved = await api('/api/roadmap', { method: 'PUT', body: JSON.stringify(progress) });
+      if (state.data && saved) state.data.roadmap.updated_at = saved.updated_at;
+    } catch (err) {
+      toast(`Feuille de route non enregistrée : ${err.message}`, 'error');
+    }
+  }
+
+  function bindRoadmapEvents() {
+    const rootEl = $('#roadmap-root');
+    if (!rootEl || rootEl.dataset.bound) return;
+    rootEl.dataset.bound = '1';
+
+    rootEl.addEventListener('change', (ev) => {
+      const t = ev.target;
+      if (t.dataset.rmToggle) {
+        const steps = roadmapProgress().steps;
+        const cur = steps[t.dataset.rmToggle] || { done: false, note: '' };
+        steps[t.dataset.rmToggle] = { ...cur, done: t.checked, done_at: t.checked ? localIsoToday() : null };
+        renderRoadmap();
+        saveRoadmapNow();
+      } else if (t.id === 'rm-target-date') {
+        const v = String(t.value || '');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+          roadmapProgress().target_date = v;
+          renderRoadmap();
+          saveRoadmapNow();
+        }
+      } else if (t.id === 'rm-route') {
+        roadmapProgress().route = t.value;
+        renderRoadmap();
+        saveRoadmapNow();
+      }
+    });
+
+    rootEl.addEventListener('input', (ev) => {
+      const t = ev.target;
+      if (!t.dataset.rmNote) return;
+      const steps = roadmapProgress().steps;
+      const cur = steps[t.dataset.rmNote] || { done: false, done_at: null };
+      steps[t.dataset.rmNote] = { ...cur, note: t.value.slice(0, 4000) };
+      scheduleRoadmapSave();
+    });
+
+    rootEl.addEventListener('click', (ev) => {
+      const expand = ev.target.closest('[data-rm-expand]');
+      if (expand) {
+        const id = expand.dataset.rmExpand;
+        const body = expand.closest('.rm-step')?.querySelector('.rm-step-body');
+        const willOpen = !state.roadmapOpen.has(id);
+        if (willOpen) state.roadmapOpen.add(id);
+        else state.roadmapOpen.delete(id);
+        if (body) body.hidden = !willOpen;
+        expand.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        return;
+      }
+      const jump = ev.target.closest('[data-rm-jump]');
+      if (jump) {
+        const id = jump.dataset.rmJump;
+        state.roadmapOpen.add(id);
+        renderRoadmap();
+        const el = rootEl.querySelector(`[data-rm-step="${CSS.escape(id)}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      const link = ev.target.closest('[data-rm-link]');
+      if (link) openPortalUrl(link.dataset.rmLink, 'la source officielle');
+    });
+
+    $('#btn-roadmap-expand')?.addEventListener('click', () => {
+      const model = buildRoadmapModel();
+      if (!model) return;
+      const allIds = model.phases.flatMap((ph) => ph.steps.map((s) => s.id));
+      const allOpen = allIds.every((id) => state.roadmapOpen.has(id));
+      state.roadmapOpen = allOpen ? new Set() : new Set(allIds);
+      $('#btn-roadmap-expand').textContent = allOpen ? 'Tout déplier' : 'Tout replier';
+      renderRoadmap();
+    });
+    $('#btn-roadmap-print')?.addEventListener('click', () => {
+      const model = buildRoadmapModel();
+      if (model) state.roadmapOpen = new Set(model.phases.flatMap((ph) => ph.steps.map((s) => s.id)));
+      renderRoadmap();
+      setTimeout(() => window.print(), 50);
+    });
+    window.addEventListener('beforeunload', () => {
+      if (state.roadmapSaveTimer) saveRoadmapNow();
+    });
   }
 
   function switchView(viewName) {
@@ -478,7 +652,11 @@
     if (!d) return;
 
     $('#nav-badge-stations').textContent = d.station_opportunities.length;
+    $$('[data-station-count]').forEach((el) => {
+      el.textContent = d.station_opportunities.length;
+    });
     $('#nav-badge-listings').textContent = d.listings.length;
+    updateRoadmapBadge();
     $('#engine-meta').textContent = `127.0.0.1:${d.port}`;
     const verEl = $('#app-version-tag');
     if (verEl && d.version) verEl.textContent = `v${d.version}`;
@@ -488,7 +666,7 @@
     $('#iso-status-text').textContent = `${d.ign_isochrones_cached_count}/${d.station_opportunities.length} isochrones IGN en cache`;
 
     // Marquer toutes les vues comme à rafraîchir et ne rendre immédiatement que la vue active (0 gaspillage DOM)
-    for (const v of ['overview', 'map', 'search', 'listings', 'finance', 'backup']) {
+    for (const v of ['overview', 'roadmap', 'map', 'search', 'listings', 'finance', 'backup']) {
       state.dirtyViews.add(v);
     }
     flushViewIfDirty(state.activeView, opts);
@@ -622,7 +800,7 @@
     }
   }
 
-  /* ==================== VUE 2 : CARTE 53 GARES ==================== */
+  /* ==================== VUE 2 : CARTE DES GARES ==================== */
   function ensureMapInitialized() {
     if (state.map) return;
     const container = $('#leaflet-map');
@@ -631,14 +809,19 @@
         container.innerHTML = `
           <div class="map-offline-fallback">
             <strong>Carte interactive indisponible hors-ligne</strong>
-            <p style="margin:0;max-width:360px;font-size:12.5px;">La bibliothèque cartographique Leaflet n'a pas pu être chargée. Vérifiez votre connexion Internet puis rechargez la page. Vous pouvez tout de même parcourir les 53 gares dans le panneau de droite.</p>
+            <p style="margin:0;max-width:360px;font-size:12.5px;">La bibliothèque cartographique Leaflet (embarquée dans l'application) n'a pas pu être chargée : rechargez la page. Vous pouvez tout de même parcourir les gares dans le panneau de droite.</p>
           </div>
         `;
       }
       return;
     }
 
-    state.map = L.map('leaflet-map', { zoomControl: true }).setView([48.842, 2.525], 12);
+    state.map = L.map('leaflet-map', { zoomControl: true }).setView([48.815, 2.48], 11);
+    // Vue initiale : toutes les gares du référentiel (Est et Sud), quel que soit leur nombre
+    if (state.data && state.data.station_opportunities.length > 1) {
+      const all = state.data.station_opportunities.map((o) => [o.station.coord.lat, o.station.coord.lon]);
+      state.map.fitBounds(L.latLngBounds(all), { padding: [30, 30], maxZoom: 13, animate: false });
+    }
 
     // Panes dédiés à z-index strict : les isochrones ne peuvent JAMAIS bloquer un clic sur une gare
     const isoPane = state.map.createPane('isochronePane');
@@ -737,8 +920,10 @@
   function stationPointType(st) {
     if (st.is_interchange_rer_a_gpe) return 'interchange';
     if (st.has_rer_a) return 'rera';
+    if (st.lines.includes('M14')) return 'm14';
     if (st.lines.includes('M11')) return 'm11';
     if (st.lines.includes('M1')) return 'm1';
+    if (st.lines.includes('M7')) return 'm7';
     if (st.lines.includes('M8')) return 'm8';
     if (st.lines.includes('M9')) return 'm9';
     return 'gpe';
@@ -751,9 +936,11 @@
       case 'rer_a':
         return list.filter((o) => o.station.has_rer_a);
       case 'metro_est':
-        return list.filter((o) =>
-          o.station.lines.some((l) => l === 'M1' || l === 'M8' || l === 'M9' || l === 'M11')
-        );
+        return list.filter((o) => o.station.lines.some((l) => METRO_LINES_IN_SERVICE.includes(l)));
+      case 'm14':
+        return list.filter((o) => o.station.lines.includes('M14'));
+      case 'm7':
+        return list.filter((o) => o.station.lines.includes('M7'));
       case 'm1':
         return list.filter((o) => o.station.lines.includes('M1'));
       case 'm8':
@@ -764,8 +951,8 @@
         return list.filter((o) => o.station.lines.includes('M11'));
       case 'm15_sud':
         return list.filter((o) => o.station.lines.includes('M15 Sud'));
-      case 'm15_est_16':
-        return list.filter((o) => o.station.lines.includes('M15 Est') || o.station.lines.includes('M16'));
+      case 'm15_est':
+        return list.filter((o) => o.station.lines.includes('M15 Est'));
       case 'affordable':
         return list.filter((o) => o.accessible_ancien || o.accessible_neuf || o.accessible_brs);
       default:
@@ -779,7 +966,7 @@
 
   function syncMapPointFilterUI() {
     const baseOps = state.data ? filterStations(state.data.station_opportunities) : [];
-    const counts = { interchange: 0, rera: 0, m1: 0, m8: 0, m9: 0, m11: 0, gpe: 0, listings: 0 };
+    const counts = { interchange: 0, rera: 0, m14: 0, m1: 0, m7: 0, m8: 0, m9: 0, m11: 0, gpe: 0, listings: 0 };
     for (const op of baseOps) {
       const k = stationPointType(op.station);
       if (counts[k] !== undefined) counts[k] += 1;
@@ -805,10 +992,12 @@
   function stationAccentColor(st) {
     if (st.is_interchange_rer_a_gpe) return '#c45d3a';
     if (st.has_rer_a) return '#c8323b';
+    if (st.lines.includes('M14')) return '#62259d';
     if (st.lines.includes('M11')) return '#8d5e2a';
     if (st.lines.includes('M1')) return '#e6b800';
     if (st.lines.includes('M8')) return '#b47ad1';
     if (st.lines.includes('M9')) return '#9da800';
+    if (st.lines.includes('M7')) return '#e0739b';
     return '#1b6ca8';
   }
 
@@ -818,12 +1007,14 @@
     if (line === 'M8') return 'm8';
     if (line === 'M9') return 'm9';
     if (line === 'M11') return 'm11';
+    if (line === 'M7') return 'm7';
+    if (line === 'M14') return 'm14';
     return 'gpe';
   }
 
   function shouldShowMapLabels() {
     if (state.mapShowLabels !== null) return Boolean(state.mapShowLabels);
-    const focusedFilters = ['m11', 'm1', 'm8', 'm9', 'interchange', 'm15_est_16'];
+    const focusedFilters = ['m11', 'm1', 'm7', 'm8', 'm9', 'm14', 'interchange', 'm15_est'];
     if (focusedFilters.includes(state.mapFilter)) return true;
     return state.map ? state.map.getZoom() >= 13 : false;
   }
@@ -1180,6 +1371,8 @@
           ? `<span class="tag tag-warn">PPRI modéré</span>`
           : `<span class="tag tag-ok">Risque inondation faible</span>`;
 
+    // La note de vigilance est déjà affichée en encadré : pas de doublon dans la liste des points de vigilance
+    const stationCautions = op.cautions.filter((c) => c !== st.vigilance_note);
     $('#station-inspector').innerHTML = `
       <div class="inspector-nav-row">
         <button type="button" class="btn btn-secondary btn-sm" id="btn-prev-station" ${prevOp ? '' : 'disabled'}>← Précédente</button>
@@ -1201,15 +1394,19 @@
         ${floodTag}
       </div>
 
+      ${st.vigilance_note ? `<div class="station-vigilance" role="note"><strong>Vigilance</strong>${esc(st.vigilance_note)}</div>` : ''}
+
       <div class="stat-grid-2">
-        <div class="stat-box"><span>DVF médian T2</span><strong>${fmtEur(st.median_t2_price_per_m2)} / m²</strong></div>
+        <div class="stat-box"><span>DVF médian T2 (ancien)</span><strong>${fmtEur(st.median_t2_price_per_m2)} / m²</strong></div>
+        <div class="stat-box"><span>Fourchette Q1 – Q3</span><strong>${fmtEur(st.dvf_t2_q1_price_per_m2)} – ${fmtEur(st.dvf_t2_q3_price_per_m2)}</strong></div>
+        <div class="stat-box"><span>Ventes T2 2024-2025</span><strong>${st.dvf_t2_sample_count} à ${(Number(st.dvf_radius_m || 1000) / 1000).toLocaleString('fr-FR')} km</strong></div>
         <div class="stat-box"><span>Trajet Paris centre</span><strong>~${st.minutes_to_paris_center} min</strong></div>
         <div class="stat-box"><span>Achetable (Ancien)</span><strong>${op.buyable_m2_ancien} m²</strong></div>
         <div class="stat-box"><span>Achetable (Neuf + PTZ)</span><strong>${op.buyable_m2_neuf} m²</strong></div>
         ${
           op.buyable_m2_brs
             ? `<div class="stat-box"><span>Achetable (BRS)</span><strong>${op.buyable_m2_brs} m²</strong></div>`
-            : `<div class="stat-box"><span>Volume ventes T2/an</span><strong>~${st.dvf_t2_sample_count}</strong></div>`
+            : `<div class="stat-box"><span>BRS</span><strong>Pas d'offre repérée</strong></div>`
         }
         <div class="stat-box"><span>Isochrone 10 min</span><strong>${st.isochrone_source.startsWith('ign_') ? 'IGN BD TOPO' : 'Estimation'}</strong></div>
       </div>
@@ -1222,9 +1419,9 @@
       </ul>
 
       ${
-        op.cautions.length
+        stationCautions.length
           ? `<div class="section-label">Points de vigilance</div>
-             <ul class="info-bullets">${op.cautions.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`
+             <ul class="info-bullets">${stationCautions.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`
           : ''
       }
 
@@ -3073,18 +3270,9 @@
       startAssistedCrawl(res.url, res.portal, res.buyType);
     });
 
+    // Le thème ne suit plus celui de Windows : clair par défaut, sombre seulement via ce bouton.
     $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
-    if (window.matchMedia) {
-      const darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
-      const onSystemThemeChange = (ev) => {
-        try {
-          if (!localStorage.getItem('maxence_theme')) {
-            applyTheme(ev.matches ? 'dark' : 'light', { persist: false });
-          }
-        } catch (_) {}
-      };
-      if (darkMedia.addEventListener) darkMedia.addEventListener('change', onSystemThemeChange);
-    }
+    bindRoadmapEvents();
 
     $$('.nav-item').forEach((btn) =>
       btn.addEventListener('click', () => switchView(btn.dataset.view))
@@ -3160,7 +3348,7 @@
       btn.textContent = 'Synchronisation IGN…';
       try {
         const res = await api('/api/stations/sync-isochrones', { method: 'POST' });
-        const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 53);
+        const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 59);
         if (res && res.started === false) {
           btn.disabled = false;
           btn.textContent = 'Synchroniser isochrones IGN';

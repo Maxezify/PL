@@ -1,6 +1,6 @@
+use crate::dvf_stats::dvf_stats_for_station;
 use maxence_immo_domain::{CoordWgs84, FloodRiskLevel, Station, StationHorizon};
 use rust_decimal::Decimal;
-use rust_decimal_macros::dec;
 
 struct RawStation {
     id: &'static str,
@@ -15,21 +15,23 @@ struct RawStation {
     horizon: StationHorizon,
     horizon_label: &'static str,
     min_paris: u16,
-    median_m2: Decimal,
-    dvf_count: u32,
     flood: FloodRiskLevel,
     flood_note: &'static str,
     anru_brs: bool,
 }
 
-/// Référentiel complet des 53 gares de l'Est & Sud-Est parisien :
-/// RER A Est (hors Paris intra-muros) + Grand Paris Express (M15 Sud, M15 Est jusqu'à Rosny, M16 Chelles)
-/// + Métros Ligne 1 (dès Porte de Vincennes), Ligne 8 (hors Paris), Ligne 9 (dès Porte de Montreuil)
-///   et Ligne 11 (de Porte des Lilas jusqu'à Rosny – Bois-Perrier).
+/// Référentiel complet des 59 gares de l'Est & du Sud parisien :
+/// RER A Est (hors Paris intra-muros) + Grand Paris Express (M15 Sud, M15 Est jusqu'à Rosny)
+/// + Métros Ligne 1 (dès Porte de Vincennes), Ligne 8 (hors Paris), Ligne 9 (dès Porte de Montreuil),
+///   Ligne 11 (de Porte des Lilas jusqu'à Rosny – Bois-Perrier)
+/// + Métro 14 Sud (de Maison Blanche à Thiais – Orly) et Villejuif – Louis Aragon (M7, future M15 Sud).
+///
+/// Prix médians et volumes de ventes : `dvf_stats.rs`, généré depuis les DVF géolocalisées 2024-2025
+/// (voir `scripts/dvf/station_medians.py`).
 ///
 /// Coordonnées WGS84 exactes issues des jeux Open Data officiels Île-de-France Mobilités (IDFM) :
-/// - `projets_arrets_idf` pour les futures gares du Grand Paris Express (M15 Sud, M15 Est, M16) ;
-/// - `emplacement-des-gares-idf` pour les gares et stations existantes (RER A, M1, M8, M9, M11).
+/// - `projets_arrets_idf` pour les futures gares du Grand Paris Express (M15 Sud, M15 Est) ;
+/// - `emplacement-des-gares-idf` pour les gares et stations existantes (RER A, M1, M7, M8, M9, M11, M14).
 pub fn default_east_paris_stations() -> Vec<Station> {
     let raw = vec![
         // ================= PÔLES D'INTERCONNEXION RER A + GPE =================
@@ -46,8 +48,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service (RER A + E) · M15 Est ~2031",
             min_paris: 15,
-            median_m2: dec!(5350),
-            dvf_count: 145,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable majeure de la Marne.",
             anru_brs: true,
@@ -65,8 +65,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service (RER A) · M15 Sud Automne 2027",
             min_paris: 18,
-            median_m2: dec!(6150),
-            dvf_count: 130,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Vigilance PPRI Marne côté quais / bord de Marne (vérifier la rue).",
             anru_brs: false,
@@ -84,8 +82,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service (RER A) · M15 Sud 2027 · M16 2029",
             min_paris: 25,
-            median_m2: dec!(4350),
-            dvf_count: 165,
             flood: FloodRiskLevel::Faible,
             flood_note: "Plateau hors zone inondable Marne.",
             anru_brs: true,
@@ -105,8 +101,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 11,
-            median_m2: dec!(8950),
-            dvf_count: 190,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable.",
             anru_brs: false,
@@ -126,8 +120,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 14,
-            median_m2: dec!(6600),
-            dvf_count: 85,
             flood: FloodRiskLevel::Faible,
             flood_note: "Proche Bois de Vincennes, hors zone inondable.",
             anru_brs: false,
@@ -145,8 +137,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 15,
-            median_m2: dec!(6750),
-            dvf_count: 110,
             flood: FloodRiskLevel::Modere,
             flood_note: "Hors PPRI sur le plateau, vigilance bas de coteau / Marne.",
             anru_brs: false,
@@ -164,8 +154,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 17,
-            median_m2: dec!(6050),
-            dvf_count: 95,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "PPRI Marne présent sur les secteurs Polangis / bords de Marne.",
             anru_brs: false,
@@ -183,8 +171,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 20,
-            median_m2: dec!(6400),
-            dvf_count: 115,
             flood: FloodRiskLevel::Modere,
             flood_note: "Centre du Parc hors PPRI, vigilance vers les bords de Marne.",
             anru_brs: false,
@@ -202,8 +188,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 22,
-            median_m2: dec!(5150),
-            dvf_count: 90,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Proximité immédiate de la Marne : contrôler la parcelle sur Géorisques.",
             anru_brs: false,
@@ -221,8 +205,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 24,
-            median_m2: dec!(5950),
-            dvf_count: 105,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "PPRI Marne très présent côté berges ; vérifier l'altitude de la rue.",
             anru_brs: false,
@@ -240,8 +222,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 27,
-            median_m2: dec!(4450),
-            dvf_count: 80,
             flood: FloodRiskLevel::Modere,
             flood_note: "Vigilance ruissellement / Morbras sur quelques rues basses.",
             anru_brs: true,
@@ -259,8 +239,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (terminus A2)",
             min_paris: 30,
-            median_m2: dec!(3850),
-            dvf_count: 75,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable majeure.",
             anru_brs: true,
@@ -280,8 +258,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 18,
-            median_m2: dec!(4850),
-            dvf_count: 100,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "PPRI Marne au sud de la gare ; plateau d'Avron hors zone.",
             anru_brs: true,
@@ -299,8 +275,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 20,
-            median_m2: dec!(5350),
-            dvf_count: 85,
             flood: FloodRiskLevel::Modere,
             flood_note: "Haut de Bry hors PPRI, bas de ville proche Marne à vérifier.",
             anru_brs: false,
@@ -318,8 +292,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 22,
-            median_m2: dec!(4350),
-            dvf_count: 185,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable Marne.",
             anru_brs: true,
@@ -337,8 +309,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 28,
-            median_m2: dec!(3650),
-            dvf_count: 90,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable autour de la gare.",
             anru_brs: true,
@@ -356,8 +326,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 30,
-            median_m2: dec!(3750),
-            dvf_count: 85,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable majeure.",
             anru_brs: false,
@@ -375,8 +343,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 32,
-            median_m2: dec!(3700),
-            dvf_count: 115,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable.",
             anru_brs: true,
@@ -394,8 +360,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 35,
-            median_m2: dec!(4250),
-            dvf_count: 160,
             flood: FloodRiskLevel::Faible,
             flood_note: "Ville nouvelle hors zone inondable.",
             anru_brs: true,
@@ -413,8 +377,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat",
             min_paris: 39,
-            median_m2: dec!(4550),
-            dvf_count: 210,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable.",
             anru_brs: false,
@@ -432,8 +394,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (terminus A4)",
             min_paris: 42,
-            median_m2: dec!(4400),
-            dvf_count: 95,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable.",
             anru_brs: false,
@@ -453,8 +413,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (T9 aujourd'hui)",
             min_paris: 22,
-            median_m2: dec!(4550),
-            dvf_count: 175,
             flood: FloodRiskLevel::Faible,
             flood_note: "Centre-ville sur coteau hors PPRI Seine.",
             anru_brs: true,
@@ -472,8 +430,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (RER C aujourd'hui)",
             min_paris: 20,
-            median_m2: dec!(4300),
-            dvf_count: 110,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Quartier en mutation proche Seine : PPRI Seine à vérifier impérativement.",
             anru_brs: true,
@@ -491,8 +447,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (RER D aujourd'hui)",
             min_paris: 17,
-            median_m2: dec!(5150),
-            dvf_count: 140,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Confluence Seine/Marne : PPRI fréquent à Alfortville/Maisons-Alfort.",
             anru_brs: true,
@@ -510,8 +464,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service (Métro 8) · M15 Sud Automne 2027",
             min_paris: 24,
-            median_m2: dec!(4450),
-            dvf_count: 155,
             flood: FloodRiskLevel::Modere,
             flood_note: "Vigilance ponctuelle côté Marne / nord Créteil.",
             anru_brs: true,
@@ -529,8 +481,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (+ M15 Est ~2031)",
             min_paris: 24,
-            median_m2: dec!(4550),
-            dvf_count: 165,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Bords de Marne tout proches : contrôler la rue sur Géorisques.",
             anru_brs: true,
@@ -548,8 +498,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (+ correspondance RER E)",
             min_paris: 25,
-            median_m2: dec!(4450),
-            dvf_count: 130,
             flood: FloodRiskLevel::Faible,
             flood_note: "Plateau hors PPRI Marne.",
             anru_brs: true,
@@ -569,8 +517,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::Horizon2031,
             horizon_label: "GPE M15 Est ~2031 (RER E en service aujourd'hui)",
             min_paris: 19,
-            median_m2: dec!(5850),
-            dvf_count: 145,
             flood: FloodRiskLevel::Modere,
             flood_note: "Vigilance PPRI vers les quais de Marne au sud.",
             anru_brs: false,
@@ -588,32 +534,131 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service (Métro 11 + RER E) · M15 Est ~2031",
             min_paris: 21,
-            median_m2: dec!(4450),
-            dvf_count: 170,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; forte offre neuve/BRS.",
             anru_brs: true,
         },
 
-        // ================= GPE LIGNE 16 (CHELLES) =================
+        // ================= MÉTRO 14 SUD (EN SERVICE) & GPE M15 SUD — SECTEUR VILLEJUIF =================
+        // Positions : IDFM `emplacement-des-gares-idf` (quais M14 / M7) et `projets_arrets_idf` (M15 Louis Aragon).
         RawStation {
-            id: "chelles",
-            name: "Chelles",
-            commune: "Chelles",
-            dept: "77",
-            cp: "77500",
-            lat: 48.874512,
-            lon: 2.585768,
-            lines: &["M16"],
-            existing_conn: &["RER E", "Transilien P"],
-            horizon: StationHorizon::Horizon2028_2029,
-            horizon_label: "GPE M16 · Automne 2029 (RER E + P aujourd'hui)",
-            min_paris: 23,
-            median_m2: dec!(3850),
-            dvf_count: 165,
-            flood: FloodRiskLevel::Modere,
-            flood_note: "Centre-gare hors PPRI ; sud proche Marne à surveiller.",
+            id: "maison-blanche",
+            name: "Maison Blanche",
+            commune: "Paris 13e",
+            dept: "75",
+            cp: "75013",
+            lat: 48.821420,
+            lon: 2.359055,
+            lines: &["M14", "M7"],
+            existing_conn: &["M14", "M7"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 14 + Métro 7)",
+            min_paris: 11,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors PPRI Seine (plateau du 13e).",
             anru_brs: true,
+        },
+        RawStation {
+            id: "hopital-bicetre",
+            name: "Hôpital Bicêtre",
+            commune: "Le Kremlin-Bicêtre",
+            dept: "94",
+            cp: "94270",
+            lat: 48.809810,
+            lon: 2.349750,
+            lines: &["M14"],
+            existing_conn: &["M14"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 14)",
+            min_paris: 14,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau hors PPRI Seine.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "villejuif-gustave-roussy",
+            name: "Villejuif – Gustave Roussy",
+            commune: "Villejuif",
+            dept: "94",
+            cp: "94800",
+            lat: 48.793055,
+            lon: 2.349365,
+            lines: &["M14", "M15 Sud"],
+            existing_conn: &["M14"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 14 depuis janv. 2025) · M15 Sud Automne 2027",
+            min_paris: 16,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau de Villejuif, hors PPRI.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "villejuif-louis-aragon",
+            name: "Villejuif – Louis Aragon",
+            commune: "Villejuif",
+            dept: "94",
+            cp: "94800",
+            lat: 48.788465,
+            lon: 2.367221,
+            lines: &["M7", "M15 Sud"],
+            existing_conn: &["M7", "T7"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 7 + T7) · M15 Sud Automne 2027",
+            min_paris: 24,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau de Villejuif, hors PPRI.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "lhay-les-roses",
+            name: "L'Haÿ-les-Roses",
+            commune: "L'Haÿ-les-Roses",
+            dept: "94",
+            cp: "94240",
+            lat: 48.775314,
+            lon: 2.354365,
+            lines: &["M14"],
+            existing_conn: &["M14"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 14)",
+            min_paris: 18,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Hors PPRI Seine ; vallée de la Bièvre à l'ouest (ruissellement : vérifier la rue sur Géorisques).",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "chevilly-larue",
+            name: "Chevilly-Larue",
+            commune: "Chevilly-Larue",
+            dept: "94",
+            cp: "94550",
+            lat: 48.759550,
+            lon: 2.366485,
+            lines: &["M14"],
+            existing_conn: &["M14", "T7"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 14 + T7)",
+            min_paris: 20,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau hors PPRI.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "thiais-orly",
+            name: "Thiais – Orly",
+            commune: "Thiais",
+            dept: "94",
+            cp: "94320",
+            lat: 48.746979,
+            lon: 2.372840,
+            lines: &["M14"],
+            existing_conn: &["M14"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (Métro 14)",
+            min_paris: 22,
+            flood: FloodRiskLevel::Faible,
+            flood_note: "Plateau hors PPRI.",
+            anru_brs: false,
         },
 
         // ================= MÉTRO LIGNE 1 (EST — DÈS PORTE DE VINCENNES) =================
@@ -630,8 +675,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 1 + Tram T3a/T3b)",
             min_paris: 10,
-            median_m2: dec!(8950),
-            dvf_count: 260,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; limite Saint-Mandé.",
             anru_brs: false,
@@ -649,8 +692,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 1)",
             min_paris: 11,
-            median_m2: dec!(9150),
-            dvf_count: 135,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; lisière Bois de Vincennes.",
             anru_brs: false,
@@ -668,8 +709,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 1)",
             min_paris: 12,
-            median_m2: dec!(8950),
-            dvf_count: 140,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable.",
             anru_brs: false,
@@ -687,8 +726,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Terminus Métro 1)",
             min_paris: 14,
-            median_m2: dec!(8700),
-            dvf_count: 160,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; face au Bois de Vincennes.",
             anru_brs: false,
@@ -708,8 +745,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 9 + Tram T3b)",
             min_paris: 13,
-            median_m2: dec!(8150),
-            dvf_count: 220,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; limite Bas-Montreuil.",
             anru_brs: false,
@@ -727,8 +762,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 9)",
             min_paris: 14,
-            median_m2: dec!(6650),
-            dvf_count: 185,
             flood: FloodRiskLevel::Faible,
             flood_note: "Bas-Montreuil hors zone inondable majeure.",
             anru_brs: true,
@@ -746,8 +779,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 9)",
             min_paris: 16,
-            median_m2: dec!(6350),
-            dvf_count: 210,
             flood: FloodRiskLevel::Faible,
             flood_note: "Centre de Montreuil hors PPRI.",
             anru_brs: true,
@@ -765,8 +796,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Terminus Métro 9)",
             min_paris: 18,
-            median_m2: dec!(6150),
-            dvf_count: 225,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; programmes neufs / BRS sur Montreuil.",
             anru_brs: true,
@@ -787,8 +816,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8)",
             min_paris: 13,
-            median_m2: dec!(7650),
-            dvf_count: 145,
             flood: FloodRiskLevel::Modere,
             flood_note: "Nord de la station hors PPRI ; vigilance côté sud vers la Seine/Marne.",
             anru_brs: false,
@@ -806,8 +833,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8)",
             min_paris: 15,
-            median_m2: dec!(7550),
-            dvf_count: 165,
             flood: FloodRiskLevel::Modere,
             flood_note: "Centre-ville/plateau hors PPRI, vigilance quais de Marne au sud.",
             anru_brs: false,
@@ -825,8 +850,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8)",
             min_paris: 17,
-            median_m2: dec!(6150),
-            dvf_count: 155,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Confluence Marne/Seine toute proche : contrôler impérativement la rue sur Géorisques.",
             anru_brs: false,
@@ -844,8 +867,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8)",
             min_paris: 19,
-            median_m2: dec!(5850),
-            dvf_count: 170,
             flood: FloodRiskLevel::Modere,
             flood_note: "Secteur central globalement hors PPRI ; vigilance vers les bords de Marne.",
             anru_brs: false,
@@ -863,8 +884,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8)",
             min_paris: 21,
-            median_m2: dec!(5250),
-            dvf_count: 145,
             flood: FloodRiskLevel::Modere,
             flood_note: "Vigilance PPRI ponctuelle côté nord/est vers la Marne.",
             anru_brs: true,
@@ -882,8 +901,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8 + TVM)",
             min_paris: 25,
-            median_m2: dec!(4150),
-            dvf_count: 165,
             flood: FloodRiskLevel::Faible,
             flood_note: "Secteur surélevé globalement hors PPRI majeur.",
             anru_brs: true,
@@ -901,8 +918,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 8)",
             min_paris: 27,
-            median_m2: dec!(4050),
-            dvf_count: 190,
             flood: FloodRiskLevel::Faible,
             flood_note: "Quartier du Lac / Préfecture hors PPRI Marne.",
             anru_brs: true,
@@ -920,8 +935,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Terminus Métro 8)",
             min_paris: 29,
-            median_m2: dec!(3950),
-            dvf_count: 140,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; écoquartier récent avec programmes neufs / BRS.",
             anru_brs: true,
@@ -942,8 +955,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 11 + M3bis + T3b)",
             min_paris: 14,
-            median_m2: dec!(8350),
-            dvf_count: 230,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; limite immédiate Les Lilas.",
             anru_brs: false,
@@ -961,8 +972,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Métro 11)",
             min_paris: 16,
-            median_m2: dec!(6950),
-            dvf_count: 145,
             flood: FloodRiskLevel::Faible,
             flood_note: "Plateau des Lilas, hors zone inondable.",
             anru_brs: false,
@@ -980,8 +989,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Prolongement Métro 11)",
             min_paris: 17,
-            median_m2: dec!(6250),
-            dvf_count: 120,
             flood: FloodRiskLevel::Faible,
             flood_note: "Plateau hors zone inondable ; programmes neufs récents.",
             anru_brs: true,
@@ -999,8 +1006,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Prolongement Métro 11)",
             min_paris: 19,
-            median_m2: dec!(5150),
-            dvf_count: 155,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; nombreux programmes neufs / TVA 5,5 % / BRS.",
             anru_brs: true,
@@ -1018,8 +1023,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Prolongement Métro 11)",
             min_paris: 20,
-            median_m2: dec!(4850),
-            dvf_count: 130,
             flood: FloodRiskLevel::Faible,
             flood_note: "Haut-Montreuil hors zone inondable ; écoquartiers / BRS.",
             anru_brs: true,
@@ -1037,8 +1040,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Prolongement Métro 11)",
             min_paris: 21,
-            median_m2: dec!(4650),
-            dvf_count: 125,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; résidences neuves TVA 5,5 % / BRS à proximité.",
             anru_brs: true,
@@ -1056,8 +1057,6 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon: StationHorizon::EnService,
             horizon_label: "En service immédiat (Prolongement Métro 11)",
             min_paris: 22,
-            median_m2: dec!(4550),
-            dvf_count: 135,
             flood: FloodRiskLevel::Faible,
             flood_note: "Hors zone inondable ; quartier neuf en plein développement.",
             anru_brs: true,
@@ -1067,13 +1066,19 @@ pub fn default_east_paris_stations() -> Vec<Station> {
     raw.into_iter()
         .map(|r| {
             let (commune_slug, seloger_ids) = portal_meta_for_station(r.id);
+            let dvf = dvf_stats_for_station(r.id).unwrap_or_else(|| {
+                panic!(
+                    "Statistiques DVF manquantes pour {} : relancer scripts/dvf/station_medians.py",
+                    r.id
+                )
+            });
             let lines: Vec<String> = r.lines.iter().map(|s| s.to_string()).collect();
             let existing_connections: Vec<String> =
                 r.existing_conn.iter().map(|s| s.to_string()).collect();
             let has_rer_a = lines.iter().any(|l| l == "RER A");
             let has_gpe = lines
                 .iter()
-                .any(|l| l.starts_with("M15") || l == "M16" || l == "M17");
+                .any(|l| l.starts_with("M15") || l == "M16" || l == "M17" || l == "M18");
             Station {
                 id: r.id.to_string(),
                 name: r.name.to_string(),
@@ -1095,8 +1100,12 @@ pub fn default_east_paris_stations() -> Vec<Station> {
                 horizon: r.horizon,
                 horizon_label: r.horizon_label.to_string(),
                 minutes_to_paris_center: r.min_paris,
-                median_t2_price_per_m2: r.median_m2,
-                dvf_t2_sample_count: r.dvf_count,
+                median_t2_price_per_m2: Decimal::from(dvf.median_m2),
+                dvf_t2_q1_price_per_m2: Decimal::from(dvf.q1_m2),
+                dvf_t2_q3_price_per_m2: Decimal::from(dvf.q3_m2),
+                dvf_t2_sample_count: dvf.sales,
+                dvf_radius_m: dvf.radius_m,
+                vigilance_note: vigilance_note_for_station(r.id).to_string(),
                 flood_risk: r.flood,
                 flood_note: r.flood_note.to_string(),
                 has_anru_tva55_or_brs: r.anru_brs,
@@ -1107,8 +1116,19 @@ pub fn default_east_paris_stations() -> Vec<Station> {
         .collect()
 }
 
+/// Points de vigilance propres à une gare, hors risque inondation (déjà porté par `flood_note`).
+fn vigilance_note_for_station(station_id: &str) -> &'static str {
+    match station_id {
+        "thiais-orly" => "Aucune vente de T2 à moins de 1,5 km en 2024-2025 : la gare est entourée de zones d'activités (Senia, Belle-Épine) et de l'emprise aéroportuaire, il n'y a presque pas de logements à 10 min à pied. Prix calculé sur 2 km. Avant toute offre à proximité : consulter le plan d'exposition au bruit (PEB) d'Orly.",
+        "chevilly-larue" => "Marché très étroit autour de la gare (zone MIN de Rungis / Belle-Épine) : prix calculé sur un rayon élargi. Couloirs aériens d'Orly : consulter le plan d'exposition au bruit (PEB) avant toute offre.",
+        "maison-blanche" => "Paris 13e (zone A bis) : prix de l'ancien hors de portée d'un budget primo-accédant standard ; piste réaliste = BRS de la Foncière de la Ville de Paris ou accession sociale.",
+        "marne-la-vallee-chessy" => "Quasiment pas de logements à moins de 1 km (parcs Disneyland) : prix calculé sur un rayon élargi (Chessy / Serris).",
+        _ => "",
+    }
+}
+
 /// Identifiants officiels SeLoger (plateforme AVIV AD08FR / AD09FR) et slugs Bien'ici / SeLoger Neuf
-/// vérifiés pour chacune des 53 gares de l'Est & Sud-Est parisien.
+/// vérifiés pour chacune des 59 gares de l'Est & du Sud parisien.
 fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'static str]) {
     match station_id {
         // Pôles d'interconnexion RER A + GPE
@@ -1147,10 +1167,18 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
         "champigny-centre" => ("champigny-sur-marne", &["AD08FR36682"]),
         "villiers-champigny-bry" => ("villiers-sur-marne", &["AD08FR36719", "AD08FR36682", "AD08FR36680"]),
 
-        // GPE Ligne 15 Est & M16 (jusqu'à Rosny & Chelles)
+        // GPE Ligne 15 Est (jusqu'à Rosny)
         "nogent-le-perreux" => ("le-perreux-sur-marne", &["AD08FR36704", "AD08FR36699"]),
         "rosny-bois-perrier" => ("rosny-sous-bois", &["AD08FR36665"]),
-        "chelles" => ("chelles", &["AD08FR31949"]),
+
+        // Métro 14 Sud & Villejuif (codes AVIV Val-de-Marne = AD08FR36674 + rang INSEE de la commune,
+        // règle vérifiée sur les 17 codes déjà validés ; Paris = AD09FR(25 + arrondissement))
+        "maison-blanche" => ("paris-13e", &["AD09FR38", "AD08FR36694"]),
+        "hopital-bicetre" => ("le-kremlin-bicetre", &["AD08FR36694", "AD08FR36690"]),
+        "villejuif-gustave-roussy" | "villejuif-louis-aragon" => ("villejuif", &["AD08FR36716"]),
+        "lhay-les-roses" => ("l-hay-les-roses", &["AD08FR36691"]),
+        "chevilly-larue" => ("chevilly-larue", &["AD08FR36685"]),
+        "thiais-orly" => ("thiais", &["AD08FR36713"]),
 
         // Métro Ligne 1 (dès Porte de Vincennes)
         "porte-de-vincennes" => ("paris-12e", &["AD09FR37", "AD09FR45", "AD08FR36708"]),
@@ -1193,8 +1221,17 @@ mod tests {
     #[test]
     fn every_east_paris_station_has_verified_portal_metadata() {
         let stations = default_east_paris_stations();
-        assert_eq!(stations.len(), 53);
-        let allowed_paris_portes = ["porte-de-vincennes", "porte-de-montreuil", "porte-des-lilas"];
+        assert_eq!(stations.len(), 59);
+        assert!(
+            stations.iter().all(|s| s.id != "chelles"),
+            "Chelles a été retirée du référentiel"
+        );
+        let allowed_paris_portes = [
+            "porte-de-vincennes",
+            "porte-de-montreuil",
+            "porte-des-lilas",
+            "maison-blanche",
+        ];
         for st in &stations {
             assert!(
                 !st.commune_slug.is_empty(),
@@ -1225,7 +1262,7 @@ mod tests {
     }
 
     #[test]
-    fn gpe_m15_m16_and_m11_coordinates_match_official_idfm_positions() {
+    fn gpe_m15_m14_and_m11_coordinates_match_official_idfm_positions() {
         let stations = default_east_paris_stations();
         let find = |id: &str| {
             stations
@@ -1246,8 +1283,15 @@ mod tests {
             ("nogent-le-perreux", 48.838634, 2.494783),
             ("val-de-fontenay", 48.855847, 2.489847),
             ("rosny-bois-perrier", 48.882726, 2.481721),
-            ("chelles", 48.874512, 2.585768),
             ("coteaux-beauclair", 48.882244, 2.467356),
+            // Métro 14 Sud (quais M14, IDFM emplacement-des-gares-idf) et M15 Sud Villejuif (projets_arrets_idf)
+            ("maison-blanche", 48.821420, 2.359055),
+            ("hopital-bicetre", 48.809810, 2.349750),
+            ("villejuif-gustave-roussy", 48.793055, 2.349365),
+            ("villejuif-louis-aragon", 48.788465, 2.367221),
+            ("lhay-les-roses", 48.775314, 2.354365),
+            ("chevilly-larue", 48.759550, 2.366485),
+            ("thiais-orly", 48.746979, 2.372840),
         ];
 
         for &(id, lat, lon) in expected {
@@ -1268,5 +1312,108 @@ mod tests {
         let cc = find("champigny-centre");
         let nc = find("noisy-champs");
         assert!(cc.coord.lon < vcb.coord.lon && vcb.coord.lon < nc.coord.lon);
+
+        // Métro 14 Sud : stations ordonnées du nord au sud
+        let m14 = [
+            "maison-blanche",
+            "hopital-bicetre",
+            "villejuif-gustave-roussy",
+            "lhay-les-roses",
+            "chevilly-larue",
+            "thiais-orly",
+        ];
+        for pair in m14.windows(2) {
+            assert!(
+                find(pair[0]).coord.lat > find(pair[1]).coord.lat,
+                "{} doit être au nord de {}",
+                pair[0],
+                pair[1]
+            );
+            assert!(find(pair[0]).lines.iter().any(|l| l == "M14"));
+        }
+    }
+
+    #[test]
+    fn val_de_marne_seloger_codes_follow_the_insee_order_of_communes() {
+        // Les 47 communes du Val-de-Marne dans l'ordre de leur code INSEE (le code AVIV = AD08FR36674 + rang).
+        const VAL_DE_MARNE: [&str; 47] = [
+            "Ablon-sur-Seine",
+            "Alfortville",
+            "Arcueil",
+            "Boissy-Saint-Léger",
+            "Bonneuil-sur-Marne",
+            "Bry-sur-Marne",
+            "Cachan",
+            "Champigny-sur-Marne",
+            "Charenton-le-Pont",
+            "Chennevières-sur-Marne",
+            "Chevilly-Larue",
+            "Choisy-le-Roi",
+            "Créteil",
+            "Fontenay-sous-Bois",
+            "Fresnes",
+            "Gentilly",
+            "L'Haÿ-les-Roses",
+            "Ivry-sur-Seine",
+            "Joinville-le-Pont",
+            "Le Kremlin-Bicêtre",
+            "Limeil-Brévannes",
+            "Maisons-Alfort",
+            "Mandres-les-Roses",
+            "Marolles-en-Brie",
+            "Nogent-sur-Marne",
+            "Noiseau",
+            "Orly",
+            "Ormesson-sur-Marne",
+            "Périgny",
+            "Le Perreux-sur-Marne",
+            "Le Plessis-Trévise",
+            "La Queue-en-Brie",
+            "Rungis",
+            "Saint-Mandé",
+            "Saint-Maur-des-Fossés",
+            "Saint-Maurice",
+            "Santeny",
+            "Sucy-en-Brie",
+            "Thiais",
+            "Valenton",
+            "Villecresnes",
+            "Villejuif",
+            "Villeneuve-le-Roi",
+            "Villeneuve-Saint-Georges",
+            "Villiers-sur-Marne",
+            "Vincennes",
+            "Vitry-sur-Seine",
+        ];
+        let code_of = |commune: &str| {
+            let rank = VAL_DE_MARNE
+                .iter()
+                .position(|c| *c == commune)
+                .expect("commune du 94")
+                + 1;
+            format!("AD08FR{}", 36674 + rank)
+        };
+        // Les codes déjà validés en production suivent la règle…
+        assert_eq!(code_of("Alfortville"), "AD08FR36676");
+        assert_eq!(code_of("Créteil"), "AD08FR36687");
+        assert_eq!(code_of("Vincennes"), "AD08FR36720");
+        assert_eq!(code_of("Vitry-sur-Seine"), "AD08FR36721");
+        // … et chaque gare du 94 porte le code de sa commune principale.
+        for st in default_east_paris_stations()
+            .iter()
+            .filter(|s| s.department == "94")
+        {
+            let main_commune = st.commune.split(" / ").next().unwrap_or_default();
+            if let Some(rank) = VAL_DE_MARNE.iter().position(|c| *c == main_commune) {
+                let expected = format!("AD08FR{}", 36674 + rank + 1);
+                assert!(
+                    st.seloger_location_ids.contains(&expected),
+                    "{} ({}) devrait inclure {}",
+                    st.id,
+                    main_commune,
+                    expected
+                );
+            }
+        }
     }
 }

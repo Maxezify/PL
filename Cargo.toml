@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -20,7 +20,7 @@ chrono = { version = "0.4", features = ["serde"] }
 geo = "0.28"
 geojson = "0.24"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
+rusqlite = { version = "0.43", features = ["bundled", "chrono", "serde_json"] }
 rust-embed = "8.5"
 rust_decimal = { version = "1.36", features = ["serde-with-str", "serde-float"] }
 rust_decimal_macros = "1.36"

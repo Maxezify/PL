@@ -402,7 +402,25 @@ fn rd(v: Decimal, dp: u32) -> Decimal {
     v.round_dp_with_strategy(dp, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
 }
 
-/// Mode A : Classe stratégiquement les 44 gares de l'Est parisien face aux 4 enveloppes LBP de l'utilisateur.
+/// Prime de prix du neuf sur l'ancien local, à TVA 20 % (DVF 2024-2025 : VEFA ≈ 1,35 × ancien autour des
+/// gares du référentiel, dont ≈ 5 % de parking vendu avec le logement). Vérifiée contre les données générées
+/// par un test du serveur.
+pub const NEUF_PREMIUM_OVER_ANCIEN: f64 = 1.30;
+/// Passage d'un prix TTC à TVA 20 % au même prix hors taxes taxé à 5,5 % (zones ANRU / QPV).
+pub const TVA_55_OVER_TVA_20: f64 = 1.055 / 1.20;
+
+/// Distance en kilomètres au format français : 1500 → « 1,5 km », 2000 → « 2 km ».
+fn format_km(meters: u32) -> String {
+    let km = format!("{:.1}", meters as f64 / 1000.0);
+    format!("{} km", km.trim_end_matches(".0").replace('.', ","))
+}
+
+/// Lignes de métro en service prises en compte (le Grand Paris Express est traité à part).
+fn is_metro_in_service(line: &str) -> bool {
+    matches!(line, "M1" | "M7" | "M8" | "M9" | "M11" | "M14")
+}
+
+/// Mode A : classe stratégiquement les gares du référentiel face aux enveloppes LBP de l'utilisateur.
 pub fn rank_stations_for_profile(
     stations: &[Station],
     envelopes: &[FinancingEnvelope],
@@ -432,11 +450,12 @@ pub fn rank_stations_for_profile(
 
     for st in stations {
         let m2_price = st.median_t2_price_per_m2.to_f64().unwrap_or(5000.0).max(1500.0);
-        // Le neuf classique coûte en moyenne ~12 % de plus que l'ancien local ; la TVA 5,5 % efface cet écart ; le BRS offre ~30 % de décote.
+        // Neuf classique : +30 % sur l'ancien local (DVF 2024-2025 : VEFA ≈ 1,35 × ancien, dont ≈ 5 % de parking
+        // vendu avec le logement) ; TVA 5,5 % au lieu de 20 % : même prix hors taxes × 1,055 / 1,20 ; BRS ≈ -28 %.
         let neuf_m2_price = if st.has_anru_tva55_or_brs && budget_tva55.is_some() {
-            m2_price * 0.98
+            m2_price * NEUF_PREMIUM_OVER_ANCIEN * TVA_55_OVER_TVA_20
         } else {
-            m2_price * 1.12
+            m2_price * NEUF_PREMIUM_OVER_ANCIEN
         };
         let brs_m2_price = m2_price * 0.72;
 
@@ -476,10 +495,7 @@ pub fn rank_stations_for_profile(
         };
 
         // 2. Qualité transport & horizon (35 pts)
-        let has_metro_est = st
-            .lines
-            .iter()
-            .any(|l| l == "M1" || l == "M8" || l == "M9" || l == "M11");
+        let has_metro_est = st.lines.iter().any(|l| is_metro_in_service(l));
         let mut transit_pts: f64 = if st.is_interchange_rer_a_gpe {
             35.0
         } else if has_metro_est && st.has_gpe {
@@ -503,14 +519,20 @@ pub fn rank_stations_for_profile(
             transit_pts = (transit_pts - 4.0).max(8.0);
         }
 
-        // 3. Liquidité DVF & leviers neuf/BRS (15 pts)
-        let mut market_pts: f64 = if st.dvf_t2_sample_count >= 140 {
+        // 3. Liquidité DVF & leviers neuf/BRS (15 pts) — ventes de T2 anciens sur 2 ans dans le rayon DVF
+        let mut market_pts: f64 = if st.dvf_t2_sample_count >= 150 {
             11.0
-        } else if st.dvf_t2_sample_count >= 100 {
+        } else if st.dvf_t2_sample_count >= 60 {
             9.0
+        } else if st.dvf_t2_sample_count >= 20 {
+            7.0
         } else {
-            6.0
+            5.0
         };
+        if st.dvf_radius_m > 1000 {
+            // Marché trop étroit à 10 min à pied pour que le prix médian soit représentatif de la gare elle-même
+            market_pts = (market_pts - 2.0).max(3.0);
+        }
         if st.has_anru_tva55_or_brs && (acc_neuf || acc_brs) {
             market_pts = (market_pts + 4.0).min(15.0);
         }
@@ -534,7 +556,7 @@ pub fn rank_stations_for_profile(
                 "Interconnexion {} opérationnel + futur Grand Paris Express",
                 st.lines
                     .iter()
-                    .filter(|l| *l == "M1" || *l == "M8" || *l == "M9" || *l == "M11")
+                    .filter(|l| is_metro_in_service(l))
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" / ")
@@ -578,6 +600,16 @@ pub fn rank_stations_for_profile(
         }
         if !st.has_existing_rail_today {
             cautions.push(format!("Transport lourd attendu à {}", st.horizon_label));
+        }
+        if st.dvf_radius_m > 1000 {
+            cautions.push(format!(
+                "Peu de ventes à 10 min à pied : prix DVF calculé sur {} ({} ventes de T2 en 2024-2025).",
+                format_km(st.dvf_radius_m),
+                st.dvf_t2_sample_count
+            ));
+        }
+        if !st.vigilance_note.is_empty() {
+            cautions.push(st.vigilance_note.clone());
         }
 
         out.push(StationOpportunity {
@@ -990,6 +1022,21 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use maxence_immo_domain::{GeoResolution, ListingStatus, PropertyType};
+
+    #[test]
+    fn dvf_radius_and_metro_lines_are_rendered_correctly() {
+        assert_eq!(format_km(1000), "1 km");
+        assert_eq!(format_km(1500), "1,5 km");
+        assert_eq!(format_km(2000), "2 km");
+        for line in ["M1", "M7", "M8", "M9", "M11", "M14"] {
+            assert!(is_metro_in_service(line), "{}", line);
+        }
+        for line in ["M15 Sud", "M15 Est", "RER A", "T7"] {
+            assert!(!is_metro_in_service(line), "{}", line);
+        }
+        // TVA 5,5 % : même prix hors taxes, environ 12 % de moins qu'à 20 %
+        assert!((NEUF_PREMIUM_OVER_ANCIEN * TVA_55_OVER_TVA_20 - 1.1429).abs() < 0.001);
+    }
     use rust_decimal_macros::dec;
 
     #[allow(clippy::too_many_arguments)]

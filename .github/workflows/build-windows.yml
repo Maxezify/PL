@@ -21,8 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Lancer les tests du workspace
         run: cargo test --workspace
-      - name: Tests de la collecte (extension Chrome) et de la signature des mises à jour
-        run: node --test extension/tests/crawl.test.mjs scripts/tests/sign-update.test.mjs
+      - name: Tests JavaScript (collecte, signature des mises à jour, feuille de route)
+        run: node --test extension/tests/crawl.test.mjs scripts/tests/sign-update.test.mjs scripts/tests/roadmap.test.mjs
 
   build-windows:
     name: Compiler Maxence-Immo.exe (Windows x64)

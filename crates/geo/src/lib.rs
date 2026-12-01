@@ -1,3 +1,4 @@
+pub mod dvf_stats;
 pub mod stations;
 
 use anyhow::Result;
@@ -1205,7 +1206,7 @@ mod tests {
     #[test]
     fn catalog_contains_all_east_southeast_stations_and_interchanges() {
         let st = stations::default_east_paris_stations();
-        assert_eq!(st.len(), 53);
+        assert_eq!(st.len(), 59);
         let interchanges: Vec<&str> = st
             .iter()
             .filter(|s| s.is_interchange_rer_a_gpe)
@@ -1220,7 +1221,15 @@ mod tests {
         assert!(st.iter().any(|s| s.id == "porte-de-montreuil" && s.lines.contains(&"M9".to_string())));
         assert!(st.iter().any(|s| s.id == "porte-des-lilas" && s.lines.contains(&"M11".to_string())));
         assert!(st.iter().any(|s| s.id == "rosny-bois-perrier" && s.lines.contains(&"M11".to_string()) && s.lines.contains(&"M15 Est".to_string())));
-        assert!(st.iter().any(|s| s.id == "chelles"));
+        assert!(!st.iter().any(|s| s.id == "chelles"));
+        assert!(st.iter().any(|s| s.id == "villejuif-gustave-roussy"
+            && s.lines.contains(&"M14".to_string())
+            && s.lines.contains(&"M15 Sud".to_string())
+            && s.has_gpe));
+        assert!(st.iter().any(|s| s.id == "villejuif-louis-aragon" && s.lines.contains(&"M7".to_string())));
+        for id in ["maison-blanche", "hopital-bicetre", "lhay-les-roses", "chevilly-larue", "thiais-orly"] {
+            assert!(st.iter().any(|s| s.id == id && s.lines.contains(&"M14".to_string())), "{} absente", id);
+        }
         assert!(st.iter().any(|s| s.id == "charenton-ecoles" && s.lines.contains(&"M8".to_string())));
         assert!(st.iter().any(|s| s.id == "creteil-lechat" && s.lines.contains(&"M8".to_string()) && s.lines.contains(&"M15 Sud".to_string())));
     }

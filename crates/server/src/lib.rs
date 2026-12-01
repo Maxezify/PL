@@ -14,7 +14,7 @@ use chrono::{Datelike, Utc};
 use maxence_immo_domain::{
     BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
     FinancingEnvelope, IngestListingPayload, Listing, ListingStatus, PriceHistoryEntry,
-    ScoringWeights, Station, StationOpportunity,
+    RoadmapProgress, ScoringWeights, Station, StationOpportunity,
 };
 use maxence_immo_finance::{
     compute_all_envelopes, compute_property_plan, dossier::render_feasibility_dossier_html,
@@ -357,6 +357,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/listings/:id/lbp-dossier", get(api_property_dossier))
         .route("/api/dossier/feasibility", get(api_feasibility_dossier))
         .route("/api/checklist/:id", patch(api_patch_checklist))
+        .route("/api/roadmap", get(api_get_roadmap).put(api_put_roadmap))
         .route("/api/backup/export", get(api_export_backup))
         .route("/api/backup/import", post(api_import_backup))
         .route("/api/open-external", post(api_open_external))
@@ -585,6 +586,7 @@ struct BootstrapResponse {
     station_opportunities: Vec<StationOpportunity>,
     listings: Vec<Listing>,
     checklist: Vec<ChecklistItem>,
+    roadmap: RoadmapProgress,
     ign_isochrones_cached_count: usize,
 }
 
@@ -641,6 +643,7 @@ async fn api_bootstrap(
         station_opportunities: calc.station_opportunities,
         listings,
         checklist,
+        roadmap: state.storage.get_roadmap().map_err(internal_err)?,
         ign_isochrones_cached_count: calc.ign_isochrones_cached_count,
     }))
 }
@@ -1380,6 +1383,7 @@ fn commune_for_postal_code(postal_code: &str) -> Option<&'static str> {
     match postal_code.trim() {
         "75011" => Some("Paris 11e"),
         "75012" => Some("Paris 12e"),
+        "75013" => Some("Paris 13e"),
         "75019" => Some("Paris 19e"),
         "75020" => Some("Paris 20e"),
         "93100" => Some("Montreuil"),
@@ -1414,6 +1418,14 @@ fn commune_for_postal_code(postal_code: &str) -> Option<&'static str> {
         "94490" => Some("Ormesson-sur-Marne"),
         "94500" => Some("Champigny-sur-Marne"),
         "94700" => Some("Maisons-Alfort"),
+        "94150" => Some("Rungis"),
+        "94240" => Some("L'Haÿ-les-Roses"),
+        "94250" => Some("Gentilly"),
+        "94270" => Some("Le Kremlin-Bicêtre"),
+        "94310" => Some("Orly"),
+        "94320" => Some("Thiais"),
+        "94550" => Some("Chevilly-Larue"),
+        "94800" => Some("Villejuif"),
         "77184" => Some("Émerainville"),
         "77185" => Some("Lognes"),
         "77186" => Some("Noisiel"),
@@ -3677,6 +3689,24 @@ async fn api_patch_checklist(
     Ok(Json(updated))
 }
 
+async fn api_get_roadmap(
+    State(state): State<AppState>,
+) -> Result<Json<RoadmapProgress>, (StatusCode, String)> {
+    Ok(Json(state.storage.get_roadmap().map_err(internal_err)?))
+}
+
+async fn api_put_roadmap(
+    State(state): State<AppState>,
+    Json(mut roadmap): Json<RoadmapProgress>,
+) -> Result<Json<RoadmapProgress>, (StatusCode, String)> {
+    roadmap
+        .validate()
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    roadmap.updated_at = Some(Utc::now());
+    state.storage.save_roadmap(&roadmap).map_err(internal_err)?;
+    Ok(Json(roadmap))
+}
+
 async fn api_export_backup(
     State(state): State<AppState>,
 ) -> Result<Response, (StatusCode, String)> {
@@ -3715,6 +3745,12 @@ async fn api_import_backup(
             format!("Sauvegarde refusée (barèmes) : {}", e),
         )
     })?;
+    bundle.roadmap.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Sauvegarde refusée (feuille de route) : {}", e),
+        )
+    })?;
     state.storage.import_backup(&bundle).map_err(internal_err)?;
     state.invalidate_stations_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
@@ -3732,6 +3768,21 @@ struct OpenExternalResponse {
     opened: bool,
     url: String,
 }
+
+/// Sites officiels cités par la feuille de route (sources réglementaires et outils publics).
+const OFFICIAL_INFO_HOSTS: &[&str] = &[
+    "www.service-public.gouv.fr",
+    "www.anil.org",
+    "www.actionlogement.fr",
+    "www.banque-france.fr",
+    "www.georisques.gouv.fr",
+    "app.dvf.etalab.gouv.fr",
+    "www.impots.gouv.fr",
+    "www.registre-coproprietes.gouv.fr",
+    "www.geoportail.gouv.fr",
+    "france-renov.gouv.fr",
+    "www.economie.gouv.fr",
+];
 
 const ALLOWED_PORTAL_HOSTS: &[&str] = &[
     "seloger.com",
@@ -3823,7 +3874,9 @@ pub fn validate_portal_url_with_port(raw: &str, local_port: u16) -> Result<Strin
         return Err("Seul le dépôt officiel Maxezify/PL est autorisé sur GitHub.".to_string());
     }
 
-    if !ALLOWED_PORTAL_HOSTS.contains(&host.as_str()) {
+    if !ALLOWED_PORTAL_HOSTS.contains(&host.as_str())
+        && !OFFICIAL_INFO_HOSTS.contains(&host.as_str())
+    {
         return Err(format!("Domaine non autorisé : {}", host));
     }
     Ok(parsed.to_string())
@@ -6606,6 +6659,20 @@ mod tests {
     }
 
     #[test]
+    fn neuf_premium_used_by_scoring_matches_generated_dvf_ratio() {
+        // Le score suppose neuf = ancien × NEUF_PREMIUM_OVER_ANCIEN (logement seul). Les ventes VEFA DVF incluent
+        // souvent un parking (≈ +5 %) : leur ratio médian doit rester proche de prime × 1,05.
+        let observed = maxence_immo_geo::dvf_stats::DVF_VEFA_OVER_ANCIEN_RATIO;
+        let expected = maxence_immo_scoring::NEUF_PREMIUM_OVER_ANCIEN * 1.05;
+        assert!(
+            (observed - expected).abs() <= 0.08,
+            "Ratio VEFA/ancien DVF {:.3} trop éloigné de la prime du score ({:.3}) : mettre à jour NEUF_PREMIUM_OVER_ANCIEN",
+            observed,
+            expected
+        );
+    }
+
+    #[test]
     fn older_releases_are_never_installed() {
         assert!(is_downgrade("0.4.0", "0.3.2"));
         assert!(!is_downgrade("0.4.0", "0.4.0"));
@@ -6660,6 +6727,93 @@ mod tests {
             assert!(check_fetch_metadata(&h, expected).is_ok());
         }
         assert!(check_fetch_metadata(&HeaderMap::new(), expected).is_ok());
+    }
+
+    #[tokio::test]
+    async fn roadmap_api_saves_valid_progress_and_rejects_malformed_payloads() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+        let put = |body: &str| {
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/roadmap")
+                .header("host", "127.0.0.1:8787")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let ok = r#"{"target_date":"2027-07-15","route":"ancien","steps":{"rdv-banque":{"done":true,"done_at":"2026-12-12","note":"ok"}}}"#;
+        let res = app.clone().oneshot(put(ok)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let saved = storage.get_roadmap().unwrap();
+        assert_eq!(saved.route.as_deref(), Some("ancien"));
+        assert!(saved.steps["rdv-banque"].done);
+        assert!(saved.updated_at.is_some());
+
+        for bad in [
+            r#"{"target_date":"15/07/2027"}"#,
+            r#"{"route":"viager"}"#,
+            r#"{"steps":{"Bad Id":{"done":true}}}"#,
+        ] {
+            let res = app.clone().oneshot(put(bad)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{}", bad);
+        }
+        // Rien n'a été écrasé par les requêtes refusées
+        assert_eq!(storage.get_roadmap().unwrap(), saved);
+
+        // Requête intersite (page web tierce) : refusée par le middleware avant même la validation
+        let mut cross = put(ok);
+        cross
+            .headers_mut()
+            .insert("sec-fetch-site", "cross-site".parse().unwrap());
+        cross
+            .headers_mut()
+            .insert("origin", "https://evil.example".parse().unwrap());
+        assert_eq!(
+            app.clone().oneshot(cross).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn roadmap_official_links_are_openable_but_other_sites_are_not() {
+        for url in [
+            "https://www.service-public.gouv.fr/particuliers/vosdroits/F10871",
+            "https://www.anil.org/aj-eco-pret-a-taux-zero/",
+            "https://www.actionlogement.fr/le-pret-accession",
+            "https://www.georisques.gouv.fr/",
+            "https://app.dvf.etalab.gouv.fr/",
+        ] {
+            assert!(validate_portal_url_with_port(url, 8787).is_ok(), "{}", url);
+        }
+        assert!(validate_portal_url_with_port(
+            "https://service-public.gouv.fr.evil.example/",
+            8787
+        )
+        .is_err());
+        assert!(validate_portal_url_with_port("http://www.service-public.gouv.fr/", 8787).is_err());
     }
 
     /// Scénarios de l'audit du 30/11/2026, rejoués à travers le vrai routeur (middleware + CORS).

@@ -9,15 +9,21 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <!-- Leaflet 1.9.4 embarqué (licence BSD-2, ui/vendor) : aucune dépendance à un CDN, empreintes officielles vérifiées -->
+  <link rel="stylesheet" href="/vendor/leaflet-1.9.4/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" />
   <script>
     (() => {
+      // Thème clair par défaut ; le sombre uniquement s'il a été choisi avec le bouton (jamais imposé par Windows).
+      // v0.5 : les choix enregistrés avant cette version sont remis à zéro une fois (ils suivaient le thème système).
+      let theme = 'light';
       try {
-        const saved = localStorage.getItem('maxence_theme');
-        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const theme = saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light');
-        document.documentElement.dataset.theme = theme;
+        if (localStorage.getItem('maxence_theme_default') !== 'light-v0.5') {
+          localStorage.removeItem('maxence_theme');
+          localStorage.setItem('maxence_theme_default', 'light-v0.5');
+        }
+        if (localStorage.getItem('maxence_theme') === 'dark') theme = 'dark';
       } catch (_) {}
+      document.documentElement.dataset.theme = theme;
     })();
   </script>
   <link rel="stylesheet" href="/styles.css" />
@@ -42,12 +48,20 @@
           <span>Vue d'ensemble</span>
         </button>
 
+        <button class="nav-item" data-view="roadmap" id="nav-roadmap">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 21V4"/><path d="M4 4h11l-1.5 3.5L15 11H4"/><circle cx="18" cy="18" r="2.5"/><path d="M8 18h7.5"/></svg>
+          </span>
+          <span>Feuille de route</span>
+          <span class="nav-badge" id="nav-badge-roadmap">0 %</span>
+        </button>
+
         <button class="nav-item" data-view="map" id="nav-map">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15M15 6v15"/></svg>
           </span>
-          <span>Carte 53 Gares</span>
-          <span class="nav-badge" id="nav-badge-stations">53</span>
+          <span>Carte des gares</span>
+          <span class="nav-badge" id="nav-badge-stations">59</span>
         </button>
 
         <button class="nav-item" data-view="search" id="nav-search">
@@ -159,7 +173,7 @@
                 <h2>Meilleures gares Est &amp; Sud-Est pour votre budget</h2>
                 <p class="panel-sub">Croisement de vos enveloppes LBP avec les prix médians DVF des T2</p>
               </div>
-              <button class="btn-link" data-jump="map">Explorer les 53 gares →</button>
+              <button class="btn-link" data-jump="map">Explorer les <span data-station-count>59</span> gares →</button>
             </div>
             <div id="overview-top-stations" class="ranked-list"></div>
           </div>
@@ -177,31 +191,48 @@
         </div>
       </section>
 
-      <!-- ==================== VUE 2 : CARTE 53 GARES ==================== -->
+      <!-- ==================== VUE 2 : CARTE DES GARES ==================== -->
+      <!-- ==================== VUE : FEUILLE DE ROUTE ==================== -->
+      <section class="view" id="view-roadmap">
+        <header class="view-header">
+          <div>
+            <h1>Feuille de route</h1>
+            <p class="view-lead">Chaque étape de votre achat, datée, chiffrée avec vos données et cochable · Recalculée à chaque changement de profil</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-roadmap-expand">Tout déplier</button>
+            <button type="button" class="btn btn-secondary" id="btn-roadmap-print">Imprimer</button>
+          </div>
+        </header>
+        <div id="roadmap-root" class="roadmap-root"><p class="rm-muted">Chargement…</p></div>
+      </section>
+
       <section class="view" id="view-map">
         <header class="view-header compact">
           <div>
-            <h1>Carte stratégique — 53 gares Est &amp; Sud-Est Parisien</h1>
-            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est · Métros M1 / M8 / M9 / M11 · Grand Paris Express</p>
+            <h1>Carte stratégique — <span data-station-count>59</span> gares Est &amp; Sud parisien</h1>
+            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est · Métros M1 / M7 / M8 / M9 / M11 / M14 · Grand Paris Express</p>
           </div>
           <div class="header-actions">
-            <span class="iso-status mono" id="iso-status-text">0/53 isochrones IGN</span>
+            <span class="iso-status mono" id="iso-status-text">0/59 isochrones IGN</span>
             <button class="btn btn-primary" id="btn-sync-isochrones">Synchroniser isochrones IGN</button>
           </div>
         </header>
 
         <div class="map-toolbar">
           <div class="filter-group" id="map-filter-pills">
-            <button class="pill active" data-filter="all">Toutes (53)</button>
+            <button class="pill active" data-filter="all">Toutes (<span data-station-count>59</span>)</button>
             <button class="pill" data-filter="interchange">Pôles RER A + GPE (3)</button>
             <button class="pill" data-filter="rer_a">RER A immédiat</button>
-            <button class="pill" data-filter="metro_est">Métros M1 · M8 · M9 · M11</button>
+            <button class="pill" data-filter="metro_est">Métros M1 · M7 · M8 · M9 · M11 · M14</button>
+            <button class="pill" data-filter="m14">Métro 14 Sud</button>
             <button class="pill" data-filter="m1">Métro 1</button>
+            <button class="pill" data-filter="m7">Métro 7</button>
             <button class="pill" data-filter="m8">Métro 8</button>
             <button class="pill" data-filter="m9">Métro 9</button>
             <button class="pill" data-filter="m11">Métro 11</button>
             <button class="pill" data-filter="m15_sud">GPE M15 Sud (2027)</button>
-            <button class="pill" data-filter="m15_est_16">GPE M15 Est &amp; Chelles</button>
+            <button class="pill" data-filter="m15_est">GPE M15 Est (~2031)</button>
             <button class="pill" data-filter="affordable">Accessibles à mon budget</button>
           </div>
           <div class="map-toolbar-right">
@@ -216,7 +247,9 @@
           <span class="map-point-filters-title">Points affichés :</span>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="interchange" checked /><i class="dot dot-interchange"></i><span>Pôle RER A + GPE</span><em class="pt-count mono" data-pt-count="interchange"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="rera" checked /><i class="dot dot-rera"></i><span>RER A</span><em class="pt-count mono" data-pt-count="rera"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="m14" checked /><i class="dot dot-m14"></i><span>M14</span><em class="pt-count mono" data-pt-count="m14"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m1" checked /><i class="dot dot-m1"></i><span>M1</span><em class="pt-count mono" data-pt-count="m1"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="m7" checked /><i class="dot dot-m7"></i><span>M7</span><em class="pt-count mono" data-pt-count="m7"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m8" checked /><i class="dot dot-m8"></i><span>M8</span><em class="pt-count mono" data-pt-count="m8"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m9" checked /><i class="dot dot-m9"></i><span>M9</span><em class="pt-count mono" data-pt-count="m9"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m11" checked /><i class="dot dot-m11"></i><span>M11</span><em class="pt-count mono" data-pt-count="m11"></em></label>
@@ -412,7 +445,7 @@
             <div class="panel-head">
               <div>
                 <h2>Votre profil financier local</h2>
-                <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément les 53 gares et toutes les annonces</p>
+                <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément toutes les gares et toutes les annonces</p>
               </div>
               <button type="submit" class="btn btn-primary" id="btn-save-profile">Enregistrer &amp; Recalculer</button>
             </div>
@@ -957,7 +990,8 @@
     </div>
   </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/vendor/leaflet-1.9.4/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="></script>
+  <script src="/roadmap.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use maxence_immo_domain::{
     BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem, Listing,
-    ScoringWeights,
+    RoadmapProgress, ScoringWeights,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -290,6 +290,14 @@ impl Storage {
         self.set_kv("baremes_official_snapshot", baremes)
     }
 
+    pub fn get_roadmap(&self) -> Result<RoadmapProgress> {
+        Ok(self.get_kv("roadmap")?.unwrap_or_default())
+    }
+
+    pub fn save_roadmap(&self, roadmap: &RoadmapProgress) -> Result<()> {
+        self.set_kv("roadmap", roadmap)
+    }
+
     pub fn get_baremes_last_sync(&self) -> Result<Option<String>> {
         self.get_kv("baremes_last_sync_at")
     }
@@ -571,6 +579,9 @@ impl Storage {
         let weights: ScoringWeights = read_kv(&tx, "weights")?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let roadmap: RoadmapProgress = read_kv(&tx, "roadmap")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
         let listings = {
             let mut stmt =
@@ -630,6 +641,7 @@ impl Storage {
             listings,
             checklist,
             cached_isochrones,
+            roadmap,
         })
     }
 
@@ -649,9 +661,26 @@ impl Storage {
                 "INSERT INTO kv_store (key, value_json, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
             )?;
-            kv_stmt.execute(params!["profile", serde_json::to_string(&bundle.profile)?, now])?;
-            kv_stmt.execute(params!["baremes", serde_json::to_string(&bundle.baremes)?, now])?;
-            kv_stmt.execute(params!["weights", serde_json::to_string(&bundle.weights)?, now])?;
+            kv_stmt.execute(params![
+                "profile",
+                serde_json::to_string(&bundle.profile)?,
+                now
+            ])?;
+            kv_stmt.execute(params![
+                "baremes",
+                serde_json::to_string(&bundle.baremes)?,
+                now
+            ])?;
+            kv_stmt.execute(params![
+                "weights",
+                serde_json::to_string(&bundle.weights)?,
+                now
+            ])?;
+            kv_stmt.execute(params![
+                "roadmap",
+                serde_json::to_string(&bundle.roadmap)?,
+                now
+            ])?;
         }
 
         tx.execute("DELETE FROM listing_urls", [])?;
@@ -831,5 +860,40 @@ mod tests {
         assert_eq!(restored_profile.monthly_net_before_tax, dec!(3850));
         let cl = store2.list_checklist().unwrap();
         assert!(cl.iter().find(|i| i.id == "payslips").unwrap().completed);
+    }
+
+    #[test]
+    fn roadmap_progress_is_saved_exported_and_restored() {
+        use maxence_immo_domain::RoadmapStepState;
+        let store1 = Storage::open_in_memory().unwrap();
+        assert_eq!(store1.get_roadmap().unwrap(), RoadmapProgress::default());
+
+        let mut roadmap = RoadmapProgress {
+            target_date: Some("2027-07-15".into()),
+            route: Some("neuf".into()),
+            ..Default::default()
+        };
+        roadmap.steps.insert(
+            "rdv-banque".into(),
+            RoadmapStepState {
+                done: true,
+                done_at: Some("2026-12-12".into()),
+                note: "Accord de principe à 3,15 %".into(),
+            },
+        );
+        store1.save_roadmap(&roadmap).unwrap();
+
+        let json = serde_json::to_string(&store1.export_backup().unwrap()).unwrap();
+        let store2 = Storage::open_in_memory().unwrap();
+        store2
+            .import_backup(&serde_json::from_str(&json).unwrap())
+            .unwrap();
+        assert_eq!(store2.get_roadmap().unwrap(), roadmap);
+
+        // Sauvegarde produite par une version antérieure (pas de champ « roadmap ») : toujours importable
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy.as_object_mut().unwrap().remove("roadmap");
+        let parsed: BackupBundle = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.roadmap, RoadmapProgress::default());
     }
 }

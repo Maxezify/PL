@@ -9,8 +9,13 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (
   - Solveur de **lissage multi-prêts** (Prêt Habitat LBP + PTZ à différé 0–10 ans + Action Logement 30 k€ à 1 %).
   - Garantie **Crédit Logement Initio (< 37 ans)** vs Classic, comparaison **CNP vs délégation Loi Lemoine**, calcul du **TAEG légal** face aux **taux d'usure T4 2026**.
   - **Dossier Emprunteur LBP imprimable / PDF** + **Checklist interactive des 11 pièces justificatives**.
-- **Carte stratégique Est Parisien (44 gares)** :
-  - RER A Est (22 gares) + Grand Paris Express Est (**M15 Sud 2027**, **M15 Est ~2031**, **M16 2028–2029**), mettant en avant les **3 pôles d'interconnexion** (*Val de Fontenay*, *Saint-Maur – Créteil*, *Noisy-Champs*).
+- **Feuille de route personnelle** (onglet dédié) :
+  - 7 phases et une trentaine d'étapes datées, de la préparation du dossier bancaire à la première année après l'achat, chiffrées avec votre profil (apport, enveloppes, gain d'un 0,1 point de taux, économie d'assurance) et vos gares prioritaires.
+  - Piste recommandée (ancien, neuf + PTZ, BRS) + piste parallèle, dates clés (fin du PTZ, taux d'usure, M15 Sud), règles d'or et « coups audacieux » avec leurs risques.
+  - Étapes cochables, notes, date cible modifiable ; avancement enregistré localement et inclus dans la sauvegarde `.json`.
+- **Carte stratégique Est & Sud parisien (59 gares)** :
+  - RER A Est + métros M1, M8, M9, M11 + **Métro 14 Sud** (Maison Blanche → Thiais – Orly) et **Villejuif – Louis Aragon** (M7) + Grand Paris Express (**M15 Sud automne 2027**, **M15 Est ~2031**), mettant en avant les **3 pôles d'interconnexion** (*Val de Fontenay*, *Saint-Maur – Créteil*, *Noisy-Champs*).
+  - Prix médians, quartiles et volumes de ventes de T2 **calculés sur les ventes réelles DVF 2024-2025** à 1 km de chaque gare (`scripts/dvf/station_medians.py`, reproductible).
   - Fond de carte officiel **Plan IGN v2** (sans clé API) + **Satellite IGN** + **OpenStreetMap**, avec **isochrones piétons réels IGN BD TOPO®** mis en cache localement.
 - **Extension Web Chrome (Interrupteur ON/OFF)** :
   - Lorsqu'elle est sur **ON**, capture automatiquement les annonces consultées sur les portails reconnus (SeLoger, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs & BRS), affiche un bandeau de score discret sur la page et pousse l'annonce en direct dans la fenêtre Windows. Sur un autre site, la capture se fait à la demande depuis le popup (l'extension n'est plus injectée dans tous les sites visités).
