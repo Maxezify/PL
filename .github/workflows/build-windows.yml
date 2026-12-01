@@ -21,8 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Lancer les tests du workspace
         run: cargo test --workspace
-      - name: Tests de la collecte (extension Chrome)
-        run: node --test extension/tests/crawl.test.mjs
+      - name: Tests de la collecte (extension Chrome) et de la signature des mises à jour
+        run: node --test extension/tests/crawl.test.mjs scripts/tests/sign-update.test.mjs
 
   build-windows:
     name: Compiler Maxence-Immo.exe (Windows x64)
@@ -44,7 +44,18 @@ jobs:
 
       - name: Compiler l'installeur Windows (.exe NSIS & .msi)
         working-directory: src-tauri
-        run: cargo tauri build --bundles nsis,msi
+        shell: pwsh
+        run: |
+          # Tauri télécharge NSIS et WiX depuis GitHub et contrôle leur empreinte : un téléchargement
+          # corrompu ponctuel (« hash mismatch of downloaded file ») ne doit pas faire échouer la release.
+          # Rien n'est mis en cache en cas d'échec ; la compilation déjà faite est réutilisée.
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            cargo tauri build --bundles nsis,msi
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw "cargo tauri build a échoué 3 fois." }
+            Write-Host "::warning::cargo tauri build a échoué (tentative $attempt/3), nouvel essai dans 20 s."
+            Start-Sleep -Seconds 20
+          }
 
       - name: Empaqueter l'extension Web Chrome & préparer le manifeste de mise à jour
         id: pkg
@@ -64,28 +75,16 @@ jobs:
           $installerSha = (Get-FileHash "Maxence-Immo-Setup-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $extensionSha = (Get-FileHash "maxence-immo-chrome-extension.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
 
-          # Signature Ed25519 de « version + commit + SHA-256 de l'installeur »
+          # Signature Ed25519 de « version + commit + SHA-256 de l'installeur » (scripts/sign-update.mjs) :
+          # diagnostic précis si le secret est mal collé, refus si le secret ne correspond pas à
+          # keys/update-signing-public.pem ou s'il manque alors que la vérification est activée.
+          node --version
+          node scripts/sign-update.mjs --version $version --commit $sha --sha256 $installerSha --public-key keys/update-signing-public.pem --out update-signature.txt
+          if ($LASTEXITCODE -ne 0) { throw "Signature de la mise à jour impossible : voir le message ci-dessus." }
           $signature = $null
-          $publicKeyActive = Select-String -Path "keys/update-signing-public.pem" -Pattern '^-----BEGIN PUBLIC KEY-----$' -Quiet
-          if ($env:UPDATE_SIGNING_KEY) {
-            $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
-            if (-not $openssl) { $openssl = "C:\Program Files\Git\usr\bin\openssl.exe" }
-            & $openssl version
-            $keyFile = Join-Path $env:RUNNER_TEMP "update-signing.pem"
-            [IO.File]::WriteAllText($keyFile, $env:UPDATE_SIGNING_KEY)
-            [IO.File]::WriteAllText("update-message.txt", "maxence-immo-update:v1:${version}:${sha}:${installerSha}")
-            & $openssl pkeyutl -sign -inkey $keyFile -rawin -in update-message.txt -out update.sig
-            $signExit = $LASTEXITCODE
-            Remove-Item $keyFile -Force
-            if ($signExit -ne 0) { throw "Signature de la mise à jour impossible (clé UPDATE_SIGNING_KEY invalide ?)" }
-            if ($publicKeyActive) {
-              & $openssl pkeyutl -verify -pubin -inkey keys/update-signing-public.pem -rawin -in update-message.txt -sigfile update.sig
-              if ($LASTEXITCODE -ne 0) { throw "Le secret UPDATE_SIGNING_KEY ne correspond pas à keys/update-signing-public.pem : l'application refuserait cette mise à jour." }
-            }
-            $signature = [Convert]::ToBase64String([IO.File]::ReadAllBytes("update.sig"))
-            Remove-Item update.sig, update-message.txt -Force
-          } elseif ($publicKeyActive) {
-            throw "keys/update-signing-public.pem contient une clé mais le secret UPDATE_SIGNING_KEY est absent : l'application refuserait cette mise à jour."
+          if (Test-Path "update-signature.txt") {
+            $signature = (Get-Content "update-signature.txt" -Raw).Trim()
+            Remove-Item "update-signature.txt" -Force
           }
 
           $manifest = @{

@@ -62,6 +62,20 @@ La clé publique n'a rien de secret : vous pouvez aussi me la transmettre pour q
 2. Les applications installées **avant** ce build se mettent à jour une dernière fois avec la seule vérification SHA-256 (elles ne connaissent pas encore la clé).
 3. À partir de cette version, **toute** mise à jour automatique exige une signature valide. La fenêtre « Mise à jour » affiche « empreinte SHA-256 + signature Ed25519 ».
 
+## Si le build échoue à l'étape de signature
+
+La signature est faite par `scripts/sign-update.mjs` (testé par `scripts/tests/sign-update.test.mjs`). Les défauts de copier-coller courants sont corrigés automatiquement (retours à la ligne Windows, espaces, guillemets, lignes recollées sur une seule ligne, corps base64 sans ses lignes `BEGIN/END`). Sinon, le build s'arrête avec un message qui décrit la **structure** du secret, sans jamais l'afficher :
+
+| Code affiché | Cause | Correction |
+|---|---|---|
+| `PUBLIC_KEY_IN_SECRET` | Le secret contient la clé **publique** | Remplacer le secret par le contenu de `update-signing-private.pem` |
+| `KEY_MISMATCH` | Clé privée valide, mais pas de la même paire que `keys/update-signing-public.pem` | Recopier la clé privée de la **même** paire (ou changer de clé, voir plus bas) |
+| `TRUNCATED`, `INVALID_BASE64`, `MALFORMED_PEM`, `NOT_A_PRIVATE_KEY` | Secret tronqué ou abîmé lors du copier-coller | Recopier tout le fichier, lignes `BEGIN` et `END` comprises |
+| `ENCRYPTED`, `OPENSSH`, `WRONG_ALGORITHM`, `WRONG_PEM_TYPE` | Clé protégée par mot de passe, générée par `ssh-keygen`, ou non Ed25519 | Regénérer la paire avec l'étape 1 |
+| `SECRET_MISSING` | La clé publique est dans le dépôt mais le secret n'existe pas | Créer le secret (étape 2) |
+
+Pour mettre à jour le secret : **Settings → Secrets and variables → Actions → `UPDATE_SIGNING_KEY` → Update**, puis relancer le build (**Actions → dernier build → Re-run all jobs**).
+
 ## Vérifier une release à la main (facultatif)
 
 Téléchargez `update-manifest.json` de la release, puis dans Git Bash :
