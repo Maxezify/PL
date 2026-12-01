@@ -6577,6 +6577,35 @@ mod tests {
     }
 
     #[test]
+    fn published_v0_4_1_release_is_accepted_by_the_embedded_key() {
+        // Manifeste réel de la release v0.4.1 (premier build signé par la CI avec scripts/sign-update.mjs)
+        let key = parse_ed25519_public_key_pem(UPDATE_SIGNING_PUBLIC_KEY_PEM)
+            .expect("la clé publique de signature doit être active");
+        let sha = "8f4c28b3b1532359a5e24d3a2eb5cefd4655586dcf691332ea6cf229f1866b12";
+        let sig = "50NNduEvVFNUQYn9JTA2fDs2yBUHuqu6Pn2BScVhMc+5K7kUJG2P/arSDoqvWTWqRoUzQQEndrYmtp5mhZRjCA==";
+        assert!(verify_update_signature(
+            &key,
+            &update_signing_message("0.4.1", "17b0f35", sha),
+            sig
+        )
+        .is_ok());
+        // Même signature, autre installeur ou autre commit : refus
+        let tampered = format!("{}0", &sha[..63]);
+        assert!(verify_update_signature(
+            &key,
+            &update_signing_message("0.4.1", "17b0f35", &tampered),
+            sig
+        )
+        .is_err());
+        assert!(verify_update_signature(
+            &key,
+            &update_signing_message("0.4.1", "c24257c", sha),
+            sig
+        )
+        .is_err());
+    }
+
+    #[test]
     fn older_releases_are_never_installed() {
         assert!(is_downgrade("0.4.0", "0.3.2"));
         assert!(!is_downgrade("0.4.0", "0.4.0"));
