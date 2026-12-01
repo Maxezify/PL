@@ -8,3 +8,7 @@
 Thumbs.db
 *.log
 chrome-extension/
+
+# Python
+__pycache__/
+*.pyc
