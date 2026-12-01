@@ -34,6 +34,9 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (
 # Lancer tous les tests unitaires Rust (finance, géo, stockage/backup)
 cargo test --workspace
 
+# Tests de la collecte de l'extension Chrome (liens, pagination, filtre T2, fiches SeLoger Neuf)
+node --test extension/tests/crawl.test.mjs
+
 # Lancer le serveur local en mode standalone (http://127.0.0.1:8787)
 cargo run -p maxence-immo-server
 ```
@@ -42,3 +45,7 @@ cargo run -p maxence-immo-server
 
 Le rapport d'audit du 30/11/2026 et le suivi des corrections (v0.4.0) sont dans [`docs/AUDIT-2026-11-30.md`](docs/AUDIT-2026-11-30.md).
 Les frais de garantie Crédit Logement sont des **estimations** paramétrables dans l'onglet *Sauvegarde & Barèmes* : remplacez-les par les montants de votre offre de prêt.
+
+## Signature des mises à jour
+
+Procédure pas à pas (génération de la paire de clés Ed25519, secret GitHub `UPDATE_SIGNING_KEY`, clé publique `keys/update-signing-public.pem`) : [`docs/SIGNATURE-MISES-A-JOUR.md`](docs/SIGNATURE-MISES-A-JOUR.md).
