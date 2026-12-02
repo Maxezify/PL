@@ -235,7 +235,10 @@ fn credit_logement_fmg(amount: Decimal, baremes: &Baremes2026) -> Decimal {
     )
 }
 
-fn resolve_guarantee_type(guarantee_type: GuaranteeType, age_bracket: AgeBracket) -> GuaranteeType {
+pub(crate) fn resolve_guarantee_type(
+    guarantee_type: GuaranteeType,
+    age_bracket: AgeBracket,
+) -> GuaranteeType {
     match guarantee_type {
         // Barème Initio : un des emprunteurs a entre 18 et 36 ans inclus (bascule en Classic au 37e anniversaire)
         GuaranteeType::CreditLogementAuto => match age_bracket {
@@ -1225,6 +1228,24 @@ impl Montage {
     }
 }
 
+/// Frais de dossier La Banque Postale sur le prêt principal (le PTZ et le prêt Action Logement n'en supportent pas) :
+/// montant écrit dans l'offre si le profil l'indique, sinon grille officielle « % du prêt, minimum » des barèmes
+/// (tarifs particuliers LBP 2026 et 2027 : 1 %, 500 € minimum). Aucun frais sans prêt principal.
+pub fn lbp_dossier_fees(
+    profile: &BorrowerProfile,
+    baremes: &Baremes2026,
+    principal: Decimal,
+) -> Decimal {
+    if principal <= Decimal::ZERO {
+        return Decimal::ZERO;
+    }
+    if profile.lbp_dossier_fees_negotiated {
+        return profile.lbp_dossier_fees.max(Decimal::ZERO);
+    }
+    let grid = round2(principal * baremes.lbp_dossier_fee_pct.max(Decimal::ZERO) / dec!(100));
+    grid.max(baremes.lbp_dossier_fee_min_eur.max(Decimal::ZERO))
+}
+
 /// Répartit le besoin (prix + notaire + garantie + dossier − apport) entre PTZ, Action Logement et prêt principal,
 /// dans la limite des plafonds d'aides donnés. Le PTZ ne dépasse jamais les autres prêts (principal + AL).
 /// Le couplage garantie ↔ capital emprunté est itéré jusqu'à stabilité au centime.
@@ -1255,11 +1276,7 @@ fn allocate(
         ptz_amount = ptz_limit.max(Decimal::ZERO).min(floor2(borrowed / dec!(2)));
         al_amount = al_limit.max(Decimal::ZERO).min(borrowed - ptz_amount);
         principal = borrowed - ptz_amount - al_amount;
-        let next_dossier = if principal > Decimal::ZERO {
-            profile.lbp_dossier_fees.max(Decimal::ZERO)
-        } else {
-            Decimal::ZERO
-        };
+        let next_dossier = lbp_dossier_fees(profile, ctx.baremes, principal);
         let (next_guarantee, next_principal_upfront) = compute_guarantee_bundle(
             principal,
             ptz_amount,
@@ -1839,7 +1856,7 @@ fn compute_envelope_inner(
         let small_loan = fixed * dec!(100) >= alloc.principal * dec!(5);
         let reason = if small_loan {
             format!(
-                "Prêt non accordable : {} € de frais fixes (dossier, garantie) sur un prêt de {} € portent son TAEG à {} %, au-delà du taux d'usure ({} %). Pistes : des frais de dossier proportionnels au montant, ou un achat sans prêt.",
+                "Prêt non accordable : {} € de frais fixes (dossier, garantie) sur un prêt de {} € portent son TAEG à {} %, au-delà du taux d'usure ({} %). Pistes : négocier la suppression du minimum de frais de dossier, ou un achat sans prêt.",
                 fmt_amount(fixed),
                 fmt_amount(alloc.principal),
                 fmt_pct(principal_taeg_pct, 2),
@@ -3261,9 +3278,54 @@ mod tests {
             "{reason}"
         );
         assert!(
-            reason.contains("10,13 %") && reason.contains("4,68 %"),
+            reason.contains("6,45 %") && reason.contains("4,68 %"),
             "{reason}"
         );
+    }
+
+    /// Tarifs particuliers LBP 2026 et 2027 : frais de dossier du prêt amortissable 1 %, minimum 500 €.
+    #[test]
+    fn lbp_dossier_fees_follow_the_official_grid_unless_negotiated() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        assert!(!p.lbp_dossier_fees_negotiated);
+        assert_eq!(lbp_dossier_fees(&p, &baremes, Decimal::ZERO), Decimal::ZERO);
+        assert_eq!(lbp_dossier_fees(&p, &baremes, dec!(30000)), dec!(500));
+        assert_eq!(lbp_dossier_fees(&p, &baremes, dec!(50000)), dec!(500));
+        assert_eq!(lbp_dossier_fees(&p, &baremes, dec!(200000)), dec!(2000));
+        assert_eq!(
+            lbp_dossier_fees(&p, &baremes, dec!(187654.32)),
+            dec!(1876.54)
+        );
+        p.lbp_dossier_fees_negotiated = true;
+        p.lbp_dossier_fees = dec!(0);
+        assert_eq!(lbp_dossier_fees(&p, &baremes, dec!(200000)), dec!(0));
+        p.lbp_dossier_fees = dec!(750);
+        assert_eq!(lbp_dossier_fees(&p, &baremes, dec!(200000)), dec!(750));
+        assert_eq!(lbp_dossier_fees(&p, &baremes, Decimal::ZERO), Decimal::ZERO);
+        // Profil enregistré avant la v0.7 (champ absent) : grille officielle
+        let mut v = serde_json::to_value(BorrowerProfile::default()).unwrap();
+        v.as_object_mut()
+            .unwrap()
+            .remove("lbp_dossier_fees_negotiated");
+        let old: BorrowerProfile = serde_json::from_value(v).unwrap();
+        assert!(!old.lbp_dossier_fees_negotiated);
+    }
+
+    #[test]
+    fn envelopes_charge_the_grid_dossier_fees_on_the_main_loan_only() {
+        let baremes = Baremes2026::default();
+        let p = BorrowerProfile::default();
+        for env in compute_all_envelopes(&p, &baremes) {
+            let principal = (env.total_borrowed - env.ptz_amount - env.action_logement_amount)
+                .max(Decimal::ZERO);
+            assert_eq!(
+                env.dossier_fees,
+                lbp_dossier_fees(&p, &baremes, principal),
+                "{:?} : frais de dossier = 1 % du prêt principal, minimum 500 €",
+                env.kind
+            );
+        }
     }
 
     /// Audit v0.6 : balayage permanent des invariants sur une grille de profils et les 4 enveloppes.

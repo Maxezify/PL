@@ -238,3 +238,215 @@ test('profil vide ou gares absentes : pas d’exception', () => {
   const html = R.renderRoadmapHtml(m);
   assert.ok(!/undefined|NaN/.test(html));
 });
+
+/* ------------------------------------------------------------------ v0.7 : changer de banque, textes détaillés */
+
+import { readFileSync } from 'node:fs';
+
+function bankComparison(decision, over = {}) {
+  const titles = {
+    incomplete: 'Comparaison à compléter',
+    stay: 'Rester chez La Banque Postale',
+    negotiate: 'Négocier avec La Banque Postale grâce à l’offre Caisse d’Épargne',
+    switch: 'Changer pour Caisse d’Épargne : 3 100 € d’économie sur 10 ans',
+  };
+  return {
+    book: { offers: [] },
+    comparison: {
+      horizon_years: 10,
+      reference_id: 'ref',
+      best_id: decision === 'stay' || decision === 'incomplete' ? 'ref' : 'ce',
+      break_even_reference_rate_pct: decision === 'negotiate' || decision === 'switch' ? '3.05' : null,
+      switch_threshold_eur: '1000.00',
+      recommendation: { decision, title: titles[decision], details: ['Premier détail.', 'Deuxième détail.'] },
+      results: [
+        { id: 'ref', bank_name: 'La Banque Postale', is_reference: true, complete: true, gain_vs_reference: '0', gain_vs_reference_at_horizon: '0' },
+        { id: 'ce', bank_name: 'Caisse d’Épargne', is_reference: false, complete: true, gain_vs_reference: '5200.00', gain_vs_reference_at_horizon: '3100.00' },
+      ],
+      ...over,
+    },
+  };
+}
+
+const SWITCH_ONLY = ['banque-accord-nouvelle', 'banque-notaire', 'banque-aides', 'banque-assurance', 'banque-offre', 'banque-compte'];
+const step = (m, id) => allSteps(m).find((s) => s.id === id);
+
+test('résumé du comparateur : absent, incomplet ou chiffré', () => {
+  const none = R.summariseBank(null);
+  assert.equal(none.available, false);
+  assert.equal(none.decision, 'unknown');
+  const weird = R.summariseBank({ comparison: { recommendation: { decision: 'autre', title: 'x', details: 'pas un tableau' }, results: null } });
+  assert.equal(weird.decision, 'unknown');
+  assert.deepEqual(weird.details, []);
+  const s = R.summariseBank(bankComparison('switch'));
+  assert.equal(s.decision, 'switch');
+  assert.equal(s.referenceName, 'La Banque Postale');
+  assert.equal(s.bestName, 'Caisse d’Épargne');
+  assert.equal(s.gainHorizon, 3100);
+  assert.equal(s.breakEven, 3.05);
+  assert.equal(s.threshold, 1000);
+  assert.equal(s.offers, 1);
+  // La clé « comparison » seule est aussi acceptée
+  assert.equal(R.summariseBank(bankComparison('stay').comparison).decision, 'stay');
+  // La meilleure offre ne peut pas être la référence elle-même
+  assert.equal(R.summariseBank(bankComparison('stay')).bestName, null);
+});
+
+test('chapitre « Changer de banque ? » : facultatif tant que le verdict n’est pas « Changer »', () => {
+  for (const decision of [undefined, 'incomplete', 'stay', 'negotiate']) {
+    const m = R.buildRoadmap(baseInput(decision ? { bankComparison: bankComparison(decision) } : {}));
+    const phase = m.phases.find((p) => p.id === 'p2-banque');
+    assert.ok(phase, `chapitre présent (${decision})`);
+    assert.ok(step(m, 'banque-decision') && !step(m, 'banque-decision').optional);
+    assert.ok(step(m, 'banque-negocier') && !step(m, 'banque-negocier').optional);
+    for (const id of SWITCH_ONLY) {
+      const s = step(m, id);
+      assert.ok(s, `${id} présent (${decision})`);
+      assert.equal(s.optional, true, `${id} facultatif (${decision})`);
+      assert.equal(s.kind, 'option');
+      assert.equal(s.overdue, false);
+    }
+    // Les étapes facultatives ne comptent ni dans le total ni dans la prochaine action
+    const required = allSteps(m).filter((s) => !s.optional).length;
+    assert.equal(m.stats.total, required);
+    assert.ok(!SWITCH_ONLY.includes(m.stats.next.id));
+  }
+  const sw = R.buildRoadmap(baseInput({ bankComparison: bankComparison('switch') }));
+  for (const id of SWITCH_ONLY) {
+    const s = step(sw, id);
+    assert.equal(s.optional, false, `${id} obligatoire si le verdict est « Changer »`);
+    assert.equal(s.kind, 'must');
+  }
+  assert.equal(sw.stats.total, allSteps(sw).length);
+  assert.ok(sw.boldMoves.some((b) => b.id === 'bold-switch'));
+  assert.match(step(sw, 'banque-accord-nouvelle').title, /Caisse d’Épargne/);
+  // Une étape facultative cochée compte comme faite
+  const ticked = R.buildRoadmap(baseInput({ bankComparison: bankComparison('stay'), progress: { steps: { 'banque-compte': { done: true } } } }));
+  assert.equal(ticked.stats.done, 1);
+  assert.equal(ticked.stats.total, allSteps(ticked).filter((s) => !s.optional).length + 1);
+});
+
+test('chapitre banque : verdict, taux d’équilibre et dates clés repris du comparateur', () => {
+  const m = R.buildRoadmap(baseInput({ bankComparison: bankComparison('negotiate') }));
+  const intro = m.phases.find((p) => p.id === 'p2-banque').intro.join(' ');
+  assert.match(intro, /Négocier avec La Banque Postale/);
+  assert.match(intro, /facultatives/);
+  assert.match(step(m, 'banque-negocier').why, /3,05 %/);
+  assert.ok(step(m, 'banque-decision').actions.some((a) => a === 'Comparateur : Premier détail.'));
+  assert.ok(m.keyDates.some((d) => /Présenter l’offre Caisse d’Épargne à La Banque Postale/.test(d.label) && /3,05/.test(d.detail)));
+  assert.ok(!m.keyDates.some((d) => /Accord écrit de/.test(d.label)), 'pas de date de changement si le verdict est « Négocier »');
+  const sw = R.buildRoadmap(baseInput({ bankComparison: bankComparison('switch') }));
+  assert.ok(sw.keyDates.some((d) => d.label === 'Accord écrit de Caisse d’Épargne'));
+  assert.match(sw.phases.find((p) => p.id === 'p2-banque').intro.join(' '), /datées/);
+  const unknown = R.buildRoadmap(baseInput());
+  assert.match(unknown.phases.find((p) => p.id === 'p2-banque').intro.join(' '), /pas encore été ouvert/);
+});
+
+test('aides reprises par la nouvelle banque seulement si le plan en contient', () => {
+  const brs = R.buildRoadmap(baseInput({ bankComparison: bankComparison('switch') }));
+  const aides = step(brs, 'banque-aides');
+  assert.ok(aides.actions.some((a) => /PTZ/.test(a)) && aides.actions.some((a) => /Action Logement/.test(a)));
+  const ancienOnly = R.buildRoadmap(baseInput({
+    bankComparison: bankComparison('switch'),
+    profile: { ...baseInput().profile, private_sector_action_logement: false },
+    envelopes: baseInput().envelopes.map((e) => (e.kind === 'ancien_primo' ? e : { ...e, eligible: false })),
+  }));
+  assert.equal(step(ancienOnly, 'banque-aides'), undefined, 'ni PTZ ni Action Logement : étape inutile');
+  assert.ok(!step(ancienOnly, 'banque-accord-nouvelle').actions.some((a) => /PTZ/.test(a)));
+});
+
+test('prêts jeunes à 0 % proposés seulement aux moins de 36 ans avec PTZ', () => {
+  const young = step(R.buildRoadmap(baseInput()), 'concurrence-banques');
+  assert.ok(young.actions.some((a) => /Primo Jeunes/.test(a) && /PTZ\+X/.test(a)));
+  const older = step(R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, age_bracket: 'over36' } })), 'concurrence-banques');
+  assert.ok(!older.actions.some((a) => /Primo Jeunes/.test(a)));
+  const ancien = step(R.buildRoadmap(baseInput({ envelopes: baseInput().envelopes.map((e) => (e.kind === 'ancien_primo' ? e : { ...e, eligible: false })) })), 'concurrence-banques');
+  assert.ok(!ancien.actions.some((a) => /Primo Jeunes/.test(a)), 'pas de PTZ dans l’ancien en zone A');
+});
+
+test('chaque chapitre a une introduction et chaque étape une explication', () => {
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    for (const decision of ['stay', 'switch']) {
+      const m = R.buildRoadmap(baseInput({ progress: { route, steps: {} }, bankComparison: bankComparison(decision) }));
+      for (const ph of m.phases) {
+        assert.ok(Array.isArray(ph.intro) && ph.intro.length >= 1, `intro ${ph.id}`);
+        for (const p of ph.intro) assert.ok(typeof p === 'string' && p.length > 60, `intro ${ph.id}`);
+        for (const s of ph.steps) {
+          assert.ok(Array.isArray(s.details) && s.details.length >= 1, `détails ${s.id}`);
+          for (const p of s.details) assert.ok(typeof p === 'string' && p.length > 60, `détails ${s.id}`);
+        }
+      }
+    }
+  }
+});
+
+test('règles corrigées : aucune ancienne formulation inexacte', () => {
+  const texts = [];
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    const m = R.buildRoadmap(baseInput({ progress: { route, steps: {} }, bankComparison: bankComparison('switch') }));
+    texts.push(JSON.stringify(m));
+    texts.push(R.renderRoadmapHtml(m));
+  }
+  const all = texts.join('\n');
+  assert.ok(!/livraison est prévue dans l’année/.test(all), 'dépôt VEFA : c’est la signature de l’acte qui compte');
+  assert.ok(/si l’acte de vente est signé dans l’année/.test(all));
+  assert.ok(!/complet sous 10 jours/.test(all) && !/Souvent exigé sous 10 jours/.test(all), 'le dépôt sous 10 jours n’est pas une obligation');
+  assert.ok(/12 février 2014/.test(all));
+  assert.ok(!/Banque Populaire[^.]*31\/12\/2026/.test(all), 'PTZ+X : aucune date de fin publiée');
+  assert.ok(/sans date de fin publiée/.test(all));
+  assert.ok(/22 jours ouvrés/.test(all) && /livrets et comptes à terme/i.test(all));
+  assert.ok(/10 ans/.test(all) && /domiciliation/.test(all));
+  assert.ok(/1589-1/.test(all), 'offre d’achat avec versement nulle');
+  assert.ok(/L519-6/.test(all), 'courtier payé seulement après obtention du prêt');
+  assert.ok(!/\bundefined\b|NaN/.test(all));
+});
+
+test('liens officiels : uniquement des domaines autorisés par le serveur', () => {
+  const src = readFileSync(new URL('../../crates/server/src/lib.rs', import.meta.url), 'utf8');
+  const block = src.slice(src.indexOf('const OFFICIAL_INFO_HOSTS'), src.indexOf('];', src.indexOf('const OFFICIAL_INFO_HOSTS')));
+  const hosts = new Set([...block.matchAll(/"([a-z0-9.-]+)"/g)].map((x) => x[1]));
+  assert.ok(hosts.size > 10);
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    const m = R.buildRoadmap(baseInput({ progress: { route, steps: {} }, bankComparison: bankComparison('switch') }));
+    for (const s of allSteps(m)) {
+      for (const l of s.links || []) {
+        const u = new URL(l.url);
+        assert.equal(u.protocol, 'https:', l.url);
+        assert.ok(hosts.has(u.hostname), `${u.hostname} doit être autorisé (${s.id})`);
+      }
+      if (s.tab) assert.ok(R.constants.STEP_TABS[s.tab], `onglet ${s.tab}`);
+    }
+  }
+});
+
+test('rendu : introductions, explications, étapes facultatives et boutons d’onglet', () => {
+  const m = R.buildRoadmap(baseInput({ bankComparison: bankComparison('stay') }));
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['banque-compte', 'concurrence-banques']) });
+  assert.ok(html.includes('class="rm-phase-intro"'));
+  assert.ok(html.includes('Pour comprendre'));
+  assert.ok(html.includes('data-rm-phase="p2-banque"'));
+  assert.match(html, /data-rm-step="banque-compte"[^>]*|is-optional/);
+  assert.ok(html.includes('rm-chip-optional'));
+  assert.ok(html.includes('Si vous changez'));
+  assert.match(html, /\+ \d+ facultatives?/);
+  assert.ok(html.includes('data-rm-view="banks"'));
+  for (const [, tab] of html.matchAll(/data-rm-view="([^"]+)"/g)) assert.ok(R.constants.STEP_TABS[tab], tab);
+  assert.ok(!/undefined|NaN|\[object Object\]/.test(html));
+  // Les textes venant du comparateur (saisis par l'utilisateur) sont échappés
+  const evil = bankComparison('switch');
+  evil.comparison.results[1].bank_name = '<img src=x onerror=alert(1)>';
+  evil.comparison.recommendation.title = '<b>titre</b>';
+  const html2 = R.renderRoadmapHtml(R.buildRoadmap(baseInput({ bankComparison: evil })));
+  assert.ok(!html2.includes('<img src=x') && !html2.includes('<b>titre</b>'));
+  assert.ok(html2.includes('&lt;img src=x onerror=alert(1)&gt;'));
+});
+
+test('typographie : espaces insécables dans les montants et les unités, jamais dans les notes', () => {
+  assert.equal(R.nbsp('entre 600 et 2 500 €'), 'entre 600 et 2 500 €');
+  assert.equal(R.nbsp('22 jours ouvrés, 10 ans, 1 %, dans 45 j'), '22 jours ouvrés, 10 ans, 1 %, dans 45 j');
+  assert.equal(R.nbsp('en 2026 et 2027, 3 derniers relevés, 5 janvier'), 'en 2026 et 2027, 3 derniers relevés, 5 janvier');
+  const m = R.buildRoadmap(baseInput({ progress: { steps: { 'rdv-banque': { note: 'taux 3 % sur 25 ans' } } } }));
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
+  assert.ok(html.includes('>taux 3 % sur 25 ans</textarea>'), 'la note est restituée telle quelle');
+  assert.ok(!/\d \d{3} €/.test(html), 'aucun montant coupé en deux');
+});

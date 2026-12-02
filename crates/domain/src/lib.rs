@@ -108,8 +108,12 @@ pub struct BorrowerProfile {
     pub insurance_rate_pct: Decimal,
     /// Taux annuel de délégation d'assurance pour la comparaison Loi Lemoine.
     pub delegation_insurance_rate_pct: Decimal,
-    /// Frais de dossier La Banque Postale estimés (€).
+    /// Frais de dossier La Banque Postale négociés ou écrits dans l'offre (€), utilisés seulement si
+    /// `lbp_dossier_fees_negotiated` ; sinon la grille officielle s'applique (barèmes : 1 %, 500 € minimum).
     pub lbp_dossier_fees: Decimal,
+    /// Vrai : `lbp_dossier_fees` est un montant obtenu par écrit. Faux (défaut) : grille tarifaire officielle.
+    #[serde(default)]
+    pub lbp_dossier_fees_negotiated: bool,
     /// Type de garantie souhaité.
     pub guarantee_type: GuaranteeType,
     /// Vitesse de marche personnelle en km/h (défaut conservateur : 4.5 km/h).
@@ -150,6 +154,7 @@ impl Default for BorrowerProfile {
             insurance_rate_pct: dec!(0.34),
             delegation_insurance_rate_pct: dec!(0.12),
             lbp_dossier_fees: dec!(1000),
+            lbp_dossier_fees_negotiated: false,
             guarantee_type: GuaranteeType::CreditLogementAuto,
             walking_speed_kmh: 4.5,
             max_walk_minutes: 10,
@@ -588,6 +593,18 @@ impl Baremes2026 {
             z,
             dec!(15),
         );
+        c.range(
+            "Les frais de dossier LBP (% du prêt)",
+            self.lbp_dossier_fee_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "Le minimum des frais de dossier LBP",
+            self.lbp_dossier_fee_min_eur,
+            z,
+            dec!(5000),
+        );
         if self.market_rate_source.chars().count() > 200 {
             c.0.push("La source des taux du marché dépasse 200 caractères.".to_string());
         }
@@ -657,7 +674,8 @@ pub struct Baremes2026 {
     /// Participation au FMG = taux × capital + part fixe (≈ 2 010 € pour 200 000 € selon les simulateurs publics).
     pub credit_logement_fmg_rate_pct: Decimal,
     pub credit_logement_fmg_fixed_eur: Decimal,
-    /// Part du FMG restituée en fin de prêt (60 à 80 % selon Crédit Logement ; 65 % retenu par prudence).
+    /// Part du FMG restituée en fin de prêt, même après remboursement anticipé (dernier taux appliqué : 70,38 %,
+    /// creditlogement.fr consulté le 02/12/2026, sans engagement ; 65 % retenu par prudence car le taux varie).
     pub credit_logement_refund_rate_pct: Decimal,
     /// Commission de caution barème Classic = part fixe + taux × capital, plafonnée.
     pub credit_logement_classic_commission_fixed_eur: Decimal,
@@ -676,6 +694,10 @@ pub struct Baremes2026 {
     pub market_rate_25y_pct: Decimal,
     /// Source et période de ces taux moyens.
     pub market_rate_source: String,
+    /// Frais de dossier La Banque Postale, prêt amortissable : % du montant du prêt, avec un minimum
+    /// (tarifs particuliers LBP 2026 et 2027 : 1 %, 500 € minimum ; PTZ et Éco-PTZ gratuits).
+    pub lbp_dossier_fee_pct: Decimal,
+    pub lbp_dossier_fee_min_eur: Decimal,
 }
 
 impl Default for Baremes2026 {
@@ -729,6 +751,8 @@ impl Default for Baremes2026 {
             market_rate_source:
                 "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)"
                     .to_string(),
+            lbp_dossier_fee_pct: dec!(1.00),
+            lbp_dossier_fee_min_eur: dec!(500),
         }
     }
 }
@@ -1260,6 +1284,37 @@ pub enum InsuranceBasis {
     RemainingCapital,
 }
 
+/// Clause d'une offre de prêt : présente, absente, ou pas encore vérifiée dans l'offre écrite.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClauseStatus {
+    #[default]
+    Unknown,
+    Yes,
+    No,
+}
+
+/// Garantie exigée par la banque. Crédit Logement se présente comme la seule caution à restituer une partie des
+/// frais en fin de prêt (part versée au Fonds mutuel de garantie ; taux variable, dernier appliqué 70,38 %
+/// selon creditlogement.fr consulté le 02/12/2026).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GuaranteeKind {
+    #[default]
+    Unknown,
+    CreditLogement,
+    CreditLogementInitio,
+    /// Caution CEGC (SACCEF), groupe BPCE : Caisses d'Épargne, Banques Populaires.
+    Cegc,
+    /// Caution CAMCA, groupe Crédit Agricole.
+    Camca,
+    /// Hypothèque conventionnelle ou hypothèque légale spéciale du prêteur de deniers (ex-PPD).
+    Hypotheque,
+    /// Aucune garantie demandée (certains prêts CASDEN, par exemple).
+    None,
+    Other,
+}
+
 /// Une proposition de prêt (La Banque Postale ou banque concurrente), saisie depuis l'offre écrite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1293,6 +1348,14 @@ pub struct BankOffer {
     /// Date de l'offre (AAAA-MM-JJ).
     pub offer_date: Option<String>,
     pub notes: String,
+    /// Organisme de garantie (information : le coût se saisit dans `guarantee_upfront_eur`).
+    pub guarantee_kind: GuaranteeKind,
+    /// Modulation des échéances (hausse ou baisse de la mensualité en cours de prêt).
+    pub modulation: ClauseStatus,
+    /// Report ou pause d'échéances.
+    pub payment_deferral: ClauseStatus,
+    /// Transfert du prêt sur un futur logement (conserver le taux en cas de revente-rachat).
+    pub transferable: ClauseStatus,
 }
 
 impl Default for BankOffer {
@@ -1317,6 +1380,10 @@ impl Default for BankOffer {
             ira_waived_on_sale: false,
             offer_date: None,
             notes: String::new(),
+            guarantee_kind: GuaranteeKind::Unknown,
+            modulation: ClauseStatus::Unknown,
+            payment_deferral: ClauseStatus::Unknown,
+            transferable: ClauseStatus::Unknown,
         }
     }
 }
@@ -1519,6 +1586,12 @@ pub struct BankOfferResult {
     /// exclue du verdict et ses chiffres ne doivent pas être affichés.
     pub complete: bool,
     pub issues: Vec<String>,
+    /// Souplesse : nombre de clauses obtenues parmi les 4 suivies (modulation, report, transfert,
+    /// indemnités supprimées en cas de vente) et nombre de clauses encore à vérifier.
+    #[serde(default)]
+    pub flexibility_yes: u8,
+    #[serde(default)]
+    pub flexibility_unknown: u8,
 }
 
 /// Position d'un taux par rapport à la moyenne du marché.

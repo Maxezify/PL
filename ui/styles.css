@@ -2015,6 +2015,16 @@ html[data-theme="dark"] .leaflet-popup-tip {
 .rm-kind-must { background: var(--accent-gpe-bg); color: var(--accent-gpe); }
 .rm-kind-bold { background: var(--accent-amber-bg); color: var(--accent-amber); }
 .rm-kind-check { background: var(--bg-subtle); color: var(--ink-secondary); }
+.rm-kind-option { background: var(--bg-subtle); color: var(--ink-muted); border: 1px dashed var(--border-strong); }
+.rm-step.is-optional .rm-step-title span:first-child { color: var(--ink-secondary); }
+.rm-chip-optional { background: transparent; border: 1px dashed var(--border-strong); color: var(--ink-muted); }
+.rm-phase-count small { font-family: var(--font-sans, inherit); font-size: 11px; font-weight: 500; color: var(--ink-muted); }
+.rm-phase-intro { padding: 12px 16px 4px; border-bottom: 1px solid var(--border-hairline); font-size: 13px; line-height: 1.6; color: var(--ink-secondary); }
+.rm-phase-intro p { margin: 0 0 8px; }
+.rm-details { margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--bg-subtle); }
+.rm-details strong { display: block; font-size: 12px; color: var(--ink-primary); margin-bottom: 4px; }
+.rm-details p { margin: 0 0 6px; color: var(--ink-secondary); }
+.rm-details p:last-child { margin-bottom: 0; }
 .rm-chip { font-size: 11.5px; padding: 3px 8px; border-radius: 999px; background: var(--bg-subtle); color: var(--ink-secondary); white-space: nowrap; flex-shrink: 0; }
 .rm-chip-soon { background: var(--accent-amber-bg); color: var(--accent-amber); }
 .rm-chip-late { background: var(--accent-crimson-bg); color: var(--accent-crimson); font-weight: 600; }
@@ -2134,6 +2144,26 @@ html[data-theme="dark"] .leaflet-popup-tip {
 .bk-issues { margin: 0 0 10px; padding: 8px 12px 8px 28px; border-radius: var(--radius-sm); background: var(--accent-amber-bg); color: var(--ink-primary); font-size: 12.5px; }
 .bk-details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-secondary); margin-bottom: 10px; }
 .bk-knowledge h2 { margin: 6px 0 0; font-size: 18px; }
+.bk-sources { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.bk-sources .btn-link-xs { text-align: left; }
+.bk-source-text { font-size: 11.5px; color: var(--ink-muted); }
+.bk-directory h2 { margin: 6px 0 2px; font-size: 18px; }
+.bk-ask-all { margin: 10px 0 0; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--bg-subtle); font-size: 13px; }
+.bk-ask-all ol { margin: 6px 0 0; padding-left: 20px; line-height: 1.55; }
+.bk-bank-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; margin-top: 12px; }
+.bk-bank { display: flex; flex-direction: column; gap: 10px; background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); padding: 14px 16px; box-shadow: var(--shadow-sm); }
+.bk-bank > .btn { align-self: flex-start; margin-top: auto; }
+.bk-bank-head { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
+.bk-bank-head h3 { margin: 0; font-size: 15px; }
+.bk-bank-head p { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-secondary); }
+.bk-conf { flex: none; font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+.bk-conf-official { background: var(--accent-emerald-bg); color: var(--accent-emerald); }
+.bk-conf-partial { background: var(--accent-amber-bg); color: var(--accent-amber); }
+.bk-facts { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 12.5px; line-height: 1.5; }
+.bk-facts dt { font-weight: 700; color: var(--ink-secondary); }
+.bk-facts dd { margin: 0; }
+.bk-ask { font-size: 12.5px; }
+.bk-ask ul { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
 
 @media (max-width: 1100px) {
   .bk-top { grid-template-columns: minmax(0, 1fr); }
@@ -2143,6 +2173,8 @@ html[data-theme="dark"] .leaflet-popup-tip {
   .bk-breakeven { text-align: left; }
   .bk-grid-3, .bk-market { grid-template-columns: minmax(0, 1fr); }
   .bk-add select { min-width: 0; width: 100%; }
+  .bk-bank-grid { grid-template-columns: minmax(0, 1fr); }
+  .bk-facts { grid-template-columns: minmax(0, 1fr); }
 }
 .bk-pending { margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--bg-subtle); color: var(--ink-secondary); font-size: 13px; }
 .bk-pending-tag { font-size: 11px; font-weight: 700; color: var(--accent-amber); }

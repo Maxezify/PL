@@ -113,7 +113,9 @@
   }
 
   function esc(str) {
+    // Les montants formatés par le moteur Rust utilisent l'espace fine U+202F, absente de certaines polices
     return String(str ?? '')
+      .replaceAll('\u202f', '\u00a0')
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')
@@ -466,6 +468,7 @@
       renderOverview();
     } else if (viewName === 'roadmap') {
       renderRoadmap();
+      refreshBankComparisonForRoadmap();
     } else if (viewName === 'banks') {
       loadBanks();
     } else if (viewName === 'search') {
@@ -506,7 +509,27 @@
       listings: d.listings,
       checklist: d.checklist,
       progress: roadmapProgress(),
+      bankComparison: state.banks ? state.banks.comparison : null,
     });
+  }
+
+  /** Recharge le verdict de l'onglet Banques (profil ou barèmes ont pu changer) et redessine la feuille de route s'il a bougé. */
+  function refreshBankComparisonForRoadmap() {
+    // Chaîné derrière les enregistrements d'offres : une lecture ne doit jamais écraser une saisie plus récente
+    state.banksSaving = state.banksSaving.then(async () => {
+      const before = state.banks && state.banks.comparison ? JSON.stringify(state.banks.comparison.recommendation) : null;
+      try {
+        state.banks = await api('/api/bank-comparison');
+      } catch (_) {
+        return; // la feuille de route reste affichée sans verdict bancaire
+      }
+      const after = state.banks && state.banks.comparison ? JSON.stringify(state.banks.comparison.recommendation) : null;
+      if (before !== after) {
+        if (state.activeView === 'roadmap') renderRoadmap();
+        else updateRoadmapBadge();
+      }
+    });
+    return state.banksSaving;
   }
 
   function updateRoadmapBadge(model = null) {
@@ -622,6 +645,15 @@
         if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
+      const view = ev.target.closest('[data-rm-view]');
+      if (view) {
+        const target = view.dataset.rmView;
+        if (['banks', 'finance', 'listings', 'search'].includes(target)) {
+          switchView(target);
+          window.scrollTo(0, 0);
+        }
+        return;
+      }
       const link = ev.target.closest('[data-rm-link]');
       if (link) openPortalUrl(link.dataset.rmLink, 'la source officielle');
     });
@@ -681,6 +713,9 @@
       try {
         state.banks = await api('/api/bank-comparison', { method: 'PUT', body: JSON.stringify(book) });
         renderBanks();
+        // Le verdict alimente le chapitre « Changer de banque ? » de la feuille de route
+        state.dirtyViews.add('roadmap');
+        updateRoadmapBadge();
       } catch (err) {
         toast(err.message.replace(/^Offres refusées : /, 'Offre non enregistrée : '), 'error');
         await loadBanks();
@@ -757,13 +792,24 @@
     });
 
     rootEl.addEventListener('click', (ev) => {
-      const add = ev.target.closest('#bk-add-offer');
+      const link = ev.target.closest('[data-bk-link]');
+      if (link) {
+        openPortalUrl(link.dataset.bkLink, 'la source officielle');
+        return;
+      }
+      const addBtn = ev.target.closest('#bk-add-offer');
+      const fromDirectory = ev.target.closest('[data-bk-add-template]');
+      const add = addBtn || fromDirectory;
       const del = ev.target.closest('[data-bk-delete]');
       const mk = ev.target.closest('[data-bk-make-ref]');
       if (!add && !del && !mk) return;
       const book = currentBankBook();
       if (add) {
-        const key = ($('#bk-template') || {}).value || 'blank';
+        if (book.offers.length >= 12) {
+          toast('12 offres au plus : supprimez-en une avant d’en ajouter.', 'error');
+          return;
+        }
+        const key = fromDirectory ? fromDirectory.dataset.bkAddTemplate : ($('#bk-template') || {}).value || 'blank';
         const reference = book.offers.find((o) => o.is_reference) || book.offers[0];
         const tpl = B().offerTemplates(reference, state.banks && state.banks.comparison).find((x) => x.key === key);
         if (!tpl) return;
@@ -2858,6 +2904,7 @@
       form.insurance_rate_pct.value = Number(p.insurance_rate_pct);
       form.delegation_insurance_rate_pct.value = Number(p.delegation_insurance_rate_pct);
       form.lbp_dossier_fees.value = Number(p.lbp_dossier_fees);
+      form.lbp_dossier_fees_negotiated.checked = Boolean(p.lbp_dossier_fees_negotiated);
       form.guarantee_type.value = p.guarantee_type;
       form.max_walk_minutes.value = p.max_walk_minutes;
       form.walking_speed_kmh.value = p.walking_speed_kmh;
@@ -3006,6 +3053,8 @@
     if (b.credit_logement_classic_commission_rate_pct != null) f.credit_logement_classic_commission_rate_pct.value = Number(b.credit_logement_classic_commission_rate_pct);
     if (b.credit_logement_initio_commission_fixed_eur != null) f.credit_logement_initio_commission_fixed_eur.value = Number(b.credit_logement_initio_commission_fixed_eur);
     if (b.credit_logement_initio_commission_rate_pct != null) f.credit_logement_initio_commission_rate_pct.value = Number(b.credit_logement_initio_commission_rate_pct);
+    if (b.lbp_dossier_fee_pct != null) f.lbp_dossier_fee_pct.value = Number(b.lbp_dossier_fee_pct);
+    if (b.lbp_dossier_fee_min_eur != null) f.lbp_dossier_fee_min_eur.value = Number(b.lbp_dossier_fee_min_eur);
   }
 
   function triggerBackupDownload() {
@@ -3676,6 +3725,7 @@
         insurance_rate_pct: decStr(fd.get('insurance_rate_pct')),
         delegation_insurance_rate_pct: decStr(fd.get('delegation_insurance_rate_pct')),
         lbp_dossier_fees: decStr(fd.get('lbp_dossier_fees')),
+        lbp_dossier_fees_negotiated: e.target.lbp_dossier_fees_negotiated.checked,
         guarantee_type: fd.get('guarantee_type'),
         max_walk_minutes: Number(fd.get('max_walk_minutes')),
         walking_speed_kmh: Number(decStr(fd.get('walking_speed_kmh'))),
@@ -3745,6 +3795,8 @@
         credit_logement_classic_commission_rate_pct: decStr(fd.get('credit_logement_classic_commission_rate_pct')),
         credit_logement_initio_commission_fixed_eur: decStr(fd.get('credit_logement_initio_commission_fixed_eur')),
         credit_logement_initio_commission_rate_pct: decStr(fd.get('credit_logement_initio_commission_rate_pct')),
+        lbp_dossier_fee_pct: decStr(fd.get('lbp_dossier_fee_pct')),
+        lbp_dossier_fee_min_eur: decStr(fd.get('lbp_dossier_fee_min_eur')),
       };
       try {
         state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });

@@ -4,10 +4,14 @@
 //! banque (mêmes montants partout), seul le prêt principal et ses frais changent. Calcul mois par mois au centime.
 //!
 //! Règles appliquées (vérifiées le 02/12/2026) :
-//! - indemnités de remboursement anticipé : au plus 6 mois d'intérêts sur le capital remboursé, dans la limite
-//!   de 3 % du capital restant dû (Code de la consommation) ; nulles si l'offre les supprime en cas de vente ;
-//! - domiciliation des revenus : exigible 10 ans au plus, en contrepartie d'un avantage individualisé ; les frais
-//!   de compte imposés entrent dans le TAEG ;
+//! - indemnités de remboursement anticipé : au plus 6 mois d'intérêts au taux moyen du prêt sur le capital
+//!   remboursé, dans la limite de 3 % du capital restant dû avant remboursement (C. conso. L313-47 à L313-49,
+//!   R313-25) ; nulles si l'offre les supprime en cas de vente. La loi les exclut aussi quand la vente fait suite
+//!   à un changement de lieu de travail, à une cessation forcée d'activité ou à un décès (de l'emprunteur ou de
+//!   son conjoint) : cas non modélisé, le calcul reste prudent ;
+//! - domiciliation des revenus : ne peut plus être imposée depuis la loi PACTE (offres émises depuis le
+//!   24/05/2019) ; la banque peut la demander en échange d'un avantage individualisé écrit dans l'offre, pour
+//!   10 ans au plus ; les frais de tenue du compte imposé entrent alors dans le TAEG (ANIL, Banque de France) ;
 //! - honoraires de courtier : dus seulement après déblocage des fonds, inclus dans le TAEG ;
 //! - usure : contrôlée sur le TAEG du prêt principal, tous frais affectés à ce prêt (contrôle prudent).
 
@@ -21,8 +25,8 @@ fn pct(v: Decimal) -> String {
 }
 use maxence_immo_domain::{
     BankComparison, BankDecision, BankOffer, BankOfferResult, BankOffersBook, BankRecommendation,
-    Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope, InsuranceBasis,
-    MarketRateContext,
+    Baremes2026, BorrowerProfile, ClauseStatus, EnvelopeKind, FinancingEnvelope, GuaranteeKind,
+    GuaranteeType, InsuranceBasis, MarketRateContext,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -221,6 +225,7 @@ fn run_offer(
         + extra.insurance.first().copied().unwrap_or_default();
     let monthly_total = monthly_main + monthly_insurance + monthly_extra;
 
+    let (flexibility_yes, flexibility_unknown) = flexibility_counts(offer);
     let mut issues = Vec::new();
     let complete = offer.nominal_rate_pct > Decimal::ZERO
         && !(extra_amount > Decimal::ZERO && offer.extra_loan_months == 0);
@@ -271,8 +276,71 @@ fn run_offer(
             borrowing_capacity_same_monthly: Decimal::ZERO,
             complete,
             issues,
+            flexibility_yes,
+            flexibility_unknown,
         },
     }
+}
+
+/// Clauses de souplesse suivies, avec leur libellé : modulation, report, transfert, indemnités en cas de vente.
+fn flexibility_clauses(offer: &BankOffer) -> [(&'static str, ClauseStatus); 4] {
+    [
+        ("modulation des échéances", offer.modulation),
+        ("report d'échéances", offer.payment_deferral),
+        (
+            "transfert du prêt sur un futur logement",
+            offer.transferable,
+        ),
+        (
+            "indemnités de remboursement anticipé supprimées en cas de vente",
+            if offer.ira_waived_on_sale {
+                ClauseStatus::Yes
+            } else {
+                ClauseStatus::No
+            },
+        ),
+    ]
+}
+
+/// Nombre de clauses obtenues et nombre de clauses encore à vérifier dans l'offre écrite.
+pub fn flexibility_counts(offer: &BankOffer) -> (u8, u8) {
+    flexibility_clauses(offer)
+        .iter()
+        .fold((0, 0), |(yes, unknown), (_, status)| match status {
+            ClauseStatus::Yes => (yes + 1, unknown),
+            ClauseStatus::Unknown => (yes, unknown + 1),
+            ClauseStatus::No => (yes, unknown),
+        })
+}
+
+/// Avertissements quand l'offre retenue est moins souple que la référence (clause perdue ou non vérifiée).
+fn flexibility_warnings(best: &BankOffer, reference: &BankOffer) -> Vec<String> {
+    let reference_has: Vec<(&str, ClauseStatus)> = flexibility_clauses(reference).to_vec();
+    let mut lost = Vec::new();
+    let mut unchecked = Vec::new();
+    for (i, (label, status)) in flexibility_clauses(best).iter().enumerate() {
+        match status {
+            ClauseStatus::No if reference_has[i].1 == ClauseStatus::Yes => lost.push(*label),
+            ClauseStatus::Unknown => unchecked.push(*label),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if !lost.is_empty() {
+        out.push(format!(
+            "Souplesse perdue par rapport à {} : {}. Chiffrez ce que ces clauses valent pour vous avant de changer.",
+            reference.bank_name,
+            lost.join(", ")
+        ));
+    }
+    if !unchecked.is_empty() {
+        out.push(format!(
+            "À vérifier dans l'offre écrite de {} : {}.",
+            best.bank_name,
+            unchecked.join(", ")
+        ));
+    }
+    out
 }
 
 /// Capital maximal du prêt principal dont l'échéance du 1er mois (assurance comprise) tient dans `budget`.
@@ -320,11 +388,25 @@ pub fn envelope_main_principal(env: &FinancingEnvelope) -> Decimal {
     (env.total_borrowed - env.ptz_amount - env.action_logement_amount).max(Decimal::ZERO)
 }
 
-/// Offre de référence préremplie avec le profil (La Banque Postale) et la garantie de l'enveloppe.
+/// Offre de référence préremplie avec le profil (La Banque Postale), les frais de dossier et la garantie de
+/// l'enveloppe (frais de dossier : grille officielle LBP ou montant négocié, comme le reste de l'application).
 pub fn default_reference_offer(
     profile: &BorrowerProfile,
+    baremes: &Baremes2026,
     env: Option<&FinancingEnvelope>,
 ) -> BankOffer {
+    let principal = env.map(envelope_main_principal).unwrap_or_default();
+    let dossier_fees_eur = env
+        .map(|e| e.dossier_fees)
+        .unwrap_or_else(|| crate::lbp_dossier_fees(profile, baremes, principal));
+    let guarantee_kind =
+        match crate::resolve_guarantee_type(profile.guarantee_type, profile.age_bracket) {
+            GuaranteeType::CreditLogementInitio => GuaranteeKind::CreditLogementInitio,
+            GuaranteeType::HypothequePpd => GuaranteeKind::Hypotheque,
+            GuaranteeType::CreditLogementClassic | GuaranteeType::CreditLogementAuto => {
+                GuaranteeKind::CreditLogement
+            }
+        };
     BankOffer {
         id: "lbp".to_string(),
         bank_name: "La Banque Postale".to_string(),
@@ -332,14 +414,18 @@ pub fn default_reference_offer(
         nominal_rate_pct: profile.lbp_nominal_rate_pct,
         duration_years: profile.target_duration_years.clamp(5, 30),
         insurance_rate_pct: profile.insurance_rate_pct,
-        dossier_fees_eur: profile.lbp_dossier_fees,
+        dossier_fees_eur,
+        guarantee_kind,
+        // Prêt habitat à taux fixe LBP : modulation sans frais (page produit) et transfert facturé 2 % du capital
+        // restant dû (tarifs 2026 et 2027) ; le report d'échéances n'est pas publié.
+        modulation: ClauseStatus::Yes,
+        transferable: ClauseStatus::Yes,
         guarantee_upfront_eur: env.map(|e| e.guarantee_upfront).unwrap_or_default(),
         guarantee_refund_eur: env
             .map(|e| e.guarantee_estimated_refund)
             .unwrap_or_default(),
-        notes:
-            "Préremplie avec votre profil : remplacez chaque valeur par celle de l'offre écrite."
-                .to_string(),
+        notes: "Préremplie avec votre profil et les tarifs publiés de La Banque Postale (modulation sans frais, transfert possible) : remplacez chaque valeur par celle de l'offre écrite."
+            .to_string(),
         ..BankOffer::default()
     }
 }
@@ -397,7 +483,7 @@ pub fn compare_bank_offers(
         .clamp(1, 30);
     let horizon_months = horizon_years * 12;
     let offers: Vec<BankOffer> = if book.offers.is_empty() {
-        vec![default_reference_offer(profile, env)]
+        vec![default_reference_offer(profile, baremes, env)]
     } else {
         book.offers.clone()
     };
@@ -544,6 +630,9 @@ pub fn compare_bank_offers(
                     "Même à 0 %, {} ne rattraperait pas cette offre sur le seul taux : l'écart vient des frais ou du prêt complémentaire.",
                     ref_name
                 )),
+            }
+            if let Some(best_offer) = offers.iter().find(|o| o.id == b.id) {
+                details.extend(flexibility_warnings(best_offer, reference_offer));
             }
             if gain >= switch_threshold {
                 details.push(format!(
@@ -1067,5 +1156,99 @@ mod tests {
         assert_eq!(cmp.results.len(), 1);
         assert!(cmp.results[0].is_reference);
         assert_eq!(cmp.recommendation.decision, BankDecision::Incomplete);
+    }
+
+    #[test]
+    fn flexibility_counts_and_warnings_follow_the_clauses() {
+        let mut lbp = offer("lbp", dec!(3.60));
+        lbp.is_reference = true;
+        lbp.modulation = ClauseStatus::Yes;
+        lbp.transferable = ClauseStatus::Yes;
+        lbp.payment_deferral = ClauseStatus::Yes;
+        let mut rival = offer("rival", dec!(3.20));
+        rival.modulation = ClauseStatus::No;
+        rival.transferable = ClauseStatus::Unknown;
+        rival.payment_deferral = ClauseStatus::Yes;
+        rival.ira_waived_on_sale = true;
+        assert_eq!(flexibility_counts(&lbp), (3, 0));
+        assert_eq!(flexibility_counts(&rival), (2, 1));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp, rival]),
+        );
+        let r = cmp.results.iter().find(|x| x.id == "rival").unwrap();
+        assert_eq!((r.flexibility_yes, r.flexibility_unknown), (2, 1));
+        let d = &cmp.recommendation.details;
+        assert!(
+            d.iter()
+                .any(|x| x.contains("Souplesse perdue") && x.contains("modulation des échéances")),
+            "{d:?}"
+        );
+        assert!(
+            d.iter()
+                .any(|x| x.contains("À vérifier") && x.contains("transfert du prêt")),
+            "{d:?}"
+        );
+        // Le report est présent des deux côtés : il n'est pas signalé comme perdu
+        assert!(
+            !d.iter()
+                .any(|x| x.contains("Souplesse perdue") && x.contains("report")),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn offers_saved_before_v0_7_load_with_unknown_clauses() {
+        let old = r#"{"id":"ce","bank_name":"Caisse d'Épargne","nominal_rate_pct":"3.2","duration_years":20}"#;
+        let o: BankOffer = serde_json::from_str(old).expect("offre v0.6");
+        assert_eq!(o.modulation, ClauseStatus::Unknown);
+        assert_eq!(o.payment_deferral, ClauseStatus::Unknown);
+        assert_eq!(o.transferable, ClauseStatus::Unknown);
+        assert_eq!(o.guarantee_kind, GuaranteeKind::Unknown);
+        let json = serde_json::to_string(&BankOffer {
+            guarantee_kind: GuaranteeKind::CreditLogementInitio,
+            modulation: ClauseStatus::Yes,
+            ..BankOffer::default()
+        })
+        .unwrap();
+        assert!(
+            json.contains(r#""guarantee_kind":"credit_logement_initio""#),
+            "{json}"
+        );
+        assert!(json.contains(r#""modulation":"yes""#), "{json}");
+    }
+
+    #[test]
+    fn prefilled_reference_takes_the_envelope_fees_and_guarantee() {
+        let profile = BorrowerProfile::default();
+        let baremes = Baremes2026::default();
+        let envelopes = crate::compute_all_envelopes(&profile, &baremes);
+        let env = pick_envelope(&envelopes, None).expect("enveloppe");
+        let principal = envelope_main_principal(env);
+        assert!(
+            principal > dec!(50000),
+            "prêt principal significatif : {principal}"
+        );
+        let o = default_reference_offer(&profile, &baremes, Some(env));
+        assert_eq!(o.dossier_fees_eur, env.dossier_fees);
+        assert_eq!(
+            o.dossier_fees_eur,
+            crate::lbp_dossier_fees(&profile, &baremes, principal),
+            "frais de dossier = grille LBP sur le prêt principal"
+        );
+        assert_eq!(o.guarantee_upfront_eur, env.guarantee_upfront);
+        assert_eq!(o.modulation, ClauseStatus::Yes);
+        assert_eq!(o.transferable, ClauseStatus::Yes);
+        assert_eq!(o.payment_deferral, ClauseStatus::Unknown);
+        // Profil par défaut : moins de 36 ans, garantie automatique → Crédit Logement Initio
+        assert_eq!(o.guarantee_kind, GuaranteeKind::CreditLogementInitio);
+        let mut older = profile.clone();
+        older.age_bracket = maxence_immo_domain::AgeBracket::Over36;
+        assert_eq!(
+            default_reference_offer(&older, &baremes, None).guarantee_kind,
+            GuaranteeKind::CreditLogement
+        );
     }
 }

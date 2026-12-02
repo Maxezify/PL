@@ -4032,7 +4032,7 @@ fn bank_comparison_response(
     if book.offers.is_empty() {
         let env = maxence_immo_finance::bank_compare::pick_envelope(&envelopes, book.envelope_kind);
         book.offers = vec![maxence_immo_finance::bank_compare::default_reference_offer(
-            &profile, env,
+            &profile, &baremes, env,
         )];
     }
     let comparison = maxence_immo_finance::bank_compare::compare_bank_offers(
@@ -4148,7 +4148,8 @@ struct OpenExternalResponse {
     url: String,
 }
 
-/// Sites officiels cités par la feuille de route (sources réglementaires et outils publics).
+/// Sites officiels cités par la feuille de route et l'onglet Banques (sources réglementaires, outils publics,
+/// grilles tarifaires publiées par les banques). Domaines exacts : aucun sous-domaine n'est accepté.
 const OFFICIAL_INFO_HOSTS: &[&str] = &[
     "www.service-public.gouv.fr",
     "www.anil.org",
@@ -4161,6 +4162,16 @@ const OFFICIAL_INFO_HOSTS: &[&str] = &[
     "www.geoportail.gouv.fr",
     "france-renov.gouv.fr",
     "www.economie.gouv.fr",
+    // Grilles tarifaires et offres officielles citées par l'annuaire des banques (onglet Banques)
+    "www.labanquepostale.fr",
+    "www.caisse-epargne.fr",
+    "www.banquepopulaire.fr",
+    "www.casden.fr",
+    "www.ca-paris.fr",
+    "www.lcl.fr",
+    "particuliers.sg.fr",
+    "www.cic.fr",
+    "www.creditlogement.fr",
 ];
 
 const ALLOWED_PORTAL_HOSTS: &[&str] = &[
@@ -7450,8 +7461,20 @@ mod tests {
             "https://www.actionlogement.fr/le-pret-accession",
             "https://www.georisques.gouv.fr/",
             "https://app.dvf.etalab.gouv.fr/",
+            "https://www.labanquepostale.fr/content/dam/lbp/documents/tarifs/2027/tarifs-particuliers-2027.pdf",
+            "https://www.caisse-epargne.fr/ile-de-france/aidons-les-jeunes-a-devenir-proprietaire/",
+            "https://www.creditlogement.fr/particuliers/restitution/",
+            "https://particuliers.sg.fr/static/Particuliers/Medias/Home/Tous-nos-tarifs/evolution-tarifs-particuliers-04-2026.pdf",
         ] {
             assert!(validate_portal_url_with_port(url, 8787).is_ok(), "{}", url);
+        }
+        // Sosie de domaine et sous-domaine non listé : refusés
+        for url in [
+            "https://www.credit-logement.fr/",
+            "https://labanquepostale.fr.evil.example/",
+            "https://evil.labanquepostale.fr/",
+        ] {
+            assert!(validate_portal_url_with_port(url, 8787).is_err(), "{}", url);
         }
         assert!(validate_portal_url_with_port(
             "https://service-public.gouv.fr.evil.example/",

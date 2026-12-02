@@ -7,7 +7,8 @@
     "DGFiP — DMTO 75/93/94/77 (Loi de finances 2025-2028, exonération primo-accédant)",
     "ANIL / Arrêté du 24/02/2026 — Plafonds RFR & Prix HT/m² BRS / PSLA / TVA 5,5 % Zone A / A bis",
     "Action Logement — Prêt Accession 2026 (30 000 € à 1 %, 25 ans max, plafonds PLI BOFiP)",
-    "Observatoire Crédit Logement/CSA — taux nominaux moyens des prêts signés, octobre 2026 (20 ans 3,54 %, 25 ans 3,57 %)"
+    "Observatoire Crédit Logement/CSA — taux nominaux moyens des prêts signés, octobre 2026 (20 ans 3,54 %, 25 ans 3,57 %)",
+    "La Banque Postale — Tarifs particuliers 2026 et 2027 : frais de dossier prêt immobilier amortissable 1 %, minimum 500 € (PTZ gratuit)"
   ],
   "baremes": {
     "hcsf_max_debt_ratio": "0.35",
@@ -55,6 +56,8 @@
     "hypotheque_neuf_rate_pct": "1.55",
     "market_rate_20y_pct": "3.54",
     "market_rate_25y_pct": "3.57",
-    "market_rate_source": "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)"
+    "market_rate_source": "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)",
+    "lbp_dossier_fee_pct": "1.00",
+    "lbp_dossier_fee_min_eur": "500"
   }
 }

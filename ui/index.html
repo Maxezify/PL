@@ -593,8 +593,13 @@
                 <input type="number" step="0.01" min="0.05" max="1.0" name="delegation_insurance_rate_pct" required />
               </label>
               <label class="field">
-                <span>Frais de dossier LBP (€)</span>
-                <input type="number" step="0.01" min="0" name="lbp_dossier_fees" required />
+                <span>Frais de dossier LBP négociés (€)</span>
+                <input type="number" step="0.01" min="0" max="20000" name="lbp_dossier_fees" required />
+                <small>Utilisé seulement si la case ci-dessous est cochée</small>
+              </label>
+              <label class="field checkbox-field">
+                <input type="checkbox" name="lbp_dossier_fees_negotiated" />
+                <span><strong>J'ai un montant écrit de frais de dossier</strong><br><small>Sinon, grille officielle La Banque Postale 2026-2027 : 1 % du prêt principal, minimum 500 € (PTZ gratuit)</small></span>
               </label>
               <label class="field">
                 <span>Garantie</span>
@@ -851,6 +856,7 @@
               <label class="field">
                 <span>Restitution du FMG en fin de prêt (%)</span>
                 <input type="number" step="any" min="0" max="100" name="credit_logement_refund_rate_pct" required />
+                <small>Dernier taux appliqué par Crédit Logement : 70,38 % (consulté le 02/12/2026, variable) ; 65 % retenu par prudence</small>
               </label>
               <label class="field">
                 <span>Commission Classic : plafond (€)</span>
@@ -869,6 +875,18 @@
                   <input type="number" step="any" min="0" name="credit_logement_initio_commission_fixed_eur" required />
                   <input type="number" step="any" min="0" name="credit_logement_initio_commission_rate_pct" required />
                 </span>
+              </label>
+            </div>
+            <div class="form-section-title">Frais de dossier La Banque Postale — grille officielle</div>
+            <p class="panel-sub" style="margin:-4px 0 10px;">Tarifs particuliers 2026 et 2027 : prêt immobilier amortissable 1 % du montant, minimum 500 € ; PTZ et Éco-PTZ gratuits. Appliqués au prêt principal, sauf si vous avez saisi un montant négocié dans votre profil.</p>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Frais de dossier (% du prêt principal)</span>
+                <input type="number" step="any" min="0" max="5" name="lbp_dossier_fee_pct" required />
+              </label>
+              <label class="field">
+                <span>Minimum (€)</span>
+                <input type="number" step="any" min="0" max="5000" name="lbp_dossier_fee_min_eur" required />
               </label>
             </div>
           </form>

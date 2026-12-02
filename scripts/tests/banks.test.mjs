@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const B = require('../../ui/banks.js');
@@ -47,38 +48,154 @@ test('lecture d’une offre : conversions exactes, erreurs signalées sans rempl
   assert.equal(badDate.offer.offer_date, null);
 });
 
-test('modèles : partent de la référence, restent prudents et conformes à la validation serveur', () => {
-  const reference = { id: 'lbp', bank_name: 'La Banque Postale', is_reference: true, nominal_rate_pct: 3.3, duration_years: 25, insurance_rate_pct: 0.34, dossier_fees_eur: 1200, guarantee_upfront_eur: 1900, guarantee_refund_eur: 600 };
-  const tpls = B.offerTemplates(reference, { principal: 150000, ptz_amount: 60000 });
-  assert.deepEqual(tpls.map((t) => t.key), ['blank', 'ce-primo', 'bp-ptzx', 'online', 'broker']);
+test('modèles : partent de la référence, appliquent les grilles publiées, restent conformes au serveur', () => {
+  const reference = { id: 'lbp', bank_name: 'La Banque Postale', is_reference: true, nominal_rate_pct: 3.3, duration_years: 25, insurance_rate_pct: 0.34, dossier_fees_eur: 1500, guarantee_kind: 'credit_logement_initio', guarantee_upfront_eur: 1900, guarantee_refund_eur: 600, modulation: 'yes', transferable: 'yes' };
+  const cmp = { principal: 150000, ptz_amount: 60000, action_logement_amount: 30000 };
+  const tpls = B.offerTemplates(reference, cmp);
+  assert.deepEqual(tpls.map((t) => t.key), ['blank', 'lbp-counter', 'ce-primo', 'bp-ptzx', 'lcl', 'cic', 'sg', 'ca-idf', 'online', 'broker']);
+  const byKey = Object.fromEntries(tpls.map((t) => [t.key, t.offer]));
   for (const t of tpls) {
     const o = t.offer;
-    assert.equal(o.is_reference, false);
+    assert.equal(o.is_reference, false, t.key);
     assert.equal(o.nominal_rate_pct, 0, 'le taux de la concurrente est à saisir, jamais recopié');
     assert.equal(o.duration_years, 25);
     assert.equal(o.insurance_rate_pct, 0.34, 'même assurance que la référence : comparaison à assurance égale');
     assert.ok(o.bank_name.length > 0 && o.bank_name.length <= 80);
-    assert.ok(o.domiciliation_years >= 0 && o.domiciliation_years <= 10);
-    assert.ok(o.guarantee_refund_eur <= o.guarantee_upfront_eur);
-    if (o.extra_loan_amount_eur > 0) assert.ok(o.extra_loan_months >= 12 && o.extra_loan_months <= 360);
-    assert.ok(o.notes.length <= 1000);
+    assert.ok(o.notes.length > 0 && o.notes.length <= 1000, `${t.key} : notes ${o.notes.length} caractères`);
+    assert.ok(['unknown', 'yes', 'no'].includes(o.modulation) && ['unknown', 'yes', 'no'].includes(o.payment_deferral) && ['unknown', 'yes', 'no'].includes(o.transferable));
+    assert.ok(B.GUARANTEE_KINDS.some(([k]) => k === o.guarantee_kind), `${t.key} : garantie ${o.guarantee_kind}`);
   }
-  const ce = tpls.find((t) => t.key === 'ce-primo').offer;
-  assert.equal(ce.extra_loan_amount_eur, 15000, 'Primo Jeunes : 10 % du financement au plus');
+  // Contre-offre LBP : mêmes frais, même garantie, mêmes clauses que la référence
+  assert.equal(byKey['lbp-counter'].dossier_fees_eur, 1500);
+  assert.equal(byKey['lbp-counter'].guarantee_kind, 'credit_logement_initio');
+  assert.equal(byKey['lbp-counter'].modulation, 'yes');
+  // Caisse d'Épargne IDF : 10 % de 240 000 € = 24 000 → plafonné à 20 000 € ; frais 1 % du prêt principal restant ;
+  // caution CEGC 1,25 % du capital, sans restitution (exemple officiel)
+  const ce = byKey['ce-primo'];
+  assert.equal(ce.extra_loan_amount_eur, 20000);
   assert.equal(ce.extra_loan_rate_pct, 0);
-  assert.ok(ce.account_fees_annual_eur > 0 && ce.domiciliation_years === 10, 'hypothèse prudente par défaut');
-  const bp = tpls.find((t) => t.key === 'bp-ptzx').offer;
-  assert.equal(bp.extra_loan_amount_eur, 25000, 'PTZ+X : 25 000 € au plus, dans la limite du PTZ');
-  assert.equal(B.offerTemplates(reference, { principal: 150000, ptz_amount: 18000 })[2].offer.extra_loan_amount_eur, 18000);
-  assert.equal(tpls.find((t) => t.key === 'broker').offer.broker_fees_eur, 1500);
+  assert.equal(ce.extra_loan_months, 240);
+  assert.equal(ce.dossier_fees_eur, 1300);
+  assert.equal(ce.guarantee_kind, 'cegc');
+  assert.equal(ce.guarantee_upfront_eur, 1875);
+  assert.equal(ce.guarantee_refund_eur, 0);
+  assert.equal(ce.modulation, 'yes', 'Primo+ : échéances ajustables chaque année');
+  assert.equal(ce.domiciliation_years, 0, 'aucune hypothèse de domiciliation non publiée');
+  assert.equal(B.offerTemplates(reference, { principal: 150000, ptz_amount: 0 })[2].offer.extra_loan_amount_eur, 0, 'Primo Jeunes réservé aux éligibles au PTZ');
+  assert.equal(B.offerTemplates(reference, { principal: 100000, ptz_amount: 30000 })[2].offer.extra_loan_amount_eur, 13000, '10 % des financements totaux');
+  // Banque Populaire : PTZ+X = le PTZ, 25 000 € au plus ; aucune restitution de garantie supposée
+  const bp = byKey['bp-ptzx'];
+  assert.equal(bp.extra_loan_amount_eur, 25000);
+  assert.equal(bp.extra_loan_months, 300);
+  assert.equal(bp.guarantee_refund_eur, 0);
+  assert.equal(B.offerTemplates(reference, { principal: 150000, ptz_amount: 18000 })[3].offer.extra_loan_amount_eur, 18000);
+  assert.equal(B.offerTemplates(reference, { principal: 150000, ptz_amount: 0 })[3].offer.extra_loan_amount_eur, 0);
+  // Grilles officielles : LCL 1 % min 850 €, CIC 1 % min 400 €
+  assert.equal(byKey.lcl.dossier_fees_eur, 1500);
+  assert.equal(byKey.lcl.account_fees_annual_eur, 40);
+  assert.equal(byKey.cic.dossier_fees_eur, 1500);
+  assert.equal(byKey.cic.account_fees_annual_eur, 27);
+  const small = Object.fromEntries(B.offerTemplates(reference, { principal: 30000 }).map((t) => [t.key, t.offer]));
+  assert.equal(small.lcl.dossier_fees_eur, 850);
+  assert.equal(small.cic.dossier_fees_eur, 400);
+  // Caution Crédit Logement : même tarif dans toutes les banques partenaires
+  for (const k of ['lcl', 'cic', 'sg', 'online']) {
+    assert.equal(byKey[k].guarantee_kind, 'credit_logement_initio', k);
+    assert.equal(byKey[k].guarantee_upfront_eur, 1900, k);
+    assert.equal(byKey[k].guarantee_refund_eur, 600, k);
+  }
+  assert.equal(byKey.sg.modulation, 'yes');
+  assert.equal(byKey.sg.transferable, 'yes');
+  assert.equal(byKey.broker.broker_fees_eur, 1500);
   const ids = new Set(Array.from({ length: 200 }, () => B.newOfferId()));
   assert.equal(ids.size, 200);
   for (const id of ids) assert.match(id, /^[a-z0-9-]{1,40}$/);
 });
 
+test('modèles : bornes du serveur respectées quel que soit le capital', () => {
+  const reference = { duration_years: 30, insurance_rate_pct: 0.3, dossier_fees_eur: 25000, guarantee_upfront_eur: 60000, guarantee_refund_eur: 70000 };
+  for (const principal of [0, 1000, 5000000]) {
+    for (const t of B.offerTemplates(reference, { principal, ptz_amount: principal ? 100000 : 0, action_logement_amount: 30000 })) {
+      const o = t.offer;
+      const ctx = `${t.key} @ ${principal}`;
+      assert.ok(o.dossier_fees_eur >= 0 && o.dossier_fees_eur <= 20000, ctx);
+      assert.ok(o.guarantee_upfront_eur >= 0 && o.guarantee_upfront_eur <= 50000, ctx);
+      assert.ok(o.guarantee_refund_eur >= 0 && o.guarantee_refund_eur <= o.guarantee_upfront_eur, ctx);
+      assert.ok(o.broker_fees_eur >= 0 && o.broker_fees_eur <= 20000, ctx);
+      assert.ok(o.account_fees_annual_eur >= 0 && o.account_fees_annual_eur <= 2000, ctx);
+      assert.ok(o.domiciliation_years >= 0 && o.domiciliation_years <= 10, ctx);
+      assert.ok(o.extra_loan_amount_eur >= 0 && o.extra_loan_amount_eur <= 200000, ctx);
+      assert.ok(o.extra_loan_amount_eur <= Math.max(principal, 0), `${ctx} : le prêt complémentaire ne dépasse pas le besoin`);
+      if (o.extra_loan_amount_eur > 0) assert.ok(o.extra_loan_months >= 12 && o.extra_loan_months <= 360, ctx);
+      assert.ok(o.duration_years >= 5 && o.duration_years <= 30, ctx);
+    }
+  }
+});
+
+test('lecture des listes : garantie et clauses limitées aux valeurs du moteur', () => {
+  const previous = { id: 'x', guarantee_kind: 'unknown', modulation: 'unknown' };
+  const ok = B.readOfferForm((n) => ({ guarantee_kind: 'cegc', modulation: 'yes', payment_deferral: 'no', transferable: 'unknown' }[n]), previous);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.offer.guarantee_kind, 'cegc');
+  assert.equal(ok.offer.modulation, 'yes');
+  assert.equal(ok.offer.payment_deferral, 'no');
+  const bad = B.readOfferForm((n) => ({ guarantee_kind: 'caution_maison', modulation: 'peut-être' }[n]), previous);
+  assert.deepEqual(bad.errors, ['guarantee_kind', 'modulation']);
+  assert.equal(bad.offer.guarantee_kind, 'unknown', 'valeur précédente conservée');
+});
+
+test('annuaire : chaque fiche est sourcée, datée, ouvrable et reliée à un modèle', () => {
+  const server = readFileSync(new URL('../../crates/server/src/lib.rs', import.meta.url), 'utf8');
+  const block = server.slice(server.indexOf('const OFFICIAL_INFO_HOSTS'), server.indexOf('];', server.indexOf('const OFFICIAL_INFO_HOSTS')));
+  const allowed = new Set([...block.matchAll(/"([a-z0-9.-]+)"/g)].map((m) => m[1]));
+  const templateKeys = new Set(B.offerTemplates({}, {}).map((t) => t.key));
+  const allSources = [...B.DIRECTORY.flatMap((d) => d.sources), ...B.KNOWLEDGE.flatMap((k) => k.sources)];
+  assert.ok(allSources.length > 20);
+  for (const s of allSources) {
+    assert.ok(s && s.label && s.label.length > 5, 'libellé de source');
+    if (s.url) {
+      const u = new URL(s.url);
+      assert.equal(u.protocol, 'https:', s.url);
+      assert.ok(allowed.has(u.hostname), `${u.hostname} doit être autorisé par /api/open-external`);
+    }
+  }
+  assert.ok(!allowed.has('www.credit-logement.fr'), 'sosie de Crédit Logement exclu');
+  for (const d of B.DIRECTORY) {
+    assert.ok(d.facts.length >= 2 && d.ask.length >= 2 && d.sources.length >= 1, d.key);
+    assert.ok(['official', 'partial'].includes(d.confidence), d.key);
+    assert.ok(templateKeys.has(d.template), `${d.key} → modèle ${d.template}`);
+  }
+  assert.equal(B.ASK_EVERY_BANK.length, 8);
+  assert.equal(B.CHECKED_ON, '02/12/2026');
+  for (const k of B.KNOWLEDGE) assert.ok(k.sources.length >= 1, k.title);
+});
+
+test('annuaire et repères : les erreurs corrigées ne reviennent pas', () => {
+  const text = [
+    ...B.KNOWLEDGE.map((k) => `${k.title} ${k.text}`),
+    ...B.DIRECTORY.flatMap((d) => [d.name, d.role, ...d.facts.flat(), ...d.ask]),
+    ...B.offerTemplates({}, { principal: 150000, ptz_amount: 40000 }).map((t) => t.offer.notes),
+  ].join('\n');
+  // Domiciliation : jamais « exigée » ni imposée (loi PACTE, service-public F16123)
+  assert.ok(!/peut exiger que vous domiciliiez|Conseil d’État n° 413226/.test(text));
+  // Banque Populaire : aucune date de fin publiée pour le PTZ+X
+  const bp = B.DIRECTORY.find((d) => d.key === 'bp');
+  assert.ok(bp.facts.flat().join(' ').includes('Aucune date de fin publiée'));
+  assert.ok(!/(Banque Populaire|CASDEN|PTZ\+X)[^.]*31\/12\/2026/.test(text), 'pas de date de fin inventée pour le PTZ+X');
+  // Indemnités : exonérations légales complètes (service-public F1669)
+  assert.match(text, /changement de lieu de travail, d’une cessation forcée d’activité \(licenciement notamment\) ou d’un décès, de vous ou de votre conjoint/);
+  // Mobilité bancaire : 22 jours ouvrés, livrets exclus (service-public F33881)
+  assert.match(text, /22 jours ouvrés/);
+  assert.match(text, /livrets et comptes à terme sont exclus/);
+  // Frais : grilles officielles, plus de moyenne de comparateur
+  assert.ok(!/Meilleurtaux|Selectra|Pretto|Magnolia|FrenchWeb|110 %|33 %/.test(text));
+  assert.match(text, /1 % du prêt, minimum 500 €/);
+  assert.match(text, /70,38 %/);
+});
+
 function sampleData(decision = 'switch') {
   const offers = [
-    { id: 'lbp', bank_name: 'La Banque Postale', is_reference: true, nominal_rate_pct: 3.6, duration_years: 25, insurance_rate_pct: 0.3, insurance_basis: 'initial_capital', notes: '<img src=x onerror=alert(1)>' },
+    { id: 'lbp', bank_name: 'La Banque Postale', is_reference: true, nominal_rate_pct: 3.6, duration_years: 25, insurance_rate_pct: 0.3, insurance_basis: 'initial_capital', guarantee_kind: 'credit_logement_initio', modulation: 'yes', transferable: 'yes', notes: '<img src=x onerror=alert(1)>' },
     { id: 'rival', bank_name: 'Banque « B » & Cie', is_reference: false, nominal_rate_pct: 3.1, duration_years: 25, insurance_rate_pct: 0.3, insurance_basis: 'remaining_capital', extra_loan_amount_eur: 20000, extra_loan_months: 180 },
   ];
   const result = (id, over = {}) => ({
@@ -112,6 +229,8 @@ function sampleData(decision = 'switch') {
     gain_vs_reference_at_horizon: 0,
     monthly_delta_vs_reference: 0,
     borrowing_capacity_same_monthly: 150000,
+    flexibility_yes: 2,
+    flexibility_unknown: 1,
     issues: [],
     ...over,
   });
@@ -150,7 +269,19 @@ test('rendu : verdict, taux d’équilibre, tableau, fiches, connaissances ; tou
   assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
   assert.ok(html.includes('Banque « B » &amp; Cie'));
   assert.ok(!/undefined|NaN|\[object Object\]/.test(html), 'aucune valeur indéfinie');
-  for (const k of B.KNOWLEDGE) assert.ok(html.includes(k.title.replace(/’/g, '’')));
+  const plain = html.replace(/\u00a0/g, ' ');
+  for (const k of B.KNOWLEDGE) assert.ok(plain.includes(k.title.replace(/"/g, '&quot;')), k.title);
+  assert.match(html, /à 0\u00a0%/, 'pas de coupure entre un nombre et son unité');
+  // Annuaire : une fiche par banque, liens vers les sources officielles, ajout direct au comparatif
+  for (const d of B.DIRECTORY) assert.ok(html.includes(`data-bk-bank="${d.key}"`), d.key);
+  assert.ok(html.includes('data-bk-add-template="ce-primo"'));
+  assert.ok(html.includes('data-bk-link="https://www.service-public.gouv.fr/particuliers/vosdroits/F33881"'));
+  assert.ok(html.includes('Les 8 questions à poser à chaque banque'));
+  // Souplesse : colonne du tableau et fiche de l'offre
+  assert.ok(html.includes('<th scope="col">Souplesse</th>'));
+  assert.ok(html.includes('2/4 · 1 à vérifier'));
+  assert.ok(html.includes('Crédit Logement Initio'));
+  assert.match(html, /<select id="bk-lbp-modulation"[^>]*>[\s\S]*?<option value="yes" selected>Oui<\/option>/);
   // Chaque champ de saisie porte un identifiant unique (reprise du focus après enregistrement)
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length, 'identifiants en double');
