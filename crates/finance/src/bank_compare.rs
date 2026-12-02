@@ -11,15 +11,17 @@
 //! - honoraires de courtier : dus seulement après déblocage des fonds, inclus dans le TAEG ;
 //! - usure : contrôlée sur le TAEG du prêt principal, tous frais affectés à ce prêt (contrôle prudent).
 
-use crate::{compute_taeg_pct, fmt_amount, fmt_pct, monthly_payment_constant, round2, usury_cap_for_years};
+use crate::{
+    compute_taeg_pct, fmt_amount, fmt_pct, monthly_payment_constant, round2, usury_cap_for_years,
+};
 
 /// Pourcentage affiché avec son symbole (`fmt_pct` ne renvoie que le nombre).
 fn pct(v: Decimal) -> String {
     format!("{} %", fmt_pct(v, 2))
 }
 use maxence_immo_domain::{
-    Baremes2026, BankComparison, BankDecision, BankOffer, BankOfferResult, BankOffersBook,
-    BankRecommendation, BorrowerProfile, EnvelopeKind, FinancingEnvelope, InsuranceBasis,
+    BankComparison, BankDecision, BankOffer, BankOfferResult, BankOffersBook, BankRecommendation,
+    Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope, InsuranceBasis,
     MarketRateContext,
 };
 use rust_decimal::Decimal;
@@ -51,7 +53,10 @@ impl Schedule {
         if months == 0 {
             principal
         } else {
-            self.crd_after.get(months - 1).copied().unwrap_or(Decimal::ZERO)
+            self.crd_after
+                .get(months - 1)
+                .copied()
+                .unwrap_or(Decimal::ZERO)
         }
     }
 }
@@ -118,9 +123,18 @@ fn run_offer(
     hcsf_cap: Decimal,
 ) -> OfferRun {
     let n = offer.duration_years.saturating_mul(12);
-    let extra_amount = offer.extra_loan_amount_eur.max(Decimal::ZERO).min(need.max(Decimal::ZERO));
+    let extra_amount = offer
+        .extra_loan_amount_eur
+        .max(Decimal::ZERO)
+        .min(need.max(Decimal::ZERO));
     let principal = (need - extra_amount).max(Decimal::ZERO);
-    let main = amortize(principal, offer.nominal_rate_pct, n, offer.insurance_rate_pct, offer.insurance_basis);
+    let main = amortize(
+        principal,
+        offer.nominal_rate_pct,
+        n,
+        offer.insurance_rate_pct,
+        offer.insurance_basis,
+    );
     let extra = if extra_amount > Decimal::ZERO {
         amortize(
             extra_amount,
@@ -137,21 +151,34 @@ fn run_offer(
     // Frais de compte pendant la domiciliation (au plus la durée du prêt)
     let fee_months = ((offer.domiciliation_years as usize) * 12).min(months_total);
     let monthly_account_fee = round2(offer.account_fees_annual_eur / dec!(12));
-    let fee_at = |k: usize| if k < fee_months { monthly_account_fee } else { Decimal::ZERO };
+    let fee_at = |k: usize| {
+        if k < fee_months {
+            monthly_account_fee
+        } else {
+            Decimal::ZERO
+        }
+    };
 
-    let upfront = round2(offer.dossier_fees_eur + offer.broker_fees_eur + offer.guarantee_upfront_eur);
-    let guarantee_net = round2(offer.guarantee_upfront_eur - offer.guarantee_refund_eur.min(offer.guarantee_upfront_eur));
+    let upfront =
+        round2(offer.dossier_fees_eur + offer.broker_fees_eur + offer.guarantee_upfront_eur);
+    let guarantee_net = round2(
+        offer.guarantee_upfront_eur - offer.guarantee_refund_eur.min(offer.guarantee_upfront_eur),
+    );
     let fixed_costs = round2(offer.dossier_fees_eur + offer.broker_fees_eur + guarantee_net);
 
-    let total_interest = Schedule::sum_until(&main.interest, main.months()) + Schedule::sum_until(&extra.interest, extra.months());
-    let total_insurance = Schedule::sum_until(&main.insurance, main.months()) + Schedule::sum_until(&extra.insurance, extra.months());
+    let total_interest = Schedule::sum_until(&main.interest, main.months())
+        + Schedule::sum_until(&extra.interest, extra.months());
+    let total_insurance = Schedule::sum_until(&main.insurance, main.months())
+        + Schedule::sum_until(&extra.insurance, extra.months());
     let account_fees_total: Decimal = (0..fee_months).map(fee_at).sum();
     let total_cost = round2(total_interest + total_insurance + fixed_costs + account_fees_total);
 
     // Revente à l'horizon : intérêts et assurance payés jusque-là + frais + indemnités sur le capital restant dû
     let h = (horizon_months as usize).min(months_total);
-    let paid_interest = Schedule::sum_until(&main.interest, h) + Schedule::sum_until(&extra.interest, h);
-    let paid_insurance = Schedule::sum_until(&main.insurance, h) + Schedule::sum_until(&extra.insurance, h);
+    let paid_interest =
+        Schedule::sum_until(&main.interest, h) + Schedule::sum_until(&extra.interest, h);
+    let paid_insurance =
+        Schedule::sum_until(&main.insurance, h) + Schedule::sum_until(&extra.insurance, h);
     let fees_until_h: Decimal = (0..h.min(fee_months)).map(fee_at).sum();
     let ira = if offer.ira_waived_on_sale {
         Decimal::ZERO
@@ -190,11 +217,13 @@ fn run_offer(
 
     let monthly_main = main.payment.first().copied().unwrap_or_default();
     let monthly_insurance = main.insurance.first().copied().unwrap_or_default();
-    let monthly_extra = extra.payment.first().copied().unwrap_or_default() + extra.insurance.first().copied().unwrap_or_default();
+    let monthly_extra = extra.payment.first().copied().unwrap_or_default()
+        + extra.insurance.first().copied().unwrap_or_default();
     let monthly_total = monthly_main + monthly_insurance + monthly_extra;
 
     let mut issues = Vec::new();
-    let complete = offer.nominal_rate_pct > Decimal::ZERO && !(extra_amount > Decimal::ZERO && offer.extra_loan_months == 0);
+    let complete = offer.nominal_rate_pct > Decimal::ZERO
+        && !(extra_amount > Decimal::ZERO && offer.extra_loan_months == 0);
     if offer.nominal_rate_pct <= Decimal::ZERO {
         issues.push("Saisissez le taux nominal de l'offre écrite pour la comparer.".to_string());
     }
@@ -253,7 +282,8 @@ fn max_principal_for_monthly(offer: &BankOffer, budget: Decimal) -> Decimal {
     }
     let n = offer.duration_years.saturating_mul(12);
     let first_month = |p: Decimal| {
-        monthly_payment_constant(p, offer.nominal_rate_pct, n) + round2(p * offer.insurance_rate_pct / dec!(1200))
+        monthly_payment_constant(p, offer.nominal_rate_pct, n)
+            + round2(p * offer.insurance_rate_pct / dec!(1200))
     };
     // Dichotomie au centime (l'échéance croît avec le capital)
     let (mut lo, mut hi) = (0_i64, 1_000_000_000_i64);
@@ -269,7 +299,10 @@ fn max_principal_for_monthly(offer: &BankOffer, budget: Decimal) -> Decimal {
 }
 
 /// Enveloppe servant de base : celle choisie, sinon la plus grande enveloppe finançable.
-pub fn pick_envelope(envelopes: &[FinancingEnvelope], kind: Option<EnvelopeKind>) -> Option<&FinancingEnvelope> {
+pub fn pick_envelope(
+    envelopes: &[FinancingEnvelope],
+    kind: Option<EnvelopeKind>,
+) -> Option<&FinancingEnvelope> {
     if let Some(k) = kind {
         if let Some(e) = envelopes.iter().find(|e| e.kind == k) {
             return Some(e);
@@ -288,7 +321,10 @@ pub fn envelope_main_principal(env: &FinancingEnvelope) -> Decimal {
 }
 
 /// Offre de référence préremplie avec le profil (La Banque Postale) et la garantie de l'enveloppe.
-pub fn default_reference_offer(profile: &BorrowerProfile, env: Option<&FinancingEnvelope>) -> BankOffer {
+pub fn default_reference_offer(
+    profile: &BorrowerProfile,
+    env: Option<&FinancingEnvelope>,
+) -> BankOffer {
     BankOffer {
         id: "lbp".to_string(),
         bank_name: "La Banque Postale".to_string(),
@@ -298,8 +334,12 @@ pub fn default_reference_offer(profile: &BorrowerProfile, env: Option<&Financing
         insurance_rate_pct: profile.insurance_rate_pct,
         dossier_fees_eur: profile.lbp_dossier_fees,
         guarantee_upfront_eur: env.map(|e| e.guarantee_upfront).unwrap_or_default(),
-        guarantee_refund_eur: env.map(|e| e.guarantee_estimated_refund).unwrap_or_default(),
-        notes: "Préremplie avec votre profil : remplacez chaque valeur par celle de l'offre écrite.".to_string(),
+        guarantee_refund_eur: env
+            .map(|e| e.guarantee_estimated_refund)
+            .unwrap_or_default(),
+        notes:
+            "Préremplie avec votre profil : remplacez chaque valeur par celle de l'offre écrite."
+                .to_string(),
         ..BankOffer::default()
     }
 }
@@ -315,9 +355,14 @@ fn break_even_rate(
     let cost_at = |hundredths: i64| {
         let mut o = reference.clone();
         o.nominal_rate_pct = Decimal::new(hundredths, 2);
-        run_offer(&o, principal, horizon_months, baremes, Decimal::ZERO).result.cost_at_horizon
+        run_offer(&o, principal, horizon_months, baremes, Decimal::ZERO)
+            .result
+            .cost_at_horizon
     };
-    let max_h = (reference.nominal_rate_pct * dec!(100)).floor().try_into().unwrap_or(0_i64);
+    let max_h = (reference.nominal_rate_pct * dec!(100))
+        .floor()
+        .try_into()
+        .unwrap_or(0_i64);
     if cost_at(0) > target_cost {
         return None;
     }
@@ -346,7 +391,10 @@ pub fn compare_bank_offers(
         .filter(|p| *p > Decimal::ZERO)
         .or_else(|| env.map(envelope_main_principal))
         .unwrap_or_default();
-    let horizon_years = book.horizon_years.unwrap_or(DEFAULT_HORIZON_YEARS).clamp(1, 30);
+    let horizon_years = book
+        .horizon_years
+        .unwrap_or(DEFAULT_HORIZON_YEARS)
+        .clamp(1, 30);
     let horizon_months = horizon_years * 12;
     let offers: Vec<BankOffer> = if book.offers.is_empty() {
         vec![default_reference_offer(profile, env)]
@@ -356,7 +404,9 @@ pub fn compare_bank_offers(
     let reference_idx = offers.iter().position(|o| o.is_reference).unwrap_or(0);
     let brs_fee = env.map(|e| e.estimated_brs_fee).unwrap_or_default();
     let hcsf_cap = crate::floor2(
-        profile.monthly_net_before_tax * baremes.hcsf_max_debt_ratio - profile.existing_monthly_debt - brs_fee,
+        profile.monthly_net_before_tax * baremes.hcsf_max_debt_ratio
+            - profile.existing_monthly_debt
+            - brs_fee,
     )
     .max(Decimal::ZERO);
     let envelope_monthly = env.map(|e| e.monthly_loan_payment).unwrap_or_default();
@@ -398,20 +448,35 @@ pub fn compare_bank_offers(
     // Meilleure offre : la moins chère à l'horizon parmi les offres complètes et conformes (usure, 35 %),
     // seulement s'il existe au moins une alternative complète à comparer
     let others: Vec<&BankOfferResult> = results.iter().filter(|r| r.id != reference.id).collect();
-    let alternatives = if reference.complete { others.iter().filter(|r| r.complete).count() } else { 0 };
+    let alternatives = if reference.complete {
+        others.iter().filter(|r| r.complete).count()
+    } else {
+        0
+    };
     let best = if alternatives > 0 {
         results
             .iter()
             .filter(|r| r.complete && r.usury_ok && r.hcsf_ok)
-            .max_by(|a, b| a.gain_vs_reference_at_horizon.cmp(&b.gain_vs_reference_at_horizon))
+            .max_by(|a, b| {
+                a.gain_vs_reference_at_horizon
+                    .cmp(&b.gain_vs_reference_at_horizon)
+            })
             .cloned()
     } else {
         None
     };
     let switch_threshold = round2((principal * dec!(0.005)).max(dec!(1000)));
 
-    let market_years = if reference_offer.duration_years >= 23 { 25 } else { 20 };
-    let market_rate = if market_years == 25 { baremes.market_rate_25y_pct } else { baremes.market_rate_20y_pct };
+    let market_years = if reference_offer.duration_years >= 23 {
+        25
+    } else {
+        20
+    };
+    let market_rate = if market_years == 25 {
+        baremes.market_rate_25y_pct
+    } else {
+        baremes.market_rate_20y_pct
+    };
     let market = (market_rate > Decimal::ZERO).then(|| MarketRateContext {
         market_rate_pct: market_rate,
         market_duration_years: market_years,
@@ -426,21 +491,40 @@ pub fn compare_bank_offers(
         (_, 0) => {
             let mut details = Vec::new();
             if !reference.complete {
-                details.push(format!("Saisissez le taux nominal de l'offre de référence ({ref_name})."));
+                details.push(format!(
+                    "Saisissez le taux nominal de l'offre de référence ({ref_name})."
+                ));
             }
-            let pending: Vec<&str> = others.iter().filter(|r| !r.complete).map(|r| r.bank_name.as_str()).collect();
+            let pending: Vec<&str> = others
+                .iter()
+                .filter(|r| !r.complete)
+                .map(|r| r.bank_name.as_str())
+                .collect();
             if pending.is_empty() {
                 details.push("Ajoutez au moins une offre concurrente écrite (banque, courtier ou banque en ligne) : la comparaison se fait sur des offres réelles, pas sur des moyennes.".to_string());
             } else {
-                details.push(format!("Complétez le taux et les conditions de : {}.", pending.join(", ")));
+                details.push(format!(
+                    "Complétez le taux et les conditions de : {}.",
+                    pending.join(", ")
+                ));
             }
             if let Some(m) = &market {
                 details.push(market_sentence(m, &ref_name));
             }
-            BankRecommendation { decision: BankDecision::Incomplete, title: "Comparaison à compléter".to_string(), details }
+            BankRecommendation {
+                decision: BankDecision::Incomplete,
+                title: "Comparaison à compléter".to_string(),
+                details,
+            }
         }
         (Some(b), _) if b.id != reference.id && b.gain_vs_reference_at_horizon > Decimal::ZERO => {
-            break_even = break_even_rate(reference_offer, b.cost_at_horizon, principal, horizon_months, baremes);
+            break_even = break_even_rate(
+                reference_offer,
+                b.cost_at_horizon,
+                principal,
+                horizon_months,
+                baremes,
+            );
             let gain = b.gain_vs_reference_at_horizon;
             let mut details = vec![format!(
                 "Sur {} ans de détention, {} coûte {} € de moins que {} (et {} € de moins sur toute la durée du prêt).",
@@ -469,7 +553,12 @@ pub fn compare_bank_offers(
                 ));
                 BankRecommendation {
                     decision: BankDecision::Switch,
-                    title: format!("Changer pour {} : {} € d'économie sur {} ans", b.bank_name, fmt_amount(gain), horizon_years),
+                    title: format!(
+                        "Changer pour {} : {} € d'économie sur {} ans",
+                        b.bank_name,
+                        fmt_amount(gain),
+                        horizon_years
+                    ),
                     details,
                 }
             } else {
@@ -485,10 +574,10 @@ pub fn compare_bank_offers(
             }
         }
         _ => {
-            let runner_up = others
-                .iter()
-                .filter(|r| r.complete)
-                .max_by(|a, b| a.gain_vs_reference_at_horizon.cmp(&b.gain_vs_reference_at_horizon));
+            let runner_up = others.iter().filter(|r| r.complete).max_by(|a, b| {
+                a.gain_vs_reference_at_horizon
+                    .cmp(&b.gain_vs_reference_at_horizon)
+            });
             let mut details = Vec::new();
             if let Some(r) = runner_up {
                 details.push(format!(
@@ -499,7 +588,11 @@ pub fn compare_bank_offers(
                 ));
             }
             details.push("Gardez les offres concurrentes : elles restent un argument pour obtenir des frais de dossier offerts ou une assurance déléguée.".to_string());
-            BankRecommendation { decision: BankDecision::Stay, title: format!("Rester chez {}", ref_name), details }
+            BankRecommendation {
+                decision: BankDecision::Stay,
+                title: format!("Rester chez {}", ref_name),
+                details,
+            }
         }
     };
 
@@ -522,7 +615,11 @@ pub fn compare_bank_offers(
 
 fn market_sentence(m: &MarketRateContext, ref_name: &str) -> String {
     let gap = m.reference_gap_pts;
-    let source = if m.source.trim().is_empty() { String::new() } else { format!(" ({})", m.source.trim()) };
+    let source = if m.source.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", m.source.trim())
+    };
     let base = format!(
         "Taux moyen du marché à {} ans : {}{}. Votre taux {} : {}",
         m.market_duration_years,
@@ -559,32 +656,74 @@ mod tests {
     }
 
     fn book(offers: Vec<BankOffer>) -> BankOffersBook {
-        BankOffersBook { principal_override_eur: Some(dec!(150000)), horizon_years: Some(10), offers, ..Default::default() }
+        BankOffersBook {
+            principal_override_eur: Some(dec!(150000)),
+            horizon_years: Some(10),
+            offers,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn schedule_repays_exactly_the_principal_and_matches_the_closed_form_interest() {
-        for (rate, months) in [(dec!(3.30), 300_u16), (dec!(0), 180), (dec!(4.10), 240), (dec!(1.00), 120)] {
-            let s = amortize(dec!(150000), rate, months, dec!(0.30), InsuranceBasis::InitialCapital);
+        for (rate, months) in [
+            (dec!(3.30), 300_u16),
+            (dec!(0), 180),
+            (dec!(4.10), 240),
+            (dec!(1.00), 120),
+        ] {
+            let s = amortize(
+                dec!(150000),
+                rate,
+                months,
+                dec!(0.30),
+                InsuranceBasis::InitialCapital,
+            );
             assert_eq!(s.months(), months as usize);
-            assert_eq!(s.crd_after.last().copied(), Some(Decimal::ZERO), "capital soldé à {rate} %");
-            let repaid: Decimal = s.payment.iter().sum::<Decimal>() - s.interest.iter().sum::<Decimal>();
+            assert_eq!(
+                s.crd_after.last().copied(),
+                Some(Decimal::ZERO),
+                "capital soldé à {rate} %"
+            );
+            let repaid: Decimal =
+                s.payment.iter().sum::<Decimal>() - s.interest.iter().sum::<Decimal>();
             assert_eq!(repaid, dec!(150000));
             assert!(s.crd_after.iter().all(|c| *c >= Decimal::ZERO));
         }
         // 150 000 € à 3,30 % sur 25 ans : intérêts théoriques (annuité exacte) ≈ 70 528 €, écart d'arrondi < 5 €
-        let s = amortize(dec!(150000), dec!(3.30), 300, Decimal::ZERO, InsuranceBasis::InitialCapital);
+        let s = amortize(
+            dec!(150000),
+            dec!(3.30),
+            300,
+            Decimal::ZERO,
+            InsuranceBasis::InitialCapital,
+        );
         let interest: Decimal = s.interest.iter().sum();
         let p = 150000.0_f64;
         let i = 0.033 / 12.0;
         let theory = p * i / (1.0 - (1.0 + i).powi(-300)) * 300.0 - p;
-        assert!((interest.to_string().parse::<f64>().unwrap() - theory).abs() < 5.0, "{interest} vs {theory}");
+        assert!(
+            (interest.to_string().parse::<f64>().unwrap() - theory).abs() < 5.0,
+            "{interest} vs {theory}"
+        );
     }
 
     #[test]
     fn insurance_on_remaining_capital_costs_less_than_on_initial_capital() {
-        let a = amortize(dec!(150000), dec!(3.3), 300, dec!(0.30), InsuranceBasis::InitialCapital);
-        let b = amortize(dec!(150000), dec!(3.3), 300, dec!(0.30), InsuranceBasis::RemainingCapital);
+        let a = amortize(
+            dec!(150000),
+            dec!(3.3),
+            300,
+            dec!(0.30),
+            InsuranceBasis::InitialCapital,
+        );
+        let b = amortize(
+            dec!(150000),
+            dec!(3.3),
+            300,
+            dec!(0.30),
+            InsuranceBasis::RemainingCapital,
+        );
         assert_eq!(a.insurance[0], dec!(37.50));
         assert_eq!(b.insurance[0], dec!(37.50));
         assert_eq!(a.insurance.iter().sum::<Decimal>(), dec!(11250.00));
@@ -594,10 +733,19 @@ mod tests {
     #[test]
     fn early_repayment_penalty_follows_the_legal_cap() {
         // 6 mois d'intérêts (3,30 % : 1,65 % du CRD) < 3 % du CRD
-        assert_eq!(early_repayment_penalty(dec!(100000), dec!(3.30)), dec!(1650.00));
+        assert_eq!(
+            early_repayment_penalty(dec!(100000), dec!(3.30)),
+            dec!(1650.00)
+        );
         // Au-delà de 6 % de taux, le plafond de 3 % s'applique
-        assert_eq!(early_repayment_penalty(dec!(100000), dec!(7.00)), dec!(3000.00));
-        assert_eq!(early_repayment_penalty(dec!(100000), Decimal::ZERO), Decimal::ZERO);
+        assert_eq!(
+            early_repayment_penalty(dec!(100000), dec!(7.00)),
+            dec!(3000.00)
+        );
+        assert_eq!(
+            early_repayment_penalty(dec!(100000), Decimal::ZERO),
+            Decimal::ZERO
+        );
     }
 
     #[test]
@@ -605,23 +753,48 @@ mod tests {
         let mut lbp = offer("lbp", dec!(3.60));
         lbp.is_reference = true;
         let rival = offer("rival", dec!(3.20));
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp.clone(), rival]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp.clone(), rival]),
+        );
         assert_eq!(cmp.best_id.as_deref(), Some("rival"));
         assert_eq!(cmp.recommendation.decision, BankDecision::Switch);
         assert!(
-            cmp.recommendation.details.iter().any(|d| d.contains("3,20 % au plus")),
+            cmp.recommendation
+                .details
+                .iter()
+                .any(|d| d.contains("3,20 % au plus")),
             "le taux à obtenir s'affiche avec son symbole : {:?}",
             cmp.recommendation.details
         );
         let be = cmp.break_even_reference_rate_pct.expect("taux d'équilibre");
-        assert_eq!(be, dec!(3.20), "à frais identiques, LBP doit simplement s'aligner sur le taux");
+        assert_eq!(
+            be,
+            dec!(3.20),
+            "à frais identiques, LBP doit simplement s'aligner sur le taux"
+        );
         // À ce taux, la référence coûte au plus autant ; un centième au-dessus, plus cher
         let r = |rate| {
             let mut o = lbp.clone();
             o.nominal_rate_pct = rate;
-            run_offer(&o, dec!(150000), 120, &Baremes2026::default(), Decimal::ZERO).result.cost_at_horizon
+            run_offer(
+                &o,
+                dec!(150000),
+                120,
+                &Baremes2026::default(),
+                Decimal::ZERO,
+            )
+            .result
+            .cost_at_horizon
         };
-        let best_cost = cmp.results.iter().find(|x| x.id == "rival").unwrap().cost_at_horizon;
+        let best_cost = cmp
+            .results
+            .iter()
+            .find(|x| x.id == "rival")
+            .unwrap()
+            .cost_at_horizon;
         assert!(r(be) <= best_cost && r(be + dec!(0.01)) > best_cost);
     }
 
@@ -631,11 +804,26 @@ mod tests {
         lbp.is_reference = true;
         let mut close = offer("proche", dec!(3.28));
         close.dossier_fees_eur = dec!(1000);
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp.clone(), close]));
-        assert_eq!(cmp.recommendation.decision, BankDecision::Negotiate, "{:?}", cmp.recommendation);
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp.clone(), close]),
+        );
+        assert_eq!(
+            cmp.recommendation.decision,
+            BankDecision::Negotiate,
+            "{:?}",
+            cmp.recommendation
+        );
 
         let dear = offer("chere", dec!(3.50));
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp, dear]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp, dear]),
+        );
         assert_eq!(cmp.recommendation.decision, BankDecision::Stay);
         assert_eq!(cmp.best_id.as_deref(), Some("lbp"));
     }
@@ -649,30 +837,66 @@ mod tests {
         costly.account_fees_annual_eur = dec!(120);
         costly.domiciliation_years = 10;
         costly.broker_fees_eur = dec!(1500);
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp.clone(), costly]));
-        let r = cmp.results.iter().find(|r| r.id == "domiciliation").unwrap();
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp.clone(), costly]),
+        );
+        let r = cmp
+            .results
+            .iter()
+            .find(|r| r.id == "domiciliation")
+            .unwrap();
         assert_eq!(r.account_fees_total, dec!(1200.00));
         assert_eq!(r.gain_vs_reference_at_horizon, dec!(-2700.00));
-        assert!(r.taeg_pct > cmp.results[0].taeg_pct, "frais de compte imposés et courtier entrent dans le TAEG");
+        assert!(
+            r.taeg_pct > cmp.results[0].taeg_pct,
+            "frais de compte imposés et courtier entrent dans le TAEG"
+        );
 
         // Prêt complémentaire de 20 000 € à 0 % sur 15 ans : il REMPLACE 20 000 € du prêt principal (besoin égal)
         let mut primo = offer("primo", dec!(3.30));
         primo.extra_loan_amount_eur = dec!(20000);
         primo.extra_loan_months = 180;
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp, primo]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp, primo]),
+        );
         let reference = &cmp.results[0];
         let p = cmp.results.iter().find(|r| r.id == "primo").unwrap();
         assert_eq!(reference.main_principal, dec!(150000));
-        assert_eq!(p.main_principal, dec!(130000), "besoin de 150 000 € = 130 000 € principal + 20 000 € à 0 %");
+        assert_eq!(
+            p.main_principal,
+            dec!(130000),
+            "besoin de 150 000 € = 130 000 € principal + 20 000 € à 0 %"
+        );
         assert!(p.monthly_extra > Decimal::ZERO);
-        assert!(p.taeg_pct < p.taeg_main_pct, "le prêt à 0 % fait baisser le TAEG global");
-        assert!(p.total_interest < reference.total_interest - dec!(9000), "{} vs {}", p.total_interest, reference.total_interest);
+        assert!(
+            p.taeg_pct < p.taeg_main_pct,
+            "le prêt à 0 % fait baisser le TAEG global"
+        );
+        assert!(
+            p.total_interest < reference.total_interest - dec!(9000),
+            "{} vs {}",
+            p.total_interest,
+            reference.total_interest
+        );
         assert!(p.gain_vs_reference_at_horizon > dec!(3000));
         // Un prêt complémentaire supérieur au besoin est borné au besoin
         let mut huge = offer("enorme", dec!(3.30));
         huge.extra_loan_amount_eur = dec!(200000);
         huge.extra_loan_months = 300;
-        let r = run_offer(&huge, dec!(150000), 120, &Baremes2026::default(), Decimal::ZERO).result;
+        let r = run_offer(
+            &huge,
+            dec!(150000),
+            120,
+            &Baremes2026::default(),
+            Decimal::ZERO,
+        )
+        .result;
         assert_eq!(r.main_principal, Decimal::ZERO);
         assert_eq!(r.total_interest, Decimal::ZERO);
     }
@@ -680,12 +904,37 @@ mod tests {
     #[test]
     fn ira_is_zero_when_waived_or_at_the_end_of_the_loan() {
         let mut o = offer("x", dec!(3.30));
-        let base = run_offer(&o, dec!(150000), 120, &Baremes2026::default(), Decimal::ZERO).result;
+        let base = run_offer(
+            &o,
+            dec!(150000),
+            120,
+            &Baremes2026::default(),
+            Decimal::ZERO,
+        )
+        .result;
         assert!(base.ira_at_horizon > dec!(1000));
         o.ira_waived_on_sale = true;
-        assert_eq!(run_offer(&o, dec!(150000), 120, &Baremes2026::default(), Decimal::ZERO).result.ira_at_horizon, Decimal::ZERO);
+        assert_eq!(
+            run_offer(
+                &o,
+                dec!(150000),
+                120,
+                &Baremes2026::default(),
+                Decimal::ZERO
+            )
+            .result
+            .ira_at_horizon,
+            Decimal::ZERO
+        );
         o.ira_waived_on_sale = false;
-        let full = run_offer(&o, dec!(150000), 300, &Baremes2026::default(), Decimal::ZERO).result;
+        let full = run_offer(
+            &o,
+            dec!(150000),
+            300,
+            &Baremes2026::default(),
+            Decimal::ZERO,
+        )
+        .result;
         assert_eq!(full.ira_at_horizon, Decimal::ZERO);
         assert_eq!(full.cost_at_horizon, full.total_cost);
     }
@@ -695,7 +944,12 @@ mod tests {
         let mut lbp = offer("lbp", dec!(3.30));
         lbp.is_reference = true;
         let usurious = offer("usure", dec!(5.60));
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp, usurious]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp, usurious]),
+        );
         let u = cmp.results.iter().find(|r| r.id == "usure").unwrap();
         assert!(!u.usury_ok);
         assert!(u.issues.iter().any(|i| i.contains("usure")));
@@ -705,15 +959,31 @@ mod tests {
     fn capacity_at_same_monthly_grows_when_the_rate_falls() {
         let mut lbp = offer("lbp", dec!(3.60));
         lbp.is_reference = true;
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp, offer("bas", dec!(3.20))]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp, offer("bas", dec!(3.20))]),
+        );
         let reference = &cmp.results[0];
-        assert!((reference.borrowing_capacity_same_monthly - dec!(150000)).abs() <= dec!(1), "{}", reference.borrowing_capacity_same_monthly);
+        assert!(
+            (reference.borrowing_capacity_same_monthly - dec!(150000)).abs() <= dec!(1),
+            "{}",
+            reference.borrowing_capacity_same_monthly
+        );
         // Référence indépendante (formule fermée) : budget du 1er mois / (facteur d'annuité à 3,20 % + assurance 0,30 %/12)
-        let budget: f64 = (reference.monthly_main + reference.monthly_insurance).to_string().parse().unwrap();
+        let budget: f64 = (reference.monthly_main + reference.monthly_insurance)
+            .to_string()
+            .parse()
+            .unwrap();
         let i: f64 = 0.032 / 12.0;
         let per_euro = i / (1.0 - (1.0 + i).powi(-300)) + 0.003 / 12.0;
         let expected = budget / per_euro;
-        let got: f64 = cmp.results[1].borrowing_capacity_same_monthly.to_string().parse().unwrap();
+        let got: f64 = cmp.results[1]
+            .borrowing_capacity_same_monthly
+            .to_string()
+            .parse()
+            .unwrap();
         assert!((got - expected).abs() < 2.0, "{got} vs {expected}");
         assert!(got > 156_000.0);
     }
@@ -724,11 +994,28 @@ mod tests {
         lbp.is_reference = true;
         // Taux non saisi : l'offre paraîtrait gratuite ; elle ne doit ni gagner ni servir de comparaison
         let pending = offer("a-completer", Decimal::ZERO);
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp.clone(), pending]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp.clone(), pending]),
+        );
         assert_eq!(cmp.recommendation.decision, BankDecision::Incomplete);
-        assert!(cmp.recommendation.details.iter().any(|d| d.contains("A-COMPLETER")));
-        let market = cmp.recommendation.details.iter().find(|d| d.contains("marché")).expect("phrase de marché");
-        assert!(market.contains("3,57 %") && market.contains("3,30 %") && !market.contains("()"), "{market}");
+        assert!(cmp
+            .recommendation
+            .details
+            .iter()
+            .any(|d| d.contains("A-COMPLETER")));
+        let market = cmp
+            .recommendation
+            .details
+            .iter()
+            .find(|d| d.contains("marché"))
+            .expect("phrase de marché");
+        assert!(
+            market.contains("3,57 %") && market.contains("3,30 %") && !market.contains("()"),
+            "{market}"
+        );
         assert_eq!(cmp.best_id, None);
         assert!(!cmp.results[1].complete);
         // Une offre complète moins chère à côté d'une incomplète : seule la complète compte
@@ -745,20 +1032,38 @@ mod tests {
             &BorrowerProfile::default(),
             &Baremes2026::default(),
             &[],
-            &book(vec![lbp.clone(), offer("vide", Decimal::ZERO), offer("chere", dec!(3.60))]),
+            &book(vec![
+                lbp.clone(),
+                offer("vide", Decimal::ZERO),
+                offer("chere", dec!(3.60)),
+            ]),
         );
         assert_eq!(cmp.recommendation.decision, BankDecision::Stay);
-        assert!(cmp.recommendation.details[0].contains("CHERE"), "{:?}", cmp.recommendation.details);
+        assert!(
+            cmp.recommendation.details[0].contains("CHERE"),
+            "{:?}",
+            cmp.recommendation.details
+        );
         // Référence sans taux : rien n'est conclu
         lbp.nominal_rate_pct = Decimal::ZERO;
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &book(vec![lbp, offer("rival", dec!(3.10))]));
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &book(vec![lbp, offer("rival", dec!(3.10))]),
+        );
         assert_eq!(cmp.recommendation.decision, BankDecision::Incomplete);
         assert_eq!(cmp.best_id, None);
     }
 
     #[test]
     fn empty_book_compares_the_prefilled_reference_only() {
-        let cmp = compare_bank_offers(&BorrowerProfile::default(), &Baremes2026::default(), &[], &BankOffersBook::default());
+        let cmp = compare_bank_offers(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+            &[],
+            &BankOffersBook::default(),
+        );
         assert_eq!(cmp.results.len(), 1);
         assert!(cmp.results[0].is_reference);
         assert_eq!(cmp.recommendation.decision, BankDecision::Incomplete);

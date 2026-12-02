@@ -3,9 +3,9 @@
 pub mod bank_compare;
 pub mod dossier;
 
-use maxence_immo_domain::{fr_num, 
-    AgeBracket, Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope, GuaranteeType,
-    Listing, LoanLineSummary, PaymentStep, PropertyFinancingPlan, PropertyType,
+use maxence_immo_domain::{
+    fr_num, AgeBracket, Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope,
+    GuaranteeType, Listing, LoanLineSummary, PaymentStep, PropertyFinancingPlan, PropertyType,
     YearlyAmortizationPoint,
 };
 use rust_decimal::prelude::ToPrimitive;
@@ -229,7 +229,10 @@ fn pct_of(amount: Decimal, rate_pct: Decimal) -> Decimal {
 
 /// Participation au Fonds Mutuel de Garantie Crédit Logement (estimation paramétrable dans les barèmes).
 fn credit_logement_fmg(amount: Decimal, baremes: &Baremes2026) -> Decimal {
-    round2(baremes.credit_logement_fmg_fixed_eur + pct_of(amount, baremes.credit_logement_fmg_rate_pct))
+    round2(
+        baremes.credit_logement_fmg_fixed_eur
+            + pct_of(amount, baremes.credit_logement_fmg_rate_pct),
+    )
 }
 
 fn resolve_guarantee_type(guarantee_type: GuaranteeType, age_bracket: AgeBracket) -> GuaranteeType {
@@ -270,7 +273,10 @@ pub fn compute_guarantee(
             let fmg = credit_logement_fmg(borrowed_principal, baremes);
             let deferred_commission = round2(
                 baremes.credit_logement_initio_commission_fixed_eur
-                    + pct_of(borrowed_principal, baremes.credit_logement_initio_commission_rate_pct),
+                    + pct_of(
+                        borrowed_principal,
+                        baremes.credit_logement_initio_commission_rate_pct,
+                    ),
             );
             let gross_refund = round2(pct_of(fmg, refund_rate));
             let estimated_refund = round2((gross_refund - deferred_commission).max(Decimal::ZERO));
@@ -285,7 +291,10 @@ pub fn compute_guarantee(
         GuaranteeType::CreditLogementClassic | GuaranteeType::CreditLogementAuto => {
             let commission = round2(
                 (baremes.credit_logement_classic_commission_fixed_eur
-                    + pct_of(borrowed_principal, baremes.credit_logement_classic_commission_rate_pct))
+                    + pct_of(
+                        borrowed_principal,
+                        baremes.credit_logement_classic_commission_rate_pct,
+                    ))
                 .min(baremes.credit_logement_classic_commission_cap_eur),
             );
             let fmg = credit_logement_fmg(borrowed_principal, baremes);
@@ -736,7 +745,9 @@ fn simulate_smoothed_schedule(
     let ins_ptz = round2(ptz_effective * ins_rate_monthly);
     let ins_al = round2(action_logement_amount * ins_rate_monthly);
 
-    let deleg_rate = delegation_insurance_rate_pct.min(insurance_rate_pct).max(Decimal::ZERO);
+    let deleg_rate = delegation_insurance_rate_pct
+        .min(insurance_rate_pct)
+        .max(Decimal::ZERO);
     let deleg_rate_monthly = (deleg_rate / dec!(100)) / dec!(12);
     let deleg_ins_main = round2(principal_loan * deleg_rate_monthly);
     let deleg_ins_ptz = round2(ptz_effective * deleg_rate_monthly);
@@ -1044,8 +1055,7 @@ fn simulate_smoothed_fast(
 
         if crd_main > Decimal::ZERO && m <= duration_months {
             let int_main = round2(crd_main * i_main);
-            let desired_main =
-                (target_total_monthly - p_ptz - p_al - month_ins).max(Decimal::ZERO);
+            let desired_main = (target_total_monthly - p_ptz - p_al - month_ins).max(Decimal::ZERO);
             // Interdiction stricte de l'amortissement négatif (intérêts non couverts = anatocisme interdit)
             if desired_main < int_main {
                 infeasible = true;
@@ -1242,9 +1252,7 @@ fn allocate(
     for _ in 0..12 {
         let project_cost = round2(price + notary_total + guarantee.upfront + dossier_fees);
         let borrowed = (project_cost - ctx.down_payment).max(Decimal::ZERO);
-        ptz_amount = ptz_limit
-            .max(Decimal::ZERO)
-            .min(floor2(borrowed / dec!(2)));
+        ptz_amount = ptz_limit.max(Decimal::ZERO).min(floor2(borrowed / dec!(2)));
         al_amount = al_limit.max(Decimal::ZERO).min(borrowed - ptz_amount);
         principal = borrowed - ptz_amount - al_amount;
         let next_dossier = if principal > Decimal::ZERO {
@@ -1260,8 +1268,7 @@ fn allocate(
             ctx.is_neuf,
             ctx.baremes,
         );
-        let stable =
-            next_guarantee.upfront == guarantee.upfront && next_dossier == dossier_fees;
+        let stable = next_guarantee.upfront == guarantee.upfront && next_dossier == dossier_fees;
         guarantee = next_guarantee;
         principal_guarantee_upfront = next_principal_upfront;
         dossier_fees = next_dossier;
@@ -1286,7 +1293,12 @@ fn allocate(
 }
 
 /// La répartition tient-elle sous le plafond mensuel (prêts soldés, sans amortissement négatif) ?
-fn allocation_fits_cap(ctx: &MontageContext, ptz: &PtzResult, alloc: &Allocation, cap: Decimal) -> bool {
+fn allocation_fits_cap(
+    ctx: &MontageContext,
+    ptz: &PtzResult,
+    alloc: &Allocation,
+    cap: Decimal,
+) -> bool {
     if alloc.principal + alloc.ptz_amount + alloc.al_amount <= Decimal::ZERO {
         return true;
     }
@@ -1773,33 +1785,32 @@ fn compute_envelope_inner(
     let caps = monthly_caps(profile, baremes, estimated_brs_fee, owner.total);
     let max_monthly_credit = caps.effective;
 
-    let capacity_limiting_factor = if max_monthly_credit == caps.owner_budget
-        && caps.owner_budget < caps.bank
-    {
-        if let Some(max_b) = caps.custom_budget {
+    let capacity_limiting_factor =
+        if max_monthly_credit == caps.owner_budget && caps.owner_budget < caps.bank {
+            if let Some(max_b) = caps.custom_budget {
+                format!(
+                    "Budget logement tout compris ({} €/m dont {} €/m de charges propriétaire)",
+                    fmt_amount(max_b),
+                    fmt_amount(owner.total)
+                )
+            } else {
+                format!(
+                    "Effort réel propriétaire ≤ {} % ({} €/m de charges propriétaire déduites)",
+                    fmt_pct(baremes.hcsf_max_debt_ratio * dec!(100), 0),
+                    fmt_amount(owner.total)
+                )
+            }
+        } else if caps.reste_a_vivre < caps.hcsf {
             format!(
-                "Budget logement tout compris ({} €/m dont {} €/m de charges propriétaire)",
-                fmt_amount(max_b),
-                fmt_amount(owner.total)
+                "Reste à vivre réel minimal IDF ({} €/m après impôt et charges propriétaire)",
+                fmt_amount(caps.min_reste_a_vivre)
             )
         } else {
             format!(
-                "Effort réel propriétaire ≤ {} % ({} €/m de charges propriétaire déduites)",
-                fmt_pct(baremes.hcsf_max_debt_ratio * dec!(100), 0),
-                fmt_amount(owner.total)
+                "Plafond bancaire HCSF {} %",
+                fmt_pct(baremes.hcsf_max_debt_ratio * dec!(100), 0)
             )
-        }
-    } else if caps.reste_a_vivre < caps.hcsf {
-        format!(
-            "Reste à vivre réel minimal IDF ({} €/m après impôt et charges propriétaire)",
-            fmt_amount(caps.min_reste_a_vivre)
-        )
-    } else {
-        format!(
-            "Plafond bancaire HCSF {} %",
-            fmt_pct(baremes.hcsf_max_debt_ratio * dec!(100), 0)
-        )
-    };
+        };
 
     // Prix maximal = dichotomie sur LE montage (identique au plan de financement d'un bien au même prix)
     let ctx = MontageContext::new(profile, baremes, kind, estimated_brs_fee);
@@ -1820,7 +1831,10 @@ fn compute_envelope_inner(
 
     // Un prêt dont le TAEG dépasse l'usure ne peut pas être accordé (art. L314-6) : l'enveloppe n'est pas finançable,
     // comme le plan d'un bien dans le même cas. Le motif dit quoi changer.
-    let (eligible, ineligibility_reason) = if eligible && !usury_ok && alloc.principal > Decimal::ZERO {
+    let (eligible, ineligibility_reason) = if eligible
+        && !usury_ok
+        && alloc.principal > Decimal::ZERO
+    {
         let fixed = round2(alloc.dossier_fees + alloc.principal_guarantee_upfront);
         let small_loan = fixed * dec!(100) >= alloc.principal * dec!(5);
         let reason = if small_loan {
@@ -2081,7 +2095,12 @@ fn compute_property_plan_with_schedule(
 
     // Même montage que les enveloppes, sous les mêmes plafonds (calculés avec les charges réelles du bien) :
     // les aides ne sont réduites que si nécessaire pour tenir le plafond ou l'usure.
-    let caps = monthly_caps(profile, baremes, monthly_brs_fee, total_owner_charges_monthly);
+    let caps = monthly_caps(
+        profile,
+        baremes,
+        monthly_brs_fee,
+        total_owner_charges_monthly,
+    );
     let ctx = MontageContext::new(profile, baremes, kind, monthly_brs_fee);
     let montage = build_montage(&ctx, listing.price, Some(caps.effective));
     let notary = montage.notary.clone();
@@ -2296,7 +2315,10 @@ fn compute_property_plan_with_schedule(
         ));
     }
 
-    let monthly_energy_cost = match (listing.annual_energy_cost_min, listing.annual_energy_cost_max) {
+    let monthly_energy_cost = match (
+        listing.annual_energy_cost_min,
+        listing.annual_energy_cost_max,
+    ) {
         (Some(lo), Some(hi)) if lo > Decimal::ZERO && hi >= lo => {
             Some(round2(((lo + hi) / dec!(2)) / dec!(12)))
         }
@@ -2453,9 +2475,23 @@ mod tests {
         let envs = compute_all_envelopes(&profile, &baremes);
         assert_eq!(envs.len(), 4);
         for env in &envs {
-            assert!(env.debt_ratio_pct <= dec!(35.00), "HCSF dépassé sur {:?}: {}", env.kind, env.debt_ratio_pct);
-            assert!(env.total_effort_ratio_pct <= dec!(35.00), "Effort réel dépassé sur {:?}: {}", env.kind, env.total_effort_ratio_pct);
-            assert!(env.max_purchase_price > dec!(100000), "Prix max trop bas sur {:?}", env.kind);
+            assert!(
+                env.debt_ratio_pct <= dec!(35.00),
+                "HCSF dépassé sur {:?}: {}",
+                env.kind,
+                env.debt_ratio_pct
+            );
+            assert!(
+                env.total_effort_ratio_pct <= dec!(35.00),
+                "Effort réel dépassé sur {:?}: {}",
+                env.kind,
+                env.total_effort_ratio_pct
+            );
+            assert!(
+                env.max_purchase_price > dec!(100000),
+                "Prix max trop bas sur {:?}",
+                env.kind
+            );
             assert!(env.usury_ok, "TAEG dépasse usure sur {:?}", env.kind);
             if let Some(last) = env.yearly_amortization.last() {
                 assert_eq!(
@@ -2487,12 +2523,19 @@ mod tests {
         // Vrai reste à vivre = revenu - total coût propriétaire - crédits en cours
         assert_eq!(
             env_prudent.reste_a_vivre,
-            round2(p.monthly_net_before_tax - env_prudent.total_monthly_owner_cost - p.existing_monthly_debt)
+            round2(
+                p.monthly_net_before_tax
+                    - env_prudent.total_monthly_owner_cost
+                    - p.existing_monthly_debt
+            )
         );
         // Vrai saut de charge = coût total propriétaire - (loyer CC + MRH locataire)
         assert_eq!(
             env_prudent.saut_de_charge,
-            round2(env_prudent.total_monthly_owner_cost - (p.current_rent + p.current_tenant_insurance_monthly))
+            round2(
+                env_prudent.total_monthly_owner_cost
+                    - (p.current_rent + p.current_tenant_insurance_monthly)
+            )
         );
 
         // Mode plafond personnel tout compris = 1 250 €/mois (entre 35 % tout compris et plafond HCSF pur)
@@ -2506,7 +2549,10 @@ mod tests {
         p.max_total_housing_budget_monthly = None;
         p.include_owner_charges_in_capacity = false;
         let env_bank = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
-        assert_eq!(env_bank.max_purchase_price, env_prudent.bank_max_purchase_price);
+        assert_eq!(
+            env_bank.max_purchase_price,
+            env_prudent.bank_max_purchase_price
+        );
         assert!(env_bank.total_effort_ratio_pct > dec!(40));
     }
 
@@ -2666,7 +2712,8 @@ mod tests {
         p.target_duration_years = 25;
         p.rfr_n_minus_2 = Some(dec!(34000)); // <= 43 953 € PLI 1p
 
-        let (al_ok, note_ok) = compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
+        let (al_ok, note_ok) =
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
         assert_eq!(al_ok, dec!(30000));
         assert!(note_ok.is_none());
 
@@ -2681,17 +2728,24 @@ mod tests {
 
         // RFR 45 000 € (> 43 953 € PLI 1p, même si <= 49 000 € PTZ Tranche 4) -> Action Logement = 0 € !
         p.rfr_n_minus_2 = Some(dec!(45000));
-        let (al_over_pli, note_over) = compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
+        let (al_over_pli, note_over) =
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
         assert_eq!(al_over_pli, Decimal::ZERO);
         assert!(note_over.as_deref().is_some_and(|n| n.contains("PLI")));
         let env_over = compute_envelope(&p, &baremes, EnvelopeKind::NeufVefa);
         assert_eq!(env_over.action_logement_amount, Decimal::ZERO);
-        assert!(env_over.ptz_amount > Decimal::ZERO, "PTZ T4 reste éligible jusqu'à 49 000 €");
+        assert!(
+            env_over.ptz_amount > Decimal::ZERO,
+            "PTZ T4 reste éligible jusqu'à 49 000 €"
+        );
 
         // Non primo-accédant -> Action Logement = 0 €
         p.rfr_n_minus_2 = Some(dec!(30000));
         p.is_first_time_buyer = false;
-        assert_eq!(compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0, Decimal::ZERO);
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0,
+            Decimal::ZERO
+        );
     }
 
     #[test]
@@ -2709,8 +2763,10 @@ mod tests {
         let baremes = Baremes2026::default();
         let p = BorrowerProfile::default();
         // 60 000 € : 40 % = 24 000 € en VEFA, mais 30 000 € en BRS
-        let (vefa, _) = compute_action_logement_max(&p, &baremes, dec!(60000), EnvelopeKind::NeufVefa);
-        let (brs, _) = compute_action_logement_max(&p, &baremes, dec!(60000), EnvelopeKind::NeufBrs);
+        let (vefa, _) =
+            compute_action_logement_max(&p, &baremes, dec!(60000), EnvelopeKind::NeufVefa);
+        let (brs, _) =
+            compute_action_logement_max(&p, &baremes, dec!(60000), EnvelopeKind::NeufBrs);
         assert_eq!(vefa, dec!(24000.00));
         assert_eq!(brs, dec!(30000));
     }
@@ -2718,15 +2774,42 @@ mod tests {
     #[test]
     fn brs_and_tva55_2026_rfr_caps_exact_for_1_to_7_persons() {
         let baremes = Baremes2026::default();
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 1, &baremes), Some(dec!(38844)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 2, &baremes), Some(dec!(58057)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 3, &baremes), Some(dec!(76105)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 4, &baremes), Some(dec!(90863)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 5, &baremes), Some(dec!(108107)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 6, &baremes), Some(dec!(121650)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 7, &baremes), Some(dec!(135207)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::NeufTva55, 3, &baremes), Some(dec!(76105)));
-        assert_eq!(rfr_cap_for_envelope(EnvelopeKind::AncienPrimo, 1, &baremes), None);
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 1, &baremes),
+            Some(dec!(38844))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 2, &baremes),
+            Some(dec!(58057))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 3, &baremes),
+            Some(dec!(76105))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 4, &baremes),
+            Some(dec!(90863))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 5, &baremes),
+            Some(dec!(108107))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 6, &baremes),
+            Some(dec!(121650))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufBrs, 7, &baremes),
+            Some(dec!(135207))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::NeufTva55, 3, &baremes),
+            Some(dec!(76105))
+        );
+        assert_eq!(
+            rfr_cap_for_envelope(EnvelopeKind::AncienPrimo, 1, &baremes),
+            None
+        );
     }
 
     #[test]
@@ -2752,7 +2835,10 @@ mod tests {
             env.principal_taeg_pct,
             env.usury_cap_pct
         );
-        assert!(!env.usury_ok, "Art. L314-6 : usury_ok doit être false si le prêt principal dépasse l'usure");
+        assert!(
+            !env.usury_ok,
+            "Art. L314-6 : usury_ok doit être false si le prêt principal dépasse l'usure"
+        );
     }
 
     #[test]
@@ -3058,7 +3144,10 @@ mod tests {
     fn max_price_is_exact_to_the_cent_across_insurance_rounding_steps() {
         let baremes = Baremes2026::default();
         let checks = [
-            (profile_for(dec!(2200), dec!(3.30), 25, dec!(30000), false), EnvelopeKind::NeufVefa),
+            (
+                profile_for(dec!(2200), dec!(3.30), 25, dec!(30000), false),
+                EnvelopeKind::NeufVefa,
+            ),
             (BorrowerProfile::default(), EnvelopeKind::AncienPrimo),
             (BorrowerProfile::default(), EnvelopeKind::NeufBrs),
         ];
@@ -3069,9 +3158,16 @@ mod tests {
             let at = build_montage(&ctx, env.max_purchase_price, Some(caps.effective));
             assert!(at.is_valid(), "{:?} : montage invalide au prix max", kind);
             assert_eq!(at.alloc.principal, round2(at.alloc.principal));
-            let above =
-                build_montage(&ctx, env.max_purchase_price + dec!(0.01), Some(caps.effective));
-            assert!(!above.is_valid(), "{:?} : le prix max n'est pas le maximum au centime", kind);
+            let above = build_montage(
+                &ctx,
+                env.max_purchase_price + dec!(0.01),
+                Some(caps.effective),
+            );
+            assert!(
+                !above.is_valid(),
+                "{:?} : le prix max n'est pas le maximum au centime",
+                kind
+            );
         }
     }
 
@@ -3081,8 +3177,22 @@ mod tests {
     fn envelope_never_proposes_a_principal_loan_above_usury() {
         let baremes = Baremes2026::default();
         let cases = [
-            (dec!(2200), dec!(3.30), 20u16, dec!(36000), true, EnvelopeKind::NeufBrs),
-            (dec!(2200), dec!(2.85), 15u16, dec!(22000), true, EnvelopeKind::NeufVefa),
+            (
+                dec!(2200),
+                dec!(3.30),
+                20u16,
+                dec!(36000),
+                true,
+                EnvelopeKind::NeufBrs,
+            ),
+            (
+                dec!(2200),
+                dec!(2.85),
+                15u16,
+                dec!(22000),
+                true,
+                EnvelopeKind::NeufVefa,
+            ),
         ];
         for (income, rate, years, rfr, incl, kind) in cases {
             let p = profile_for(income, rate, years, rfr, incl);
@@ -3090,9 +3200,7 @@ mod tests {
             assert!(
                 env.usury_ok,
                 "{:?} : TAEG principal {} % > usure {} %",
-                kind,
-                env.principal_taeg_pct,
-                env.usury_cap_pct
+                kind, env.principal_taeg_pct, env.usury_cap_pct
             );
             assert!(env.principal_taeg_pct <= env.usury_cap_pct);
             assert!(env.max_purchase_price > dec!(50000));
@@ -3107,7 +3215,11 @@ mod tests {
         for rfr in [dec!(22000), dec!(34000)] {
             let mut p = BorrowerProfile::default();
             p.rfr_n_minus_2 = Some(rfr);
-            for kind in [EnvelopeKind::AncienPrimo, EnvelopeKind::NeufVefa, EnvelopeKind::NeufBrs] {
+            for kind in [
+                EnvelopeKind::AncienPrimo,
+                EnvelopeKind::NeufVefa,
+                EnvelopeKind::NeufBrs,
+            ] {
                 let env = compute_envelope(&p, &baremes, kind);
                 let needs = env.max_purchase_price
                     + env.notary_fees
@@ -3139,10 +3251,19 @@ mod tests {
         p.existing_monthly_debt = dec!(180);
         let env = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
         assert!(!env.usury_ok);
-        assert!(!env.eligible, "un prêt au-dessus de l'usure ne peut pas être présenté comme finançable");
+        assert!(
+            !env.eligible,
+            "un prêt au-dessus de l'usure ne peut pas être présenté comme finançable"
+        );
         let reason = env.ineligibility_reason.expect("motif");
-        assert!(reason.contains("frais fixes") && reason.contains("usure"), "{reason}");
-        assert!(reason.contains("10,13 %") && reason.contains("4,68 %"), "{reason}");
+        assert!(
+            reason.contains("frais fixes") && reason.contains("usure"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("10,13 %") && reason.contains("4,68 %"),
+            "{reason}"
+        );
     }
 
     /// Audit v0.6 : balayage permanent des invariants sur une grille de profils et les 4 enveloppes.
@@ -3185,15 +3306,28 @@ mod tests {
                                 checked += 1;
                                 // Emplois = ressources, au centime
                                 assert_eq!(
-                                    env.max_purchase_price + env.notary_fees + env.guarantee_upfront + env.dossier_fees,
+                                    env.max_purchase_price
+                                        + env.notary_fees
+                                        + env.guarantee_upfront
+                                        + env.dossier_fees,
                                     env.total_borrowed + env.down_payment_used,
                                     "besoins ≠ ressources : {ctx}"
                                 );
                                 // L'apport utilisé ne dépasse jamais l'épargne disponible hors matelas
-                                assert!(env.down_payment_used <= (savings - p.safety_cushion).max(Decimal::ZERO), "apport > épargne : {ctx}");
+                                assert!(
+                                    env.down_payment_used
+                                        <= (savings - p.safety_cushion).max(Decimal::ZERO),
+                                    "apport > épargne : {ctx}"
+                                );
                                 // 35 % : la mensualité (assurance comprise, + redevance BRS) tient dans le plafond HCSF
-                                let cap = income * baremes.hcsf_max_debt_ratio - debt - env.estimated_brs_fee;
-                                assert!(env.monthly_loan_payment <= cap, "HCSF dépassé ({} > {cap}) : {ctx}", env.monthly_loan_payment);
+                                let cap = income * baremes.hcsf_max_debt_ratio
+                                    - debt
+                                    - env.estimated_brs_fee;
+                                assert!(
+                                    env.monthly_loan_payment <= cap,
+                                    "HCSF dépassé ({} > {cap}) : {ctx}",
+                                    env.monthly_loan_payment
+                                );
                                 // Usure : TAEG du prêt principal sous le seuil de sa durée
                                 assert!(
                                     env.principal_taeg_pct <= usury_cap_for_years(years, &baremes),
@@ -3201,14 +3335,20 @@ mod tests {
                                     env.principal_taeg_pct
                                 );
                                 // Le PTZ ne finance jamais plus que les autres prêts réunis
-                                assert!(env.ptz_amount <= env.total_borrowed - env.ptz_amount, "PTZ > autres prêts : {ctx}");
+                                assert!(
+                                    env.ptz_amount <= env.total_borrowed - env.ptz_amount,
+                                    "PTZ > autres prêts : {ctx}"
+                                );
                             }
                         }
                     }
                 }
             }
         }
-        assert!(checked > 150, "trop peu d'enveloppes finançables vérifiées : {checked}");
+        assert!(
+            checked > 150,
+            "trop peu d'enveloppes finançables vérifiées : {checked}"
+        );
     }
 
     /// F4 (audit) : enveloppe et plan d'un bien au même prix utilisent le même montage (montants identiques).
@@ -3232,10 +3372,18 @@ mod tests {
                 let env = compute_envelope(&p, &baremes, kind);
                 let listing = test_listing(env.max_purchase_price, p.min_surface_m2.max(38.0), pt);
                 let plan = compute_property_plan(&p, &baremes, &listing);
-                assert_eq!(plan.monthly_credit_with_insurance, env.monthly_loan_payment, "{:?}", kind);
+                assert_eq!(
+                    plan.monthly_credit_with_insurance, env.monthly_loan_payment,
+                    "{:?}",
+                    kind
+                );
                 assert_eq!(plan.total_borrowed, env.total_borrowed, "{:?}", kind);
                 assert_eq!(plan.ptz_amount, env.ptz_amount, "{:?}", kind);
-                assert_eq!(plan.action_logement_amount, env.action_logement_amount, "{:?}", kind);
+                assert_eq!(
+                    plan.action_logement_amount, env.action_logement_amount,
+                    "{:?}",
+                    kind
+                );
                 assert!(plan.financeable, "{:?} : {:?}", kind, plan.warnings);
             }
         }
@@ -3249,11 +3397,16 @@ mod tests {
         let p = profile_for(dec!(1500), dec!(3.30), 15, dec!(26000), false);
         let env = compute_envelope(&p, &baremes, EnvelopeKind::NeufVefa);
         let caps = envelope_caps(&p, &baremes, &env);
-        assert!(env.ptz_amount > Decimal::ZERO, "le PTZ ne doit pas être supprimé");
+        assert!(
+            env.ptz_amount > Decimal::ZERO,
+            "le PTZ ne doit pas être supprimé"
+        );
         assert!(env.monthly_loan_payment <= caps.effective);
         assert!(env.usury_ok);
         assert!(
-            env.advisor_notes.iter().any(|n| n.starts_with("PTZ limité")),
+            env.advisor_notes
+                .iter()
+                .any(|n| n.starts_with("PTZ limité")),
             "{:?}",
             env.advisor_notes
         );
@@ -3343,7 +3496,10 @@ mod tests {
         p.monthly_net_before_tax = floor2(monthly / baremes.hcsf_max_debt_ratio) - dec!(0.01);
         let over = compute_property_plan(&p, &baremes, &listing);
         assert_eq!(over.debt_ratio_pct, dec!(35.00));
-        assert!(!over.financeable, "dépassement HCSF masqué par l'arrondi du ratio");
+        assert!(
+            !over.financeable,
+            "dépassement HCSF masqué par l'arrondi du ratio"
+        );
         assert!(over.warnings.iter().any(|w| w.contains("HCSF")));
 
         // Revenu suffisant au centime près

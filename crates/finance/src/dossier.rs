@@ -1,6 +1,6 @@
 use chrono::Utc;
-use maxence_immo_domain::{fr_num, 
-    BorrowerProfile, ChecklistItem, FinancingEnvelope, Listing, PropertyFinancingPlan,
+use maxence_immo_domain::{
+    fr_num, BorrowerProfile, ChecklistItem, FinancingEnvelope, Listing, PropertyFinancingPlan,
 };
 use rust_decimal::Decimal;
 
@@ -55,8 +55,13 @@ pub fn render_feasibility_dossier_html(
         } else {
             "<span class='tag warn'>Hors plafond RFR</span>"
         };
-        let bank_note = if env.bank_max_purchase_price > env.max_purchase_price + rust_decimal_macros::dec!(1000) {
-            format!("<br><small>Plafond HCSF brut : {}</small>", fmt_eur(env.bank_max_purchase_price))
+        let bank_note = if env.bank_max_purchase_price
+            > env.max_purchase_price + rust_decimal_macros::dec!(1000)
+        {
+            format!(
+                "<br><small>Plafond HCSF brut : {}</small>",
+                fmt_eur(env.bank_max_purchase_price)
+            )
         } else {
             String::new()
         };
@@ -103,12 +108,20 @@ pub fn render_feasibility_dossier_html(
             format!(
                 "Redevance BRS {} {} · ",
                 fmt_eur(plan.monthly_brs_fee),
-                if plan.brs_fee_is_estimated { "(est.)" } else { "(annonce)" }
+                if plan.brs_fee_is_estimated {
+                    "(est.)"
+                } else {
+                    "(annonce)"
+                }
             )
         } else {
             String::new()
         };
-        let energy_note = match (listing.annual_energy_cost_min, listing.annual_energy_cost_max, plan.monthly_energy_cost) {
+        let energy_note = match (
+            listing.annual_energy_cost_min,
+            listing.annual_energy_cost_max,
+            plan.monthly_energy_cost,
+        ) {
             (Some(lo), Some(hi), Some(mo)) => format!(
                 " · Facture énergie DPE : {}–{}/an (~{}/mois, total énergie incl. : {}/mois)",
                 fmt_eur(lo),
@@ -137,7 +150,12 @@ pub fn render_feasibility_dossier_html(
         if !listing.eligibility_tags.is_empty() {
             neuf_parts.push(format!(
                 "Éligibilité : {}",
-                listing.eligibility_tags.iter().map(|t| esc(t)).collect::<Vec<_>>().join(" · ")
+                listing
+                    .eligibility_tags
+                    .iter()
+                    .map(|t| esc(t))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             ));
         }
         let neuf_line = if !neuf_parts.is_empty() {

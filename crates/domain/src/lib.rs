@@ -166,22 +166,34 @@ struct Checks(Vec<String>);
 impl Checks {
     fn range(&mut self, label: &str, v: Decimal, min: Decimal, max: Decimal) {
         if v < min || v > max {
-            self.0.push(format!("{} doit être compris entre {} et {} (reçu : {}).", label, min, max, v));
+            self.0.push(format!(
+                "{} doit être compris entre {} et {} (reçu : {}).",
+                label, min, max, v
+            ));
         }
     }
     fn positive_max(&mut self, label: &str, v: Decimal, max: Decimal) {
         if v <= Decimal::ZERO || v > max {
-            self.0.push(format!("{} doit être strictement positif et au plus {} (reçu : {}).", label, max, v));
+            self.0.push(format!(
+                "{} doit être strictement positif et au plus {} (reçu : {}).",
+                label, max, v
+            ));
         }
     }
     fn range_f64(&mut self, label: &str, v: f64, min: f64, max: f64) {
         if !v.is_finite() || v < min || v > max {
-            self.0.push(format!("{} doit être compris entre {} et {} (reçu : {}).", label, min, max, v));
+            self.0.push(format!(
+                "{} doit être compris entre {} et {} (reçu : {}).",
+                label, min, max, v
+            ));
         }
     }
     fn range_int(&mut self, label: &str, v: i64, min: i64, max: i64) {
         if v < min || v > max {
-            self.0.push(format!("{} doit être compris entre {} et {} (reçu : {}).", label, min, max, v));
+            self.0.push(format!(
+                "{} doit être compris entre {} et {} (reçu : {}).",
+                label, min, max, v
+            ));
         }
     }
     fn finish(self) -> Result<(), String> {
@@ -223,8 +235,14 @@ pub fn fr_num(value: f64, decimals: usize) -> String {
 
 /// Montant `Decimal` au format français, arrondi à la demi-unité supérieure (comme les montants du moteur).
 pub fn fr_dec(value: Decimal, decimals: u32) -> String {
-    let rounded = value.round_dp_with_strategy(decimals, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-    fr_num(rounded.to_string().parse::<f64>().unwrap_or(0.0), decimals as usize)
+    let rounded = value.round_dp_with_strategy(
+        decimals,
+        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+    );
+    fr_num(
+        rounded.to_string().parse::<f64>().unwrap_or(0.0),
+        decimals as usize,
+    )
 }
 
 /// Vrai si le texte contient un caractère de contrôle (octet nul, échappements…) ou un caractère de mise en forme
@@ -251,31 +269,110 @@ impl BorrowerProfile {
         if has_forbidden_text_chars(&self.display_name, false) {
             c.0.push("Le nom affiché contient des caractères de contrôle ou d'inversion du sens d'écriture.".to_string());
         }
-        c.range("Le revenu mensuel net avant impôt", self.monthly_net_before_tax, z, MAX_MONTHLY_EUR);
-        c.range("L'impôt mensuel prélevé à la source", self.monthly_income_tax, z, self.monthly_net_before_tax.max(z));
-        c.range("Les crédits en cours", self.existing_monthly_debt, z, MAX_MONTHLY_EUR);
+        c.range(
+            "Le revenu mensuel net avant impôt",
+            self.monthly_net_before_tax,
+            z,
+            MAX_MONTHLY_EUR,
+        );
+        c.range(
+            "L'impôt mensuel prélevé à la source",
+            self.monthly_income_tax,
+            z,
+            self.monthly_net_before_tax.max(z),
+        );
+        c.range(
+            "Les crédits en cours",
+            self.existing_monthly_debt,
+            z,
+            MAX_MONTHLY_EUR,
+        );
         c.range("Le loyer actuel", self.current_rent, z, MAX_MONTHLY_EUR);
-        c.range("L'assurance habitation locataire", self.current_tenant_insurance_monthly, z, MAX_MONTHLY_EUR);
-        c.range("La taxe foncière mensuelle", self.owner_property_tax_monthly, z, MAX_MONTHLY_EUR);
-        c.range("Les charges de copropriété", self.owner_copro_charges_monthly, z, MAX_MONTHLY_EUR);
-        c.range("L'assurance habitation propriétaire", self.owner_home_insurance_monthly, z, MAX_MONTHLY_EUR);
-        c.range("La provision d'entretien", self.owner_maintenance_monthly, z, MAX_MONTHLY_EUR);
+        c.range(
+            "L'assurance habitation locataire",
+            self.current_tenant_insurance_monthly,
+            z,
+            MAX_MONTHLY_EUR,
+        );
+        c.range(
+            "La taxe foncière mensuelle",
+            self.owner_property_tax_monthly,
+            z,
+            MAX_MONTHLY_EUR,
+        );
+        c.range(
+            "Les charges de copropriété",
+            self.owner_copro_charges_monthly,
+            z,
+            MAX_MONTHLY_EUR,
+        );
+        c.range(
+            "L'assurance habitation propriétaire",
+            self.owner_home_insurance_monthly,
+            z,
+            MAX_MONTHLY_EUR,
+        );
+        c.range(
+            "La provision d'entretien",
+            self.owner_maintenance_monthly,
+            z,
+            MAX_MONTHLY_EUR,
+        );
         if let Some(b) = self.max_total_housing_budget_monthly {
             c.range("Le budget logement tout compris", b, z, MAX_MONTHLY_EUR);
         }
         c.range("L'épargne totale", self.total_savings, z, MAX_STOCK_EUR);
-        c.range("L'épargne de précaution", self.safety_cushion, z, MAX_STOCK_EUR);
+        c.range(
+            "L'épargne de précaution",
+            self.safety_cushion,
+            z,
+            MAX_STOCK_EUR,
+        );
         c.range_int("Le nombre d'occupants", self.household_size as i64, 1, 12);
         if let Some(rfr) = self.rfr_n_minus_2 {
             c.range("Le RFR N-2", rfr, z, MAX_STOCK_EUR);
         }
-        c.range_int("La durée du prêt (ans)", self.target_duration_years as i64, 10, 25);
-        c.positive_max("Le taux nominal LBP (%)", self.lbp_nominal_rate_pct, dec!(20));
-        c.range("Le taux d'assurance emprunteur (%)", self.insurance_rate_pct, z, dec!(3));
-        c.range("Le taux de délégation d'assurance (%)", self.delegation_insurance_rate_pct, z, dec!(3));
-        c.range("Les frais de dossier LBP", self.lbp_dossier_fees, z, dec!(20000));
-        c.range_f64("La vitesse de marche (km/h)", self.walking_speed_kmh, 2.0, 8.0);
-        c.range_int("Le temps de marche maximal (min)", self.max_walk_minutes as i64, 1, 60);
+        c.range_int(
+            "La durée du prêt (ans)",
+            self.target_duration_years as i64,
+            10,
+            25,
+        );
+        c.positive_max(
+            "Le taux nominal LBP (%)",
+            self.lbp_nominal_rate_pct,
+            dec!(20),
+        );
+        c.range(
+            "Le taux d'assurance emprunteur (%)",
+            self.insurance_rate_pct,
+            z,
+            dec!(3),
+        );
+        c.range(
+            "Le taux de délégation d'assurance (%)",
+            self.delegation_insurance_rate_pct,
+            z,
+            dec!(3),
+        );
+        c.range(
+            "Les frais de dossier LBP",
+            self.lbp_dossier_fees,
+            z,
+            dec!(20000),
+        );
+        c.range_f64(
+            "La vitesse de marche (km/h)",
+            self.walking_speed_kmh,
+            2.0,
+            8.0,
+        );
+        c.range_int(
+            "Le temps de marche maximal (min)",
+            self.max_walk_minutes as i64,
+            1,
+            60,
+        );
         c.range_f64("La surface minimale (m²)", self.min_surface_m2, 9.0, 300.0);
         c.finish()
     }
@@ -287,14 +384,48 @@ impl Baremes2026 {
         let z = Decimal::ZERO;
         let mut c = Checks(Vec::new());
         c.positive_max("Le ratio HCSF", self.hcsf_max_debt_ratio, Decimal::ONE);
-        c.positive_max("Le taux DMTO primo-accédant (%)", self.dmto_ancien_primo_pct, dec!(20));
-        c.positive_max("Le taux DMTO standard (%)", self.dmto_ancien_standard_pct, dec!(20));
-        c.positive_max("La taxe de publicité foncière neuf (%)", self.tpf_neuf_pct, dec!(10));
-        c.range("Les débours notariaux", self.notary_debours_eur, z, dec!(50000));
-        c.positive_max("Le taux d'usure < 10 ans (%)", self.usury_under_10y_pct, dec!(30));
-        c.positive_max("Le taux d'usure 10 à 20 ans (%)", self.usury_10_to_20y_pct, dec!(30));
-        c.positive_max("Le taux d'usure ≥ 20 ans (%)", self.usury_20y_plus_pct, dec!(30));
-        c.range("Le taux effectif moyen ≥ 20 ans (%)", self.bdf_avg_rate_20y_plus_pct, z, dec!(30));
+        c.positive_max(
+            "Le taux DMTO primo-accédant (%)",
+            self.dmto_ancien_primo_pct,
+            dec!(20),
+        );
+        c.positive_max(
+            "Le taux DMTO standard (%)",
+            self.dmto_ancien_standard_pct,
+            dec!(20),
+        );
+        c.positive_max(
+            "La taxe de publicité foncière neuf (%)",
+            self.tpf_neuf_pct,
+            dec!(10),
+        );
+        c.range(
+            "Les débours notariaux",
+            self.notary_debours_eur,
+            z,
+            dec!(50000),
+        );
+        c.positive_max(
+            "Le taux d'usure < 10 ans (%)",
+            self.usury_under_10y_pct,
+            dec!(30),
+        );
+        c.positive_max(
+            "Le taux d'usure 10 à 20 ans (%)",
+            self.usury_10_to_20y_pct,
+            dec!(30),
+        );
+        c.positive_max(
+            "Le taux d'usure ≥ 20 ans (%)",
+            self.usury_20y_plus_pct,
+            dec!(30),
+        );
+        c.range(
+            "Le taux effectif moyen ≥ 20 ans (%)",
+            self.bdf_avg_rate_20y_plus_pct,
+            z,
+            dec!(30),
+        );
         for (label, v) in [
             ("Le plafond RFR BRS 1 pers.", self.brs_rfr_cap_1p),
             ("Le plafond RFR BRS 2 pers.", self.brs_rfr_cap_2p),
@@ -302,39 +433,161 @@ impl Baremes2026 {
             ("Le plafond RFR BRS 4 pers.", self.brs_rfr_cap_4p),
             ("Le plafond RFR BRS 5 pers.", self.brs_rfr_cap_5p),
             ("Le plafond RFR BRS 6 pers.", self.brs_rfr_cap_6p),
-            ("Le plafond RFR BRS par personne supplémentaire", self.brs_rfr_cap_extra),
+            (
+                "Le plafond RFR BRS par personne supplémentaire",
+                self.brs_rfr_cap_extra,
+            ),
             ("Le plafond RFR TVA 5,5 % 1 pers.", self.tva55_rfr_cap_1p),
             ("Le plafond RFR TVA 5,5 % 2 pers.", self.tva55_rfr_cap_2p),
-            ("Le plafond PLI Action Logement 1 pers.", self.action_logement_rfr_cap_1p),
-            ("Le plafond PLI Action Logement 2 pers.", self.action_logement_rfr_cap_2p),
-            ("Le plafond PLI Action Logement 3 pers.", self.action_logement_rfr_cap_3p),
-            ("Le plafond PLI Action Logement 4 pers.", self.action_logement_rfr_cap_4p),
-            ("Le plafond PLI Action Logement 5 pers.", self.action_logement_rfr_cap_5p),
-            ("Le plafond PLI Action Logement 6 pers.", self.action_logement_rfr_cap_6p),
-            ("Le plafond PLI Action Logement par personne supplémentaire", self.action_logement_rfr_cap_extra),
+            (
+                "Le plafond PLI Action Logement 1 pers.",
+                self.action_logement_rfr_cap_1p,
+            ),
+            (
+                "Le plafond PLI Action Logement 2 pers.",
+                self.action_logement_rfr_cap_2p,
+            ),
+            (
+                "Le plafond PLI Action Logement 3 pers.",
+                self.action_logement_rfr_cap_3p,
+            ),
+            (
+                "Le plafond PLI Action Logement 4 pers.",
+                self.action_logement_rfr_cap_4p,
+            ),
+            (
+                "Le plafond PLI Action Logement 5 pers.",
+                self.action_logement_rfr_cap_5p,
+            ),
+            (
+                "Le plafond PLI Action Logement 6 pers.",
+                self.action_logement_rfr_cap_6p,
+            ),
+            (
+                "Le plafond PLI Action Logement par personne supplémentaire",
+                self.action_logement_rfr_cap_extra,
+            ),
         ] {
             c.range(label, v, z, dec!(1_000_000));
         }
-        c.positive_max("Le plafond de prix BRS zone A (€ HT/m²)", self.brs_price_cap_ht_m2_zone_a, dec!(50000));
-        c.positive_max("Le plafond de prix BRS zone A bis (€ HT/m²)", self.brs_price_cap_ht_m2_zone_abis, dec!(50000));
-        c.range("Le montant max du Prêt Action Logement", self.action_logement_max_eur, z, dec!(200000));
-        c.range("Le taux du Prêt Action Logement (%)", self.action_logement_rate_pct, z, dec!(20));
-        c.range_int("La durée max du Prêt Action Logement (mois)", self.action_logement_max_months as i64, 12, 300);
-        c.range("Le reste à vivre minimal 1 pers.", self.min_reste_a_vivre_1p, z, dec!(100000));
-        c.range("Le reste à vivre par personne supplémentaire", self.min_reste_a_vivre_extra_person, z, dec!(100000));
-        c.range("Le taux FMG Crédit Logement (%)", self.credit_logement_fmg_rate_pct, z, dec!(5));
-        c.range("La part fixe FMG Crédit Logement", self.credit_logement_fmg_fixed_eur, z, dec!(5000));
-        c.range("Le taux de restitution du FMG (%)", self.credit_logement_refund_rate_pct, z, dec!(100));
-        c.range("La commission Classic (part fixe)", self.credit_logement_classic_commission_fixed_eur, z, dec!(10000));
-        c.range("La commission Classic (%)", self.credit_logement_classic_commission_rate_pct, z, dec!(5));
-        c.range("Le plafond de commission Classic", self.credit_logement_classic_commission_cap_eur, z, dec!(10000));
-        c.range("La commission Initio (part fixe)", self.credit_logement_initio_commission_fixed_eur, z, dec!(10000));
-        c.range("La commission Initio (%)", self.credit_logement_initio_commission_rate_pct, z, dec!(5));
-        c.range("La part fixe de l'hypothèque", self.hypotheque_fixed_eur, z, dec!(10000));
-        c.range("Le taux d'hypothèque ancien (%)", self.hypotheque_ancien_rate_pct, z, dec!(5));
-        c.range("Le taux d'hypothèque neuf (%)", self.hypotheque_neuf_rate_pct, z, dec!(5));
-        c.range("Le taux moyen du marché à 20 ans (%)", self.market_rate_20y_pct, z, dec!(15));
-        c.range("Le taux moyen du marché à 25 ans (%)", self.market_rate_25y_pct, z, dec!(15));
+        c.positive_max(
+            "Le plafond de prix BRS zone A (€ HT/m²)",
+            self.brs_price_cap_ht_m2_zone_a,
+            dec!(50000),
+        );
+        c.positive_max(
+            "Le plafond de prix BRS zone A bis (€ HT/m²)",
+            self.brs_price_cap_ht_m2_zone_abis,
+            dec!(50000),
+        );
+        c.range(
+            "Le montant max du Prêt Action Logement",
+            self.action_logement_max_eur,
+            z,
+            dec!(200000),
+        );
+        c.range(
+            "Le taux du Prêt Action Logement (%)",
+            self.action_logement_rate_pct,
+            z,
+            dec!(20),
+        );
+        c.range_int(
+            "La durée max du Prêt Action Logement (mois)",
+            self.action_logement_max_months as i64,
+            12,
+            300,
+        );
+        c.range(
+            "Le reste à vivre minimal 1 pers.",
+            self.min_reste_a_vivre_1p,
+            z,
+            dec!(100000),
+        );
+        c.range(
+            "Le reste à vivre par personne supplémentaire",
+            self.min_reste_a_vivre_extra_person,
+            z,
+            dec!(100000),
+        );
+        c.range(
+            "Le taux FMG Crédit Logement (%)",
+            self.credit_logement_fmg_rate_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "La part fixe FMG Crédit Logement",
+            self.credit_logement_fmg_fixed_eur,
+            z,
+            dec!(5000),
+        );
+        c.range(
+            "Le taux de restitution du FMG (%)",
+            self.credit_logement_refund_rate_pct,
+            z,
+            dec!(100),
+        );
+        c.range(
+            "La commission Classic (part fixe)",
+            self.credit_logement_classic_commission_fixed_eur,
+            z,
+            dec!(10000),
+        );
+        c.range(
+            "La commission Classic (%)",
+            self.credit_logement_classic_commission_rate_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "Le plafond de commission Classic",
+            self.credit_logement_classic_commission_cap_eur,
+            z,
+            dec!(10000),
+        );
+        c.range(
+            "La commission Initio (part fixe)",
+            self.credit_logement_initio_commission_fixed_eur,
+            z,
+            dec!(10000),
+        );
+        c.range(
+            "La commission Initio (%)",
+            self.credit_logement_initio_commission_rate_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "La part fixe de l'hypothèque",
+            self.hypotheque_fixed_eur,
+            z,
+            dec!(10000),
+        );
+        c.range(
+            "Le taux d'hypothèque ancien (%)",
+            self.hypotheque_ancien_rate_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "Le taux d'hypothèque neuf (%)",
+            self.hypotheque_neuf_rate_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "Le taux moyen du marché à 20 ans (%)",
+            self.market_rate_20y_pct,
+            z,
+            dec!(15),
+        );
+        c.range(
+            "Le taux moyen du marché à 25 ans (%)",
+            self.market_rate_25y_pct,
+            z,
+            dec!(15),
+        );
         if self.market_rate_source.chars().count() > 200 {
             c.0.push("La source des taux du marché dépasse 200 caractères.".to_string());
         }
@@ -473,7 +726,9 @@ impl Default for Baremes2026 {
             hypotheque_neuf_rate_pct: dec!(1.55),
             market_rate_20y_pct: dec!(3.54),
             market_rate_25y_pct: dec!(3.57),
-            market_rate_source: "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)".to_string(),
+            market_rate_source:
+                "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)"
+                    .to_string(),
         }
     }
 }
@@ -1088,7 +1343,11 @@ impl BankOffersBook {
         let z = Decimal::ZERO;
         let mut c = Checks(Vec::new());
         if self.offers.len() > Self::MAX_OFFERS {
-            return Err(format!("Trop d'offres ({} > {}).", self.offers.len(), Self::MAX_OFFERS));
+            return Err(format!(
+                "Trop d'offres ({} > {}).",
+                self.offers.len(),
+                Self::MAX_OFFERS
+            ));
         }
         if let Some(p) = self.principal_override_eur {
             c.range("Le capital comparé", p, dec!(1000), dec!(5_000_000));
@@ -1103,7 +1362,9 @@ impl BankOffersBook {
         for o in &self.offers {
             let id_ok = !o.id.is_empty()
                 && o.id.len() <= 40
-                && o.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                && o.id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
             if !id_ok {
                 return Err(format!("Identifiant d'offre invalide : « {} ».", o.id));
             }
@@ -1111,33 +1372,104 @@ impl BankOffersBook {
                 return Err(format!("Identifiant d'offre en double : « {} ».", o.id));
             }
             if o.bank_name.trim().is_empty() || o.bank_name.chars().count() > 80 {
-                return Err("Chaque offre doit porter un nom de banque (80 caractères au plus).".to_string());
+                return Err(
+                    "Chaque offre doit porter un nom de banque (80 caractères au plus)."
+                        .to_string(),
+                );
             }
             if o.notes.chars().count() > 1000 {
-                return Err(format!("Notes trop longues pour l'offre {} (1 000 caractères au plus).", o.bank_name));
+                return Err(format!(
+                    "Notes trop longues pour l'offre {} (1 000 caractères au plus).",
+                    o.bank_name
+                ));
             }
-            if has_forbidden_text_chars(&o.bank_name, false) || has_forbidden_text_chars(&o.notes, true) {
+            if has_forbidden_text_chars(&o.bank_name, false)
+                || has_forbidden_text_chars(&o.notes, true)
+            {
                 return Err("Le nom ou les notes d'une offre contiennent des caractères de contrôle ou d'inversion du sens d'écriture.".to_string());
             }
             if let Some(d) = o.offer_date.as_deref().filter(|d| !d.is_empty()) {
                 if NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
-                    return Err(format!("Date d'offre invalide pour {} : « {} ».", o.bank_name, d));
+                    return Err(format!(
+                        "Date d'offre invalide pour {} : « {} ».",
+                        o.bank_name, d
+                    ));
                 }
             }
             let n = &o.bank_name;
-            c.range(&format!("Le taux nominal ({n})"), o.nominal_rate_pct, z, dec!(20));
-            c.range_int(&format!("La durée ({n}, ans)"), o.duration_years as i64, 5, 30);
-            c.range(&format!("Le taux d'assurance ({n})"), o.insurance_rate_pct, z, dec!(3));
-            c.range(&format!("Les frais de dossier ({n})"), o.dossier_fees_eur, z, dec!(20000));
-            c.range(&format!("La garantie versée ({n})"), o.guarantee_upfront_eur, z, dec!(50000));
-            c.range(&format!("La garantie restituée ({n})"), o.guarantee_refund_eur, z, o.guarantee_upfront_eur.max(z));
-            c.range(&format!("Les honoraires de courtier ({n})"), o.broker_fees_eur, z, dec!(20000));
-            c.range(&format!("Le surcoût annuel de compte ({n})"), o.account_fees_annual_eur, z, dec!(2000));
-            c.range_int(&format!("La durée de domiciliation ({n}, ans)"), o.domiciliation_years as i64, 0, 10);
-            c.range(&format!("Le prêt complémentaire ({n})"), o.extra_loan_amount_eur, z, dec!(200000));
-            c.range(&format!("Le taux du prêt complémentaire ({n})"), o.extra_loan_rate_pct, z, dec!(20));
+            c.range(
+                &format!("Le taux nominal ({n})"),
+                o.nominal_rate_pct,
+                z,
+                dec!(20),
+            );
+            c.range_int(
+                &format!("La durée ({n}, ans)"),
+                o.duration_years as i64,
+                5,
+                30,
+            );
+            c.range(
+                &format!("Le taux d'assurance ({n})"),
+                o.insurance_rate_pct,
+                z,
+                dec!(3),
+            );
+            c.range(
+                &format!("Les frais de dossier ({n})"),
+                o.dossier_fees_eur,
+                z,
+                dec!(20000),
+            );
+            c.range(
+                &format!("La garantie versée ({n})"),
+                o.guarantee_upfront_eur,
+                z,
+                dec!(50000),
+            );
+            c.range(
+                &format!("La garantie restituée ({n})"),
+                o.guarantee_refund_eur,
+                z,
+                o.guarantee_upfront_eur.max(z),
+            );
+            c.range(
+                &format!("Les honoraires de courtier ({n})"),
+                o.broker_fees_eur,
+                z,
+                dec!(20000),
+            );
+            c.range(
+                &format!("Le surcoût annuel de compte ({n})"),
+                o.account_fees_annual_eur,
+                z,
+                dec!(2000),
+            );
+            c.range_int(
+                &format!("La durée de domiciliation ({n}, ans)"),
+                o.domiciliation_years as i64,
+                0,
+                10,
+            );
+            c.range(
+                &format!("Le prêt complémentaire ({n})"),
+                o.extra_loan_amount_eur,
+                z,
+                dec!(200000),
+            );
+            c.range(
+                &format!("Le taux du prêt complémentaire ({n})"),
+                o.extra_loan_rate_pct,
+                z,
+                dec!(20),
+            );
             if o.extra_loan_amount_eur > z {
-                c.range_int(&format!("La durée du prêt complémentaire ({n}, mois)"), o.extra_loan_months as i64, 12, 360);
+                c.range_int(
+                    &format!("La durée du prêt complémentaire ({n}, mois)"),
+                    o.extra_loan_months as i64,
+                    12,
+                    360,
+                );
             }
         }
         c.finish()
@@ -1381,7 +1713,10 @@ mod tests {
 
     #[test]
     fn free_text_fields_reject_control_and_bidi_override_characters() {
-        assert!(!has_forbidden_text_chars("Maxence Dupont-Élysée « T2 »", false));
+        assert!(!has_forbidden_text_chars(
+            "Maxence Dupont-Élysée « T2 »",
+            false
+        ));
         assert!(!has_forbidden_text_chars("ligne 1\nligne 2\ttab", true));
         assert!(has_forbidden_text_chars("ligne 1\nligne 2", false));
         assert!(has_forbidden_text_chars("nom\u{0}", true));
@@ -1395,21 +1730,42 @@ mod tests {
         b.market_rate_source = "source\u{0}".into();
         assert!(b.validate().is_err());
         let book = BankOffersBook {
-            offers: vec![BankOffer { id: "a".into(), bank_name: "Banque\u{202E}".into(), ..Default::default() }],
+            offers: vec![BankOffer {
+                id: "a".into(),
+                bank_name: "Banque\u{202E}".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         assert!(book.validate().is_err());
         let mut ok_notes = BankOffersBook {
-            offers: vec![BankOffer { id: "a".into(), bank_name: "Banque".into(), notes: "Taux 3,15 %\nfrais offerts".into(), ..Default::default() }],
+            offers: vec![BankOffer {
+                id: "a".into(),
+                bank_name: "Banque".into(),
+                notes: "Taux 3,15 %\nfrais offerts".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         assert!(ok_notes.validate().is_ok());
         ok_notes.offers[0].notes.push('\u{1b}');
         assert!(ok_notes.validate().is_err());
         let mut r = RoadmapProgress::default();
-        r.steps.insert("note".into(), RoadmapStepState { note: "rdv\nOK".into(), ..Default::default() });
+        r.steps.insert(
+            "note".into(),
+            RoadmapStepState {
+                note: "rdv\nOK".into(),
+                ..Default::default()
+            },
+        );
         assert!(r.validate().is_ok());
-        r.steps.insert("note2".into(), RoadmapStepState { note: "\u{202D}x".into(), ..Default::default() });
+        r.steps.insert(
+            "note2".into(),
+            RoadmapStepState {
+                note: "\u{202D}x".into(),
+                ..Default::default()
+            },
+        );
         assert!(r.validate().is_err());
     }
 

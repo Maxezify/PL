@@ -28,10 +28,14 @@ fn configure_connection(conn: &Connection) -> Result<()> {
 fn sync_listing_urls_tx(tx: &rusqlite::Transaction<'_>, listing: &Listing) -> Result<()> {
     let mut del_stmt = tx.prepare_cached("DELETE FROM listing_urls WHERE listing_id = ?1")?;
     del_stmt.execute(params![listing.id])?;
-    let mut ins_stmt = tx.prepare_cached(
-        "INSERT OR REPLACE INTO listing_urls (url, listing_id) VALUES (?1, ?2)",
-    )?;
-    if let Some(u) = listing.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let mut ins_stmt =
+        tx.prepare_cached("INSERT OR REPLACE INTO listing_urls (url, listing_id) VALUES (?1, ?2)")?;
+    if let Some(u) = listing
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         ins_stmt.execute(params![u, listing.id])?;
     }
     for alt in &listing.alternate_urls {
@@ -214,7 +218,10 @@ impl Storage {
             self.set_kv("weights", &ScoringWeights::default())?;
         }
         if self.get_kv::<String>("local_token")?.is_none() {
-            let token = format!("MI-{}", Uuid::new_v4().simple().to_string()[..16].to_uppercase());
+            let token = format!(
+                "MI-{}",
+                Uuid::new_v4().simple().to_string()[..16].to_uppercase()
+            );
             self.set_kv("local_token", &token)?;
         }
         let mut conn = self.lock_conn()?;
@@ -426,8 +433,8 @@ impl Storage {
             }
         }
         let conn = self.lock_conn()?;
-        let mut stmt =
-            conn.prepare_cached("SELECT payload_json FROM listings WHERE fingerprint = ?1 LIMIT 1")?;
+        let mut stmt = conn
+            .prepare_cached("SELECT payload_json FROM listings WHERE fingerprint = ?1 LIMIT 1")?;
         let raw: Option<String> = stmt
             .query_row(params![fingerprint], |row| row.get(0))
             .optional()?;
@@ -552,7 +559,8 @@ impl Storage {
     ) -> Result<Option<ChecklistItem>> {
         let conn = self.lock_conn()?;
         let raw: Option<String> = {
-            let mut stmt = conn.prepare_cached("SELECT payload_json FROM checklist WHERE id = ?1")?;
+            let mut stmt =
+                conn.prepare_cached("SELECT payload_json FROM checklist WHERE id = ?1")?;
             stmt.query_row(params![id], |row| row.get(0)).optional()?
         };
         let Some(s) = raw else {
@@ -571,7 +579,9 @@ impl Storage {
     /// Exporte l'intégralité des données utilisateur dans un instantané transactionnel cohérent.
     pub fn export_backup(&self) -> Result<BackupBundle> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction().context("Ouverture transaction export backup")?;
+        let tx = conn
+            .transaction()
+            .context("Ouverture transaction export backup")?;
 
         let read_kv = |tx: &rusqlite::Transaction<'_>, k: &str| -> Result<Option<String>> {
             let mut stmt = tx.prepare_cached("SELECT value_json FROM kv_store WHERE key = ?1")?;
@@ -665,7 +675,9 @@ impl Storage {
             bundle.schema_version
         );
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction().context("Ouverture transaction import backup")?;
+        let tx = conn
+            .transaction()
+            .context("Ouverture transaction import backup")?;
         let now = Utc::now().to_rfc3339();
 
         {
@@ -923,15 +935,30 @@ mod tests {
         let book = BankOffersBook {
             horizon_years: Some(8),
             offers: vec![
-                BankOffer { id: "lbp".into(), bank_name: "La Banque Postale".into(), is_reference: true, nominal_rate_pct: dec!(3.30), ..Default::default() },
-                BankOffer { id: "ce".into(), bank_name: "Caisse d'Épargne".into(), nominal_rate_pct: dec!(3.15), extra_loan_amount_eur: dec!(20000), extra_loan_months: 180, ..Default::default() },
+                BankOffer {
+                    id: "lbp".into(),
+                    bank_name: "La Banque Postale".into(),
+                    is_reference: true,
+                    nominal_rate_pct: dec!(3.30),
+                    ..Default::default()
+                },
+                BankOffer {
+                    id: "ce".into(),
+                    bank_name: "Caisse d'Épargne".into(),
+                    nominal_rate_pct: dec!(3.15),
+                    extra_loan_amount_eur: dec!(20000),
+                    extra_loan_months: 180,
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
         store1.save_bank_offers(&book).unwrap();
         let json = serde_json::to_string(&store1.export_backup().unwrap()).unwrap();
         let store2 = Storage::open_in_memory().unwrap();
-        store2.import_backup(&serde_json::from_str(&json).unwrap()).unwrap();
+        store2
+            .import_backup(&serde_json::from_str(&json).unwrap())
+            .unwrap();
         assert_eq!(store2.get_bank_offers().unwrap(), book);
     }
 }

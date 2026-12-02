@@ -1165,7 +1165,10 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
         "le-vert-de-maisons" => ("alfortville", &["AD08FR36676", "AD08FR36696"]),
         "creteil-lechat" => ("creteil", &["AD08FR36687"]),
         "champigny-centre" => ("champigny-sur-marne", &["AD08FR36682"]),
-        "villiers-champigny-bry" => ("villiers-sur-marne", &["AD08FR36719", "AD08FR36682", "AD08FR36680"]),
+        "villiers-champigny-bry" => (
+            "villiers-sur-marne",
+            &["AD08FR36719", "AD08FR36682", "AD08FR36680"],
+        ),
 
         // GPE Ligne 15 Est (jusqu'à Rosny)
         "nogent-le-perreux" => ("le-perreux-sur-marne", &["AD08FR36704", "AD08FR36699"]),

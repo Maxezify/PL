@@ -4,8 +4,9 @@ pub mod stations;
 use anyhow::Result;
 use geo::{Contains, Point};
 use geojson::GeoJson;
-use maxence_immo_domain::{fr_num, 
-    AdemeCandidate, AddressConfidence, CoordWgs84, GeoResolution, IngestListingPayload, Station,
+use maxence_immo_domain::{
+    fr_num, AddressConfidence, AdemeCandidate, CoordWgs84, GeoResolution, IngestListingPayload,
+    Station,
 };
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -229,7 +230,11 @@ pub struct GeocodeHit {
 }
 
 /// API IGN Géoplateforme — Géocodage Base Adresse Nationale (BAN).
-pub async fn geocode_ban(client: &Client, query: &str, postal_code: Option<&str>) -> Option<GeocodeHit> {
+pub async fn geocode_ban(
+    client: &Client,
+    query: &str,
+    postal_code: Option<&str>,
+) -> Option<GeocodeHit> {
     let mut url = format!(
         "https://data.geopf.fr/geocodage/search/?q={}&limit=1",
         urlencoding::encode(query)
@@ -319,7 +324,9 @@ pub fn parse_heating_profile(
     let energy = if combined.contains("pompe à chaleur")
         || combined.contains("pompe a chaleur")
         || combined.contains("thermodynamique")
-        || combined.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "pac")
+        || combined
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "pac")
     {
         Some(HeatingEnergy::PompeAChaleur)
     } else if combined.contains("urbain")
@@ -336,7 +343,8 @@ pub fn parse_heating_profile(
         || combined.contains("butane")
     {
         Some(HeatingEnergy::Gaz)
-    } else if combined.contains("fioul") || combined.contains("fuel") || combined.contains("mazout") {
+    } else if combined.contains("fioul") || combined.contains("fuel") || combined.contains("mazout")
+    {
         Some(HeatingEnergy::Fioul)
     } else if combined.contains("bois")
         || combined.contains("granul")
@@ -495,7 +503,8 @@ pub fn score_ademe_candidate(
     // 2. Croisement système de chauffage (énergie + mode individuel/collectif)
     if let Some(listing_heat) = params.heating_type.filter(|s| !s.trim().is_empty()) {
         let (l_mode, l_energy) = parse_heating_profile(Some(listing_heat), None, None);
-        let (c_mode, c_energy) = parse_heating_profile(cand_heat_mode, cand_heat_energy, cand_heat_gen);
+        let (c_mode, c_energy) =
+            parse_heating_profile(cand_heat_mode, cand_heat_energy, cand_heat_gen);
 
         if let (Some(le), Some(ce)) = (l_energy, c_energy) {
             if le == ce {
@@ -538,7 +547,10 @@ pub fn score_ademe_candidate(
     }
 
     // 3. Étage (uniquement si ADEME fournit un étage strictement > 0, car ADEME laisse souvent 0 par défaut)
-    if let (Some(lf), Some(cf)) = (params.floor.and_then(parse_positive_floor_number), cand_floor_num.filter(|&n| n > 0)) {
+    if let (Some(lf), Some(cf)) = (
+        params.floor.and_then(parse_positive_floor_number),
+        cand_floor_num.filter(|&n| n > 0),
+    ) {
         if lf == cf {
             score += 8;
             reasons.push(format!("Étage {} ✓", cf));
@@ -584,7 +596,10 @@ pub async fn search_ademe_dpe_candidates(
         if params.surface_m2 > 10.0 {
             let s_min = (params.surface_m2 - 1.5).max(10.0);
             let s_max = params.surface_m2 + 1.5;
-            qs_parts.push(format!("surface_habitable_logement:[{:.1} TO {:.1}]", s_min, s_max));
+            qs_parts.push(format!(
+                "surface_habitable_logement:[{:.1} TO {:.1}]",
+                s_min, s_max
+            ));
         }
         if let Some(letter) = params.dpe_letter.filter(|l| l.len() == 1) {
             qs_parts.push(format!("etiquette_dpe:{}", letter.to_uppercase()));
@@ -639,7 +654,10 @@ pub async fn search_ademe_dpe_candidates(
         if parts.len() != 2 {
             continue;
         }
-        let (Ok(lat), Ok(lon)) = (parts[0].trim().parse::<f64>(), parts[1].trim().parse::<f64>()) else {
+        let (Ok(lat), Ok(lon)) = (
+            parts[0].trim().parse::<f64>(),
+            parts[1].trim().parse::<f64>(),
+        ) else {
             continue;
         };
         let coord = CoordWgs84 { lat, lon };
@@ -653,7 +671,10 @@ pub async fn search_ademe_dpe_candidates(
             .and_then(|v| v.as_f64());
         let cand_year = row
             .get("annee_construction")
-            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            })
             .and_then(|y| u16::try_from(y).ok())
             .filter(|&y| (1600..=2035).contains(&y));
         let cand_period = row
@@ -674,10 +695,14 @@ pub async fn search_ademe_dpe_candidates(
         let cand_heat_gen = row
             .get("type_generateur_chauffage_principal")
             .and_then(|v| v.as_str());
-        let cand_floor_str = row
-            .get("numero_etage_appartement")
-            .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())));
-        let cand_floor_num = cand_floor_str.as_deref().and_then(parse_positive_floor_number);
+        let cand_floor_str = row.get("numero_etage_appartement").and_then(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        });
+        let cand_floor_num = cand_floor_str
+            .as_deref()
+            .and_then(parse_positive_floor_number);
 
         let (match_score_pct, match_reasons) = score_ademe_candidate(
             params,
@@ -749,7 +774,9 @@ pub async fn search_ademe_dpe_candidates(
     // Élimine les candidats clairement contredits par l'année de construction ou le chauffage quand de meilleurs candidats existent
     if let Some(best_score) = out.first().map(|c| c.match_score_pct) {
         if best_score >= 60 {
-            out.retain(|c| c.match_score_pct >= 45 || best_score.saturating_sub(c.match_score_pct) < 20);
+            out.retain(|c| {
+                c.match_score_pct >= 45 || best_score.saturating_sub(c.match_score_pct) < 20
+            });
         }
     }
     out.truncate(8);
@@ -794,7 +821,10 @@ pub async fn check_georisques_flood(client: &Client, coord: CoordWgs84) -> (bool
     }
 
     if risks.is_empty() {
-        (false, Some("Aucun risque majeur remonté sur Géorisques.".to_string()))
+        (
+            false,
+            Some("Aucun risque majeur remonté sur Géorisques.".to_string()),
+        )
     } else {
         (flood, Some(risks.join(" · ")))
     }
@@ -809,7 +839,11 @@ pub async fn resolve_listing_geo(
     max_walk_minutes: u8,
 ) -> GeoResolution {
     // Niveau 1 : Coordonnées exactes ou adresse complète explicite ou numéro DPE 13 chiffres
-    if let Some(dpe_num) = payload.dpe_number.as_deref().filter(|s| s.trim().len() >= 10) {
+    if let Some(dpe_num) = payload
+        .dpe_number
+        .as_deref()
+        .filter(|s| s.trim().len() >= 10)
+    {
         let params = AdemeQueryParams {
             dpe_number: Some(dpe_num),
             postal_code: &payload.postal_code,
@@ -827,7 +861,10 @@ pub async fn resolve_listing_geo(
             return build_resolved_geo(
                 client,
                 AddressConfidence::Exact,
-                format!("Adresse officielle confirmée par n° DPE {}", best.numero_dpe),
+                format!(
+                    "Adresse officielle confirmée par n° DPE {}",
+                    best.numero_dpe
+                ),
                 Some(best.address_ban.clone()),
                 best.coord,
                 cands,
@@ -839,8 +876,17 @@ pub async fn resolve_listing_geo(
         }
     }
 
-    if let Some(addr) = payload.raw_address.as_deref().filter(|s| s.trim().len() >= 6) {
-        let query = format!("{} {} {}", addr.trim(), payload.postal_code, payload.commune);
+    if let Some(addr) = payload
+        .raw_address
+        .as_deref()
+        .filter(|s| s.trim().len() >= 6)
+    {
+        let query = format!(
+            "{} {} {}",
+            addr.trim(),
+            payload.postal_code,
+            payload.commune
+        );
         if let Some(hit) = geocode_ban(client, &query, Some(&payload.postal_code)).await {
             if hit.result_type == "housenumber" || hit.result_type == "street" {
                 let conf = if hit.result_type == "housenumber" {
@@ -922,7 +968,8 @@ pub async fn resolve_listing_geo(
                     let dist = haversine_meters(approx_c, c.coord);
                     if dist <= 500.0 {
                         c.match_score_pct = c.match_score_pct.saturating_add(8).min(99);
-                        c.match_reasons.push("Dans le cercle portail ≤500 m ✓".to_string());
+                        c.match_reasons
+                            .push("Dans le cercle portail ≤500 m ✓".to_string());
                     }
                 }
                 cands.sort_by_key(|a| std::cmp::Reverse(a.match_score_pct));
@@ -974,7 +1021,11 @@ pub async fn resolve_listing_geo(
                 fr_num(if min_w.is_finite() { min_w } else { 0.0 }, 0),
                 fr_num(max_w, 0)
             ),
-            Some(format!("{} (+ {} autres candidats)", best.address_ban, cands.len() - 1)),
+            Some(format!(
+                "{} (+ {} autres candidats)",
+                best.address_ban,
+                cands.len() - 1
+            )),
             best.coord,
             cands,
             stations,
@@ -1007,8 +1058,13 @@ pub async fn resolve_listing_geo(
         let nearest = find_nearest_station(approx_c, stations);
         return GeoResolution {
             confidence: AddressConfidence::Approximate,
-            confidence_label: "Zone approximative portail (cercle non exact) — adresse ou n° DPE à demander".to_string(),
-            resolved_address: Some(format!("{} ({}) — zone approximative portail", payload.commune, payload.postal_code)),
+            confidence_label:
+                "Zone approximative portail (cercle non exact) — adresse ou n° DPE à demander"
+                    .to_string(),
+            resolved_address: Some(format!(
+                "{} ({}) — zone approximative portail",
+                payload.commune, payload.postal_code
+            )),
             coord: Some(approx_c),
             nearest_station_id: nearest.map(|(s, _)| s.id.clone()),
             nearest_station_name: nearest.map(|(s, _)| s.name.clone()),
@@ -1033,8 +1089,13 @@ pub async fn resolve_listing_geo(
         let nearest = find_nearest_station(hit.coord, stations);
         return GeoResolution {
             confidence: AddressConfidence::Approximate,
-            confidence_label: "Zone communale approximative — adresse exacte ou n° DPE à demander à l'agence".to_string(),
-            resolved_address: Some(format!("{} ({}) — adresse exacte masquée", payload.commune, payload.postal_code)),
+            confidence_label:
+                "Zone communale approximative — adresse exacte ou n° DPE à demander à l'agence"
+                    .to_string(),
+            resolved_address: Some(format!(
+                "{} ({}) — adresse exacte masquée",
+                payload.commune, payload.postal_code
+            )),
             coord: Some(hit.coord),
             nearest_station_id: nearest.map(|(s, _)| s.id.clone()),
             nearest_station_name: nearest.map(|(s, _)| s.name.clone()),
@@ -1216,30 +1277,63 @@ mod tests {
         assert!(interchanges.contains(&"saint-maur-creteil"));
         assert!(interchanges.contains(&"noisy-champs"));
         assert!(!st.iter().any(|s| s.id == "nation"));
-        assert!(!st.iter().any(|s| s.id == "bondy" || s.id == "sevran-livry" || s.id == "clichy-montfermeil"));
-        assert!(st.iter().any(|s| s.id == "porte-de-vincennes" && s.lines.contains(&"M1".to_string())));
-        assert!(st.iter().any(|s| s.id == "porte-de-montreuil" && s.lines.contains(&"M9".to_string())));
-        assert!(st.iter().any(|s| s.id == "porte-des-lilas" && s.lines.contains(&"M11".to_string())));
-        assert!(st.iter().any(|s| s.id == "rosny-bois-perrier" && s.lines.contains(&"M11".to_string()) && s.lines.contains(&"M15 Est".to_string())));
+        assert!(!st
+            .iter()
+            .any(|s| s.id == "bondy" || s.id == "sevran-livry" || s.id == "clichy-montfermeil"));
+        assert!(st
+            .iter()
+            .any(|s| s.id == "porte-de-vincennes" && s.lines.contains(&"M1".to_string())));
+        assert!(st
+            .iter()
+            .any(|s| s.id == "porte-de-montreuil" && s.lines.contains(&"M9".to_string())));
+        assert!(st
+            .iter()
+            .any(|s| s.id == "porte-des-lilas" && s.lines.contains(&"M11".to_string())));
+        assert!(st.iter().any(|s| s.id == "rosny-bois-perrier"
+            && s.lines.contains(&"M11".to_string())
+            && s.lines.contains(&"M15 Est".to_string())));
         assert!(!st.iter().any(|s| s.id == "chelles"));
         assert!(st.iter().any(|s| s.id == "villejuif-gustave-roussy"
             && s.lines.contains(&"M14".to_string())
             && s.lines.contains(&"M15 Sud".to_string())
             && s.has_gpe));
-        assert!(st.iter().any(|s| s.id == "villejuif-louis-aragon" && s.lines.contains(&"M7".to_string())));
-        for id in ["maison-blanche", "hopital-bicetre", "lhay-les-roses", "chevilly-larue", "thiais-orly"] {
-            assert!(st.iter().any(|s| s.id == id && s.lines.contains(&"M14".to_string())), "{} absente", id);
+        assert!(st
+            .iter()
+            .any(|s| s.id == "villejuif-louis-aragon" && s.lines.contains(&"M7".to_string())));
+        for id in [
+            "maison-blanche",
+            "hopital-bicetre",
+            "lhay-les-roses",
+            "chevilly-larue",
+            "thiais-orly",
+        ] {
+            assert!(
+                st.iter()
+                    .any(|s| s.id == id && s.lines.contains(&"M14".to_string())),
+                "{} absente",
+                id
+            );
         }
-        assert!(st.iter().any(|s| s.id == "charenton-ecoles" && s.lines.contains(&"M8".to_string())));
-        assert!(st.iter().any(|s| s.id == "creteil-lechat" && s.lines.contains(&"M8".to_string()) && s.lines.contains(&"M15 Sud".to_string())));
+        assert!(st
+            .iter()
+            .any(|s| s.id == "charenton-ecoles" && s.lines.contains(&"M8".to_string())));
+        assert!(st.iter().any(|s| s.id == "creteil-lechat"
+            && s.lines.contains(&"M8".to_string())
+            && s.lines.contains(&"M15 Sud".to_string())));
     }
 
     #[test]
     fn fallback_polygon_contains_center_and_excludes_far_point() {
-        let center = CoordWgs84 { lat: 48.8542, lon: 2.4892 };
+        let center = CoordWgs84 {
+            lat: 48.8542,
+            lon: 2.4892,
+        };
         let poly = fallback_isochrone_polygon(center, 680.0);
         assert!(point_in_isochrone(center, &poly));
-        let far = CoordWgs84 { lat: 48.8700, lon: 2.5200 };
+        let far = CoordWgs84 {
+            lat: 48.8700,
+            lon: 2.5200,
+        };
         assert!(!point_in_isochrone(far, &poly));
     }
 
@@ -1298,7 +1392,10 @@ mod tests {
         );
         assert_eq!(
             parse_heating_profile(Some("individuel"), Some("Électricité"), None),
-            (Some(HeatingMode::Individuel), Some(HeatingEnergy::Electricite))
+            (
+                Some(HeatingMode::Individuel),
+                Some(HeatingEnergy::Electricite)
+            )
         );
 
         let params = AdemeQueryParams {
@@ -1340,7 +1437,12 @@ mod tests {
             Some(1),
         );
 
-        assert!(good_score >= 90, "good_score={} reasons={:?}", good_score, good_reasons);
+        assert!(
+            good_score >= 90,
+            "good_score={} reasons={:?}",
+            good_score,
+            good_reasons
+        );
         assert!(bad_score <= 45, "bad_score={}", bad_score);
         assert!(good_score >= bad_score + 40);
     }

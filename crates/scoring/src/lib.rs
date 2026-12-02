@@ -1,13 +1,18 @@
-use maxence_immo_domain::{fr_dec, fr_num, 
-    AddressConfidence, BorrowerProfile, EnvelopeKind, FinancingEnvelope, FloodRiskLevel,
-    IngestListingPayload, Listing, ListingScore, PropertyFinancingPlan, ScoringWeights, Station,
-    StationHorizon, StationOpportunity,
+use maxence_immo_domain::{
+    fr_dec, fr_num, AddressConfidence, BorrowerProfile, EnvelopeKind, FinancingEnvelope,
+    FloodRiskLevel, IngestListingPayload, Listing, ListingScore, PropertyFinancingPlan,
+    ScoringWeights, Station, StationHorizon, StationOpportunity,
 };
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 /// Génère une empreinte discriminative pour indexer un bien (code postal, surface exacte au dixième, pièces, DPE, tranche de prix).
-pub fn compute_dedup_fingerprint(postal_code: &str, surface_m2: f64, rooms: Option<u8>, dpe: Option<&str>) -> String {
+pub fn compute_dedup_fingerprint(
+    postal_code: &str,
+    surface_m2: f64,
+    rooms: Option<u8>,
+    dpe: Option<&str>,
+) -> String {
     let cp = postal_code.trim();
     let surf_tenths = (surface_m2 * 10.0).round() as i32;
     let r = rooms.unwrap_or(2);
@@ -188,8 +193,16 @@ fn addresses_match(a: Option<&str>, b: Option<&str>, commune_a: &str, commune_b:
 pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) -> bool {
     // 1. Numéro DPE ADEME (13 caractères) identique = même logement à 100 %
     if let (Some(a), Some(b)) = (
-        existing.dpe_number.as_deref().map(str::trim).filter(|s| s.len() >= 10),
-        incoming.dpe_number.as_deref().map(str::trim).filter(|s| s.len() >= 10),
+        existing
+            .dpe_number
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.len() >= 10),
+        incoming
+            .dpe_number
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.len() >= 10),
     ) {
         if a.eq_ignore_ascii_case(b) {
             return true;
@@ -278,9 +291,7 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
     };
 
     let kwh_exact = match (existing.dpe_kwh, incoming.dpe_kwh) {
-        (Some(ka), Some(kb)) => {
-            (ka - kb).abs() <= 3.0
-        }
+        (Some(ka), Some(kb)) => (ka - kb).abs() <= 3.0,
         _ => false,
     };
     let addr_match = addresses_match(
@@ -310,9 +321,16 @@ fn contains_apartment_code(text: &str, code: &str) -> bool {
         if *w != code {
             continue;
         }
-        let prev = i.checked_sub(1).and_then(|idx| words.get(idx)).copied().unwrap_or("");
+        let prev = i
+            .checked_sub(1)
+            .and_then(|idx| words.get(idx))
+            .copied()
+            .unwrap_or("");
         let next = words.get(i + 1).copied().unwrap_or("");
-        if matches!(prev, "livraison" | "tram" | "tramway" | "ligne" | "trimestre") {
+        if matches!(
+            prev,
+            "livraison" | "tram" | "tramway" | "ligne" | "trimestre"
+        ) {
             continue;
         }
         if next.len() == 4 && next.starts_with("20") && next.chars().all(|c| c.is_ascii_digit()) {
@@ -347,17 +365,26 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
             return (false, "0 chambre déclarée (studio / T1).".to_string());
         }
         if beds == 1 {
-            return (true, "1 chambre confirmée dans l'annonce (≥ 1 ch. ✓).".to_string());
+            return (
+                true,
+                "1 chambre confirmée dans l'annonce (≥ 1 ch. ✓).".to_string(),
+            );
         }
         return (
             true,
-            format!("{} chambres confirmées (critère ≥ 1 chambre respecté ✓).", beds),
+            format!(
+                "{} chambres confirmées (critère ≥ 1 chambre respecté ✓).",
+                beds
+            ),
         );
     }
 
     if let Some(rooms) = payload.rooms {
         if rooms == 1 {
-            return (false, "1 pièce (studio) — pas de chambre séparée.".to_string());
+            return (
+                false,
+                "1 pièce (studio) — pas de chambre séparée.".to_string(),
+            );
         }
         if rooms == 2 {
             if text.contains("double séjour") && !text.contains("chambre") {
@@ -366,12 +393,18 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
                     "2 pièces décrit comme double séjour sans chambre mentionnée.".to_string(),
                 );
             }
-            return (true, "T2 (2 pièces) compatible critère ≥ 1 chambre.".to_string());
+            return (
+                true,
+                "T2 (2 pièces) compatible critère ≥ 1 chambre.".to_string(),
+            );
         }
         if rooms >= 3 {
             return (
                 true,
-                format!("T{} ({} pièces) compatible critère ≥ 1 chambre.", rooms, rooms),
+                format!(
+                    "T{} ({} pièces) compatible critère ≥ 1 chambre.",
+                    rooms, rooms
+                ),
             );
         }
     }
@@ -386,7 +419,10 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
         || contains_apartment_code(&text, "t3")
         || contains_apartment_code(&text, "f3")
     {
-        (true, "≥ 1 chambre (T2/T3+) détecté dans la description.".to_string())
+        (
+            true,
+            "≥ 1 chambre (T2/T3+) détecté dans la description.".to_string(),
+        )
     } else if text.contains("studio") || contains_apartment_code(&text, "t1") {
         (false, "Studio / T1 détecté.".to_string())
     } else {
@@ -396,7 +432,6 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
         )
     }
 }
-
 
 /// Prime de prix du neuf sur l'ancien local, à TVA 20 % (DVF 2024-2025 : VEFA ≈ 1,35 × ancien autour des
 /// gares du référentiel, dont ≈ 5 % de parking vendu avec le logement). Vérifiée contre les données générées
@@ -457,7 +492,11 @@ pub fn rank_stations_for_profile(
     let mut out = Vec::with_capacity(stations.len());
 
     for st in stations {
-        let m2_price = st.median_t2_price_per_m2.to_f64().unwrap_or(5000.0).max(1500.0);
+        let m2_price = st
+            .median_t2_price_per_m2
+            .to_f64()
+            .unwrap_or(5000.0)
+            .max(1500.0);
         // Neuf classique : +30 % sur l'ancien local (DVF 2024-2025 : VEFA ≈ 1,35 × ancien, dont ≈ 5 % de parking
         // vendu avec le logement) ; TVA 5,5 % au lieu de 20 % : même prix hors taxes × 1,055 / 1,20 ; BRS ≈ -28 %.
         let neuf_m2_price = if st.has_anru_tva55_or_brs && budget_tva55.is_some() {
@@ -502,7 +541,9 @@ pub fn rank_stations_for_profile(
             33.0
         } else if st.has_rer_a {
             29.0
-        } else if has_metro_est || (st.horizon == StationHorizon::Automne2027 && st.has_existing_rail_today) {
+        } else if has_metro_est
+            || (st.horizon == StationHorizon::Automne2027 && st.has_existing_rail_today)
+        {
             28.0
         } else if st.horizon == StationHorizon::Automne2027 {
             24.0
@@ -584,10 +625,16 @@ pub fn rank_stations_for_profile(
             ));
         }
         if acc_ancien {
-            highlights.push(format!("~{} m² achetables dans l'ancien", fr_num(buyable_ancien, 0)));
+            highlights.push(format!(
+                "~{} m² achetables dans l'ancien",
+                fr_num(buyable_ancien, 0)
+            ));
         }
         if acc_neuf {
-            highlights.push(format!("~{} m² achetables dans le neuf + PTZ", fr_num(buyable_neuf, 0)));
+            highlights.push(format!(
+                "~{} m² achetables dans le neuf + PTZ",
+                fr_num(buyable_neuf, 0)
+            ));
         }
         if let Some(m_brs) = buyable_brs.filter(|&m| m >= min_m2) {
             highlights.push(format!("~{} m² accessibles en BRS", fr_num(m_brs, 0)));
@@ -597,7 +644,8 @@ pub fn rank_stations_for_profile(
         if !acc_ancien && !acc_neuf && !acc_brs {
             cautions.push(format!(
                 "Marché tendu pour le budget actuel (surface médiane estimée {} m² < {} m²).",
-                fr_num(best_m2, 0), fr_num(min_m2, 0)
+                fr_num(best_m2, 0),
+                fr_num(min_m2, 0)
             ));
         }
         if st.flood_risk == FloodRiskLevel::EleveMarneSeine {
@@ -693,38 +741,51 @@ pub fn score_listing(
                 strengths.push(format!(
                     "À {} min à pied réels de {}",
                     fr_num(mins, 0),
-                    listing.geo.nearest_station_name.as_deref().unwrap_or("la gare")
+                    listing
+                        .geo
+                        .nearest_station_name
+                        .as_deref()
+                        .unwrap_or("la gare")
                 ));
                 98.0
             } else if mins <= 8.0 {
                 strengths.push(format!(
                     "À {} min à pied de {}",
                     fr_num(mins, 0),
-                    listing.geo.nearest_station_name.as_deref().unwrap_or("la gare")
+                    listing
+                        .geo
+                        .nearest_station_name
+                        .as_deref()
+                        .unwrap_or("la gare")
                 ));
                 88.0
             } else if mins <= profile.max_walk_minutes as f64 {
                 strengths.push(format!(
                     "Dans la limite des {} min ({} min à pied)",
-                    profile.max_walk_minutes, fr_num(mins, 0)
+                    profile.max_walk_minutes,
+                    fr_num(mins, 0)
                 ));
                 76.0
             } else if mins <= (profile.max_walk_minutes as f64) + 3.0 {
                 warnings.push(format!(
                     "Légèrement au-delà des {} min ({} min à pied estimés).",
-                    profile.max_walk_minutes, fr_num(mins, 1)
+                    profile.max_walk_minutes,
+                    fr_num(mins, 1)
                 ));
                 45.0
             } else {
                 warnings.push(format!(
                     "Hors critère ≤ {} min ({} min à pied de la gare la plus proche).",
-                    profile.max_walk_minutes, fr_num(mins, 0)
+                    profile.max_walk_minutes,
+                    fr_num(mins, 0)
                 ));
                 15.0
             }
         }
         None => {
-            if let (Some(min_w), Some(max_w)) = (listing.geo.walk_minutes_min, listing.geo.walk_minutes_max) {
+            if let (Some(min_w), Some(max_w)) =
+                (listing.geo.walk_minutes_min, listing.geo.walk_minutes_max)
+            {
                 phone_questions.push(
                     "Quelle est l'adresse exacte parmi les candidats DPE ADEME pour confirmer le temps de marche ?".to_string()
                 );
@@ -732,24 +793,32 @@ pub fn score_listing(
                 if max_w <= max_ok {
                     strengths.push(format!(
                         "Tous les candidats DPE sont entre {} et {} min à pied (≤ {} min)",
-                        fr_num(min_w, 0), fr_num(max_w, 0), profile.max_walk_minutes
+                        fr_num(min_w, 0),
+                        fr_num(max_w, 0),
+                        profile.max_walk_minutes
                     ));
                     80.0
                 } else if min_w <= max_ok {
                     warnings.push(format!(
                         "Fourchette estimée entre {} et {} min à pied : confirmer la rue exacte.",
-                        fr_num(min_w, 0), fr_num(max_w, 0)
+                        fr_num(min_w, 0),
+                        fr_num(max_w, 0)
                     ));
                     58.0
                 } else {
                     warnings.push(format!(
                         "Candidats DPE estimés entre {} et {} min (> {} min).",
-                        fr_num(min_w, 0), fr_num(max_w, 0), profile.max_walk_minutes
+                        fr_num(min_w, 0),
+                        fr_num(max_w, 0),
+                        profile.max_walk_minutes
                     ));
                     25.0
                 }
             } else {
-                warnings.push("Temps de marche exact non confirmé (adresse masquée dans l'annonce).".to_string());
+                warnings.push(
+                    "Temps de marche exact non confirmé (adresse masquée dans l'annonce)."
+                        .to_string(),
+                );
                 phone_questions.push(
                     "Quelle est la rue exacte (ou le numéro DPE à 13 chiffres) pour vérifier le temps de marche réel ?".to_string()
                 );
@@ -767,7 +836,9 @@ pub fn score_listing(
             if p.financeable && effort <= 32.0 {
                 strengths.push(format!(
                     "Confortablement finançable (HCSF {} % · tout compris {} €/mois soit {} %)",
-                    fr_num(hcsf, 1), fr_dec(p.total_monthly_housing_cost, 0), fr_num(effort, 1)
+                    fr_num(hcsf, 1),
+                    fr_dec(p.total_monthly_housing_cost, 0),
+                    fr_num(effort, 1)
                 ));
                 96.0
             } else if p.financeable && effort <= 35.5 {
@@ -812,7 +883,8 @@ pub fn score_listing(
             } else {
                 warnings.push(format!(
                     "Hors capacité HCSF ({} % banque · {} % tout compris).",
-                    fr_num(hcsf, 1), fr_num(effort, 1)
+                    fr_num(hcsf, 1),
+                    fr_num(effort, 1)
                 ));
                 12.0
             }
@@ -824,18 +896,30 @@ pub fn score_listing(
     let dvf_raw: f64 = match listing.dvf_diff_pct {
         Some(diff) => {
             if diff <= -10.0 {
-                strengths.push(format!("Décote attractive : {} % sous le prix médian DVF local", fr_num(diff, 1)));
+                strengths.push(format!(
+                    "Décote attractive : {} % sous le prix médian DVF local",
+                    fr_num(diff, 1)
+                ));
                 96.0
             } else if diff <= -3.0 {
-                strengths.push(format!("Bien positionné : {} % sous la médiane DVF locale", fr_num(diff, 1)));
+                strengths.push(format!(
+                    "Bien positionné : {} % sous la médiane DVF locale",
+                    fr_num(diff, 1)
+                ));
                 85.0
             } else if diff <= 6.0 {
                 72.0
             } else if diff <= 15.0 {
-                warnings.push(format!("Prix affiché +{} % au-dessus du DVF local : marge de négociation à tester.", fr_num(diff, 1)));
+                warnings.push(format!(
+                    "Prix affiché +{} % au-dessus du DVF local : marge de négociation à tester.",
+                    fr_num(diff, 1)
+                ));
                 50.0
             } else {
-                warnings.push(format!("Bien nettement surcoté (+{} % vs DVF local).", fr_num(diff, 1)));
+                warnings.push(format!(
+                    "Bien nettement surcoté (+{} % vs DVF local).",
+                    fr_num(diff, 1)
+                ));
                 22.0
             }
         }
@@ -850,14 +934,18 @@ pub fn score_listing(
     }
     if listing.surface_m2 >= 42.0 {
         quality_raw += 14.0;
-        strengths.push(format!("Belle surface T2 ({} m²)", fr_num(listing.surface_m2, 0)));
+        strengths.push(format!(
+            "Belle surface T2 ({} m²)",
+            fr_num(listing.surface_m2, 0)
+        ));
     } else if listing.surface_m2 >= profile.min_surface_m2 {
         quality_raw += 6.0;
     } else {
         quality_raw -= 18.0;
         warnings.push(format!(
             "Surface ({} m²) inférieure à votre cible ({} m²).",
-            fr_num(listing.surface_m2, 0), fr_num(profile.min_surface_m2, 0)
+            fr_num(listing.surface_m2, 0),
+            fr_num(profile.min_surface_m2, 0)
         ));
     }
     if listing.has_balcony_or_terrace {
@@ -870,7 +958,10 @@ pub fn score_listing(
     match listing.dpe_letter.as_deref() {
         Some("A") | Some("B") | Some("C") => {
             quality_raw += 10.0;
-            strengths.push(format!("Bon DPE ({})", listing.dpe_letter.as_deref().unwrap_or("")));
+            strengths.push(format!(
+                "Bon DPE ({})",
+                listing.dpe_letter.as_deref().unwrap_or("")
+            ));
         }
         Some("D") => quality_raw += 3.0,
         Some("E") => {
@@ -879,19 +970,29 @@ pub fn score_listing(
         }
         Some("F") | Some("G") => {
             quality_raw -= if profile.penalize_dpe_fg { 26.0 } else { 12.0 };
-            warnings.push("Passoire thermique (DPE F/G) : travaux énergétiques à chiffrer et négocier.".to_string());
+            warnings.push(
+                "Passoire thermique (DPE F/G) : travaux énergétiques à chiffrer et négocier."
+                    .to_string(),
+            );
         }
         _ => {
-            phone_questions.push("Quelle est l'étiquette DPE officielle et sa date de réalisation ?".to_string());
+            phone_questions.push(
+                "Quelle est l'étiquette DPE officielle et sa date de réalisation ?".to_string(),
+            );
         }
     }
-    if let (Some(lo), Some(hi)) = (listing.annual_energy_cost_min, listing.annual_energy_cost_max) {
+    if let (Some(lo), Some(hi)) = (
+        listing.annual_energy_cost_min,
+        listing.annual_energy_cost_max,
+    ) {
         let avg = ((lo + hi).to_f64().unwrap_or(0.0)) / 2.0;
         if avg > 0.0 && avg <= 750.0 {
             quality_raw += 4.0;
             strengths.push(format!(
                 "Facture énergétique DPE maîtrisée ({}–{} €/an, soit ~{} €/mois)",
-                fr_dec(lo, 0), fr_dec(hi, 0), fr_num(avg / 12.0, 0)
+                fr_dec(lo, 0),
+                fr_dec(hi, 0),
+                fr_num(avg / 12.0, 0)
             ));
         } else if avg >= 1300.0 {
             quality_raw -= 5.0;
@@ -927,7 +1028,8 @@ pub fn score_listing(
                     cond
                 ));
                 phone_questions.push(
-                    "Quels postes de rafraîchissement sont à prévoir dans le logement ?".to_string(),
+                    "Quels postes de rafraîchissement sont à prévoir dans le logement ?"
+                        .to_string(),
                 );
             }
             _ => {
@@ -951,8 +1053,10 @@ pub fn score_listing(
     let mut risk_raw: f64 = 90.0 - condition_risk_malus;
     if listing.geo.georisques_flood_alert {
         risk_raw -= 35.0;
-        warnings.push("Vigilance PPRI inondation (Marne/Seine) détectée sur le secteur.".to_string());
-        phone_questions.push("L'immeuble ou la cave sont-ils situés en zone inondable PPRI ?".to_string());
+        warnings
+            .push("Vigilance PPRI inondation (Marne/Seine) détectée sur le secteur.".to_string());
+        phone_questions
+            .push("L'immeuble ou la cave sont-ils situés en zone inondable PPRI ?".to_string());
     }
     match listing.geo.confidence {
         AddressConfidence::Exact => {}
@@ -960,16 +1064,22 @@ pub fn score_listing(
         AddressConfidence::MultipleCandidates => risk_raw -= 18.0,
         AddressConfidence::Approximate => risk_raw -= 25.0,
     }
-    if listing.property_type == maxence_immo_domain::PropertyType::NeufBrs && listing.monthly_brs_fee.is_none() {
+    if listing.property_type == maxence_immo_domain::PropertyType::NeufBrs
+        && listing.monthly_brs_fee.is_none()
+    {
         phone_questions.push("Quel est le montant exact de la redevance foncière BRS (€/m²/mois) et son indice de révision annuel ?".to_string());
     }
     if listing.monthly_copro_charges.is_none() {
         phone_questions.push("Quel est le montant exact des charges mensuelles de copropriété et que comprennent-elles (chauffage/eau) ?".to_string());
     }
     if listing.annual_property_tax.is_none() || listing.annual_property_tax_is_estimated {
-        phone_questions.push("Quel est le montant exact de la dernière taxe foncière ?".to_string());
+        phone_questions
+            .push("Quel est le montant exact de la dernière taxe foncière ?".to_string());
     }
-    phone_questions.push("Y a-t-il des travaux importants votés ou prévus en AG (ravalement, toiture, ascenseur) ?".to_string());
+    phone_questions.push(
+        "Y a-t-il des travaux importants votés ou prévus en AG (ravalement, toiture, ascenseur) ?"
+            .to_string(),
+    );
     let risk_raw = risk_raw.clamp(0.0, 100.0);
 
     let total_w = (weights.transit as f64
@@ -1013,7 +1123,11 @@ pub fn score_listing(
 }
 
 /// Calcule l'écart en % entre le prix au m² de l'annonce et la médiane DVF locale.
-pub fn compute_dvf_diff_pct(price: Decimal, surface_m2: f64, local_median_m2: Decimal) -> Option<f64> {
+pub fn compute_dvf_diff_pct(
+    price: Decimal,
+    surface_m2: f64,
+    local_median_m2: Decimal,
+) -> Option<f64> {
     if surface_m2 <= 5.0 || local_median_m2 <= Decimal::ZERO {
         return None;
     }
@@ -1326,25 +1440,61 @@ mod tests {
         assert!(is_strict_duplicate(&existing, &cross_portal_dup));
 
         // 6. evaluate_one_bedroom : 1 chambre minimum (accepte 1 ch., 2 ch., T3+, rejette studio / 0 ch.)
-        let mut studio_vefa = sample_payload("SeLoger", PropertyType::NeufVefa, dec!(180000), 28.0, None, None, None, None);
+        let mut studio_vefa = sample_payload(
+            "SeLoger",
+            PropertyType::NeufVefa,
+            dec!(180000),
+            28.0,
+            None,
+            None,
+            None,
+            None,
+        );
         studio_vefa.rooms = None;
         studio_vefa.bedrooms = None;
         studio_vefa.title = "Studio neuf livraison T2 2027".to_string();
         assert!(!evaluate_one_bedroom(&studio_vefa).0);
 
-        let mut three_rooms = sample_payload("Leboncoin", PropertyType::Ancien, dec!(220000), 55.0, None, None, None, None);
+        let mut three_rooms = sample_payload(
+            "Leboncoin",
+            PropertyType::Ancien,
+            dec!(220000),
+            55.0,
+            None,
+            None,
+            None,
+            None,
+        );
         three_rooms.rooms = Some(3);
         three_rooms.bedrooms = None;
         three_rooms.title = "Appartement 3 pièces lumineux".to_string();
         assert!(evaluate_one_bedroom(&three_rooms).0);
 
-        let mut two_beds = sample_payload("SeLoger", PropertyType::Ancien, dec!(235000), 58.0, None, None, None, None);
+        let mut two_beds = sample_payload(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(235000),
+            58.0,
+            None,
+            None,
+            None,
+            None,
+        );
         two_beds.rooms = Some(3);
         two_beds.bedrooms = Some(2);
         two_beds.title = "Appartement T3 2 chambres".to_string();
         assert!(evaluate_one_bedroom(&two_beds).0);
 
-        let mut zero_beds = sample_payload("SeLoger", PropertyType::Ancien, dec!(160000), 30.0, None, None, None, None);
+        let mut zero_beds = sample_payload(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(160000),
+            30.0,
+            None,
+            None,
+            None,
+            None,
+        );
         zero_beds.rooms = Some(1);
         zero_beds.bedrooms = Some(0);
         assert!(!evaluate_one_bedroom(&zero_beds).0);
@@ -1390,18 +1540,14 @@ mod tests {
             reno_score.risk_score
         );
         assert!(reno_score.total < base_score.total);
-        assert!(
-            reno_score
-                .warnings
-                .iter()
-                .any(|w| w.contains("Rénovation nécessaire") && w.contains("malus rénovation"))
-        );
-        assert!(
-            reno_score
-                .phone_questions
-                .iter()
-                .any(|q| q.contains("travaux de rénovation"))
-        );
+        assert!(reno_score
+            .warnings
+            .iter()
+            .any(|w| w.contains("Rénovation nécessaire") && w.contains("malus rénovation")));
+        assert!(reno_score
+            .phone_questions
+            .iter()
+            .any(|q| q.contains("travaux de rénovation")));
 
         let mut refresh = base.clone();
         refresh.property_condition = Some("À rafraîchir".to_string());
