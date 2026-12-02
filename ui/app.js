@@ -41,7 +41,10 @@
     data: null,
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     activeView: 'overview',
-    dirtyViews: new Set(['overview', 'roadmap', 'map', 'search', 'listings', 'finance', 'backup']),
+    dirtyViews: new Set(['overview', 'roadmap', 'banks', 'map', 'search', 'listings', 'finance', 'backup']),
+    banks: null,
+    banksSaving: Promise.resolve(),
+    banksDetails: new Map(),
     roadmapOpen: new Set(),
     roadmapSaveTimer: null,
     mapFilter: 'all',
@@ -88,7 +91,19 @@
   function fmtEur(val) {
     const n = Number(val ?? 0);
     if (!Number.isFinite(n)) return '—';
-    return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(n)) + ' €';
+    // Espace insécable classique : l'espace fine (U+202F) d'Intl manque dans certaines polices
+    return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(n)).replace(/\u202f/g, '\u00a0') + '\u00a0€';
+  }
+
+  /** Nombre à la française : virgule décimale, espace insécable pour les milliers, au plus `dp` décimales. */
+  function fmtNum(val, dp = 1) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return '—';
+    return n.toLocaleString('fr-FR', { maximumFractionDigits: dp }).replace(/\u202f/g, '\u00a0');
+  }
+
+  function fmtM2(val) {
+    return `${fmtNum(val, 1)}\u00a0m²`;
   }
 
   function fmtPct(val, dp = 1) {
@@ -451,6 +466,8 @@
       renderOverview();
     } else if (viewName === 'roadmap') {
       renderRoadmap();
+    } else if (viewName === 'banks') {
+      loadBanks();
     } else if (viewName === 'search') {
       renderSearchView();
     } else if (viewName === 'listings') {
@@ -629,6 +646,154 @@
     });
   }
 
+  /* ==================== COMPARER LES BANQUES ==================== */
+
+  async function loadBanks() {
+    try {
+      state.banks = await api('/api/bank-comparison');
+      renderBanks();
+    } catch (err) {
+      const rootEl = $('#banks-root');
+      if (rootEl) rootEl.innerHTML = `<p class="rm-muted">Comparaison indisponible : ${esc(err.message)}</p>`;
+    }
+  }
+
+  function renderBanks() {
+    const rootEl = $('#banks-root');
+    if (!rootEl || !state.banks || !window.MaxenceBanks) return;
+    const active = document.activeElement;
+    const activeId = active && rootEl.contains(active) ? active.id : null;
+    const scrollY = window.scrollY;
+    rootEl.innerHTML = window.MaxenceBanks.renderBanksHtml(state.banks, {
+      envelopes: state.data ? state.data.envelopes : [],
+      detailsState: state.banksDetails,
+    });
+    if (activeId) {
+      const again = document.getElementById(activeId);
+      if (again) again.focus();
+    }
+    window.scrollTo(0, scrollY);
+  }
+
+  function saveBanks(book) {
+    // Enregistrements sérialisés : la dernière saisie l'emporte toujours
+    state.banksSaving = state.banksSaving.then(async () => {
+      try {
+        state.banks = await api('/api/bank-comparison', { method: 'PUT', body: JSON.stringify(book) });
+        renderBanks();
+      } catch (err) {
+        toast(err.message.replace(/^Offres refusées : /, 'Offre non enregistrée : '), 'error');
+        await loadBanks();
+      }
+    });
+    return state.banksSaving;
+  }
+
+  function currentBankBook() {
+    const book = (state.banks && state.banks.book) || { offers: [] };
+    return JSON.parse(JSON.stringify(book));
+  }
+
+  function bindBanksEvents() {
+    const rootEl = $('#banks-root');
+    if (!rootEl || rootEl.dataset.bound) return;
+    rootEl.dataset.bound = '1';
+    const B = () => window.MaxenceBanks;
+
+    // Mémorise l'ouverture des fiches (l'évènement « toggle » ne remonte pas : écoute en capture)
+    rootEl.addEventListener(
+      'toggle',
+      (ev) => {
+        const d = ev.target;
+        if (d.dataset && d.dataset.bkDetails) state.banksDetails.set(d.dataset.bkDetails, d.open);
+      },
+      true
+    );
+
+    rootEl.addEventListener('change', (ev) => {
+      const t = ev.target;
+      const book = currentBankBook();
+      if (t.dataset.bkOffer) {
+        const id = t.dataset.bkOffer;
+        const idx = book.offers.findIndex((o) => o.id === id);
+        if (idx < 0) return;
+        const card = rootEl.querySelector(`[data-bk-card="${CSS.escape(id)}"]`);
+        const get = (name) => {
+          const el = card && card.querySelector(`[data-bk-field="${name}"]`);
+          if (!el) return undefined;
+          return el.type === 'checkbox' ? el.checked : el.value;
+        };
+        const { offer, errors } = B().readOfferForm(get, book.offers[idx]);
+        card?.querySelectorAll('[data-bk-field]').forEach((el) => el.classList.toggle('bk-invalid', errors.includes(el.dataset.bkField)));
+        if (errors.length) {
+          toast('Valeur non reconnue : saisissez un nombre (ex. 3,15).', 'error');
+          return;
+        }
+        book.offers[idx] = offer;
+        saveBanks(book);
+      } else if (t.id === 'bk-envelope') {
+        book.envelope_kind = t.value;
+        book.principal_override_eur = null;
+        saveBanks(book);
+      } else if (t.id === 'bk-principal') {
+        const v = B().parseDecimalInput(t.value);
+        if (String(t.value).trim() !== '' && (v === null || v < 1000)) {
+          t.classList.add('bk-invalid');
+          toast('Besoin financé : saisissez un montant d’au moins 1 000 €, ou laissez vide.', 'error');
+          return;
+        }
+        book.principal_override_eur = v;
+        saveBanks(book);
+      } else if (t.id === 'bk-horizon') {
+        const v = B().parseDecimalInput(t.value);
+        if (v === null || v < 1 || v > 30) {
+          t.classList.add('bk-invalid');
+          toast('Durée de détention : entre 1 et 30 ans.', 'error');
+          return;
+        }
+        book.horizon_years = Math.round(v);
+        saveBanks(book);
+      }
+    });
+
+    rootEl.addEventListener('click', (ev) => {
+      const add = ev.target.closest('#bk-add-offer');
+      const del = ev.target.closest('[data-bk-delete]');
+      const mk = ev.target.closest('[data-bk-make-ref]');
+      if (!add && !del && !mk) return;
+      const book = currentBankBook();
+      if (add) {
+        const key = ($('#bk-template') || {}).value || 'blank';
+        const reference = book.offers.find((o) => o.is_reference) || book.offers[0];
+        const tpl = B().offerTemplates(reference, state.banks && state.banks.comparison).find((x) => x.key === key);
+        if (!tpl) return;
+        if (!book.offers.some((o) => o.is_reference) && book.offers.length) book.offers[0].is_reference = true;
+        const newId = B().newOfferId();
+        book.offers.push({ ...tpl.offer, id: newId });
+        state.banksDetails.set(newId, true);
+        saveBanks(book).then(() => {
+          const card = rootEl.querySelector(`[data-bk-card="${CSS.escape(newId)}"]`);
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          const rate = document.getElementById(`bk-${newId}-nominal_rate_pct`);
+          if (rate) rate.focus({ preventScroll: true });
+        });
+      } else if (del) {
+        const id = del.dataset.bkDelete;
+        const offer = book.offers.find((o) => o.id === id);
+        if (!offer || !window.confirm(`Supprimer l'offre « ${offer.bank_name} » ?`)) return;
+        book.offers = book.offers.filter((o) => o.id !== id);
+        if (book.offers.length && !book.offers.some((o) => o.is_reference)) book.offers[0].is_reference = true;
+        saveBanks(book);
+      } else if (mk) {
+        const id = mk.dataset.bkMakeRef;
+        book.offers.forEach((o) => {
+          o.is_reference = o.id === id;
+        });
+        saveBanks(book);
+      }
+    });
+  }
+
   function switchView(viewName) {
     state.activeView = viewName;
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${viewName}`));
@@ -666,7 +831,7 @@
     $('#iso-status-text').textContent = `${d.ign_isochrones_cached_count}/${d.station_opportunities.length} isochrones IGN en cache`;
 
     // Marquer toutes les vues comme à rafraîchir et ne rendre immédiatement que la vue active (0 gaspillage DOM)
-    for (const v of ['overview', 'roadmap', 'map', 'search', 'listings', 'finance', 'backup']) {
+    for (const v of ['overview', 'roadmap', 'banks', 'map', 'search', 'listings', 'finance', 'backup']) {
       state.dirtyViews.add(v);
     }
     flushViewIfDirty(state.activeView, opts);
@@ -721,8 +886,8 @@
         const st = op.station;
         const lines = st.lines.join(' · ');
         const m2Summary = op.buyable_m2_brs
-          ? `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_brs} m² BRS`
-          : `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf`;
+          ? `${fmtM2(op.buyable_m2_ancien)} ancien · ${fmtM2(op.buyable_m2_brs)} BRS`
+          : `${fmtM2(op.buyable_m2_ancien)} ancien · ${fmtM2(op.buyable_m2_neuf)} neuf`;
         return `
           <div class="ranked-row" data-open-station="${esc(st.id)}">
             <div class="score-chip ${scoreClass(op.score)}">${op.score}</div>
@@ -778,7 +943,7 @@
               <div class="row-main">
                 <div class="row-title">${esc(l.title)}</div>
                 <div class="row-meta">
-                  <span>${esc(l.commune)}</span> · <span>${l.surface_m2} m²</span> · <span>${esc(walk)}</span>
+                  <span>${esc(l.commune)}</span> · <span>${fmtM2(l.surface_m2)}</span> · <span>${esc(walk)}</span>
                 </div>
               </div>
               <div class="row-right">
@@ -1252,7 +1417,7 @@
           fillOpacity: 0.96,
         });
         m.bindTooltip(
-          `<strong>${esc(l.title)}</strong><br>${fmtEur(l.price)} · ${l.surface_m2} m² · Score ${l.score.total}/100`
+          `<strong>${esc(l.title)}</strong><br>${fmtEur(l.price)} · ${fmtM2(l.surface_m2)} · Score ${l.score.total}/100`
         );
         m.on('click', (ev) => {
           L.DomEvent.stopPropagation(ev);
@@ -1314,7 +1479,7 @@
               <div class="score-chip ${scoreClass(op.score)}" style="width:34px;height:34px;font-size:13px;">${op.score}</div>
               <div class="row-main">
                 <div class="row-title">${esc(op.station.name)}</div>
-                <div class="row-meta">${esc(op.station.lines.join(' · '))} · ${op.buyable_m2_ancien} m² anc.</div>
+                <div class="row-meta">${esc(op.station.lines.join(' · '))} · ${fmtM2(op.buyable_m2_ancien)} anc.</div>
               </div>
               <div class="row-right"><div class="row-figure" style="font-size:12px;">${fmtEur(op.station.median_t2_price_per_m2)}/m²</div></div>
             </div>`
@@ -1401,11 +1566,11 @@
         <div class="stat-box"><span>Fourchette Q1 – Q3</span><strong>${fmtEur(st.dvf_t2_q1_price_per_m2)} – ${fmtEur(st.dvf_t2_q3_price_per_m2)}</strong></div>
         <div class="stat-box"><span>Ventes T2 2024-2025</span><strong>${st.dvf_t2_sample_count} à ${(Number(st.dvf_radius_m || 1000) / 1000).toLocaleString('fr-FR')} km</strong></div>
         <div class="stat-box"><span>Trajet Paris centre</span><strong>~${st.minutes_to_paris_center} min</strong></div>
-        <div class="stat-box"><span>Achetable (Ancien)</span><strong>${op.buyable_m2_ancien} m²</strong></div>
-        <div class="stat-box"><span>Achetable (Neuf + PTZ)</span><strong>${op.buyable_m2_neuf} m²</strong></div>
+        <div class="stat-box"><span>Achetable (Ancien)</span><strong>${fmtM2(op.buyable_m2_ancien)}</strong></div>
+        <div class="stat-box"><span>Achetable (Neuf + PTZ)</span><strong>${fmtM2(op.buyable_m2_neuf)}</strong></div>
         ${
           op.buyable_m2_brs
-            ? `<div class="stat-box"><span>Achetable (BRS)</span><strong>${op.buyable_m2_brs} m²</strong></div>`
+            ? `<div class="stat-box"><span>Achetable (BRS)</span><strong>${fmtM2(op.buyable_m2_brs)}</strong></div>`
             : `<div class="stat-box"><span>BRS</span><strong>Pas d'offre repérée</strong></div>`
         }
         <div class="stat-box"><span>Isochrone 10 min</span><strong>${st.isochrone_source.startsWith('ign_') ? 'IGN BD TOPO' : 'Estimation'}</strong></div>
@@ -1953,8 +2118,8 @@
         const st = op.station;
         const hasTva55 = st.has_anru_tva55_or_brs && st.department !== '75';
         const buyableSummary = op.buyable_m2_brs
-          ? `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf · ${op.buyable_m2_brs} m² BRS`
-          : `${op.buyable_m2_ancien} m² ancien · ${op.buyable_m2_neuf} m² neuf`;
+          ? `${fmtM2(op.buyable_m2_ancien)} ancien · ${fmtM2(op.buyable_m2_neuf)} neuf · ${fmtM2(op.buyable_m2_brs)} BRS`
+          : `${fmtM2(op.buyable_m2_ancien)} ancien · ${fmtM2(op.buyable_m2_neuf)} neuf`;
         const showAncienBtn = !isNeufMode;
         const showNeufBtn = !isAncienMode;
         return `
@@ -2142,7 +2307,7 @@
                 <div class="row-title">${esc(l.title)}</div>
                 <div class="row-meta">
                   <strong>${fmtEur(l.price)}</strong>
-                  <span>· ${l.surface_m2} m²</span>
+                  <span>· ${fmtM2(l.surface_m2)}</span>
                   <span>· ${esc(l.commune)}</span>
                 </div>
                 <div class="row-meta" style="margin-top:4px;">
@@ -2185,14 +2350,14 @@
     const plan = l.financing;
     const walkText =
       l.geo.walk_minutes != null
-        ? `${l.geo.walk_minutes.toFixed(1)} min à pied (${l.geo.walk_distance_m || '?'} m réels) → ${l.geo.nearest_station_name || 'Gare'}`
+        ? `${fmtNum(l.geo.walk_minutes, 1)} min à pied (${l.geo.walk_distance_m ? fmtNum(l.geo.walk_distance_m, 0) : '?'} m réels) → ${l.geo.nearest_station_name || 'Gare'}`
         : l.geo.walk_minutes_min != null
           ? `Entre ${l.geo.walk_minutes_min.toFixed(0)} et ${l.geo.walk_minutes_max.toFixed(0)} min (candidats ADEME)`
           : 'Non confirmé — saisissez la rue ou le n° DPE après appel';
 
     const dvfText =
       l.dvf_diff_pct != null
-        ? `${l.dvf_diff_pct > 0 ? '+' : ''}${l.dvf_diff_pct.toFixed(1)} % vs DVF (${fmtEur(l.dvf_local_median_m2)}/m²)`
+        ? `${l.dvf_diff_pct > 0 ? '+' : ''}${fmtNum(l.dvf_diff_pct, 1)}\u00a0% vs DVF (${fmtEur(l.dvf_local_median_m2)}/m²)`
         : 'Non calculé';
 
     const needsAddressConfirm = l.geo.confidence !== 'exact';
@@ -2215,7 +2380,7 @@
                    Array.isArray(c.match_reasons) && c.match_reasons.length
                      ? `<div style="font-size:11px;color:var(--ink-secondary);margin-top:2px;">Critères : ${c.match_reasons.map(esc).join(' · ')}</div>`
                      : '';
-                 return `<li><span class="mono">${esc(c.address_ban)}</span> — ${c.surface_m2} m² · DPE ${esc(c.dpe_letter)} (${c.conso_kwh ?? '?'} kWh)${
+                 return `<li><span class="mono">${esc(c.address_ban)}</span> — ${fmtM2(c.surface_m2)} · DPE ${esc(c.dpe_letter)} (${c.conso_kwh ?? '?'} kWh)${
                    extraMeta ? ` · ${extraMeta}` : ''
                  } · concordance <strong>${c.match_score_pct} %</strong> ${
                    c.walk_minutes_nearest != null ? `· ~${c.walk_minutes_nearest.toFixed(0)} min de ${esc(c.nearest_station_name)}` : ''
@@ -2259,7 +2424,7 @@
           </div>
           <h2>${esc(l.title)}</h2>
           <div style="font-size:13px;color:var(--ink-secondary);">
-            ${esc(l.commune)} (${esc(l.postal_code)}) · <strong>${fmtEur(l.price)}</strong> (${fmtEur(Number(l.price) / Math.max(1, l.surface_m2))}/m²) · ${l.surface_m2} m² · Source : ${esc(l.source_portal)}
+            ${esc(l.commune)} (${esc(l.postal_code)}) · <strong>${fmtEur(l.price)}</strong> (${fmtEur(Number(l.price) / Math.max(1, l.surface_m2))}/m²) · ${fmtM2(l.surface_m2)} · Source : ${esc(l.source_portal)}
           </div>
           <div style="font-size:12.5px;margin-top:4px;color:var(--ink-primary);font-weight:600;">${esc(l.score.verdict)}</div>
         </div>
@@ -3273,6 +3438,7 @@
     // Le thème ne suit plus celui de Windows : clair par défaut, sombre seulement via ce bouton.
     $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
     bindRoadmapEvents();
+    bindBanksEvents();
 
     $$('.nav-item').forEach((btn) =>
       btn.addEventListener('click', () => switchView(btn.dataset.view))

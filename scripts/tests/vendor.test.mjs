@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = (p) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
@@ -34,4 +34,23 @@ test('la page charge Leaflet depuis l’application, sans CDN ni attribut integr
   // Le build Windows vérifie les mêmes empreintes
   const ci = readFileSync(root('.github/workflows/build-windows.yml'), 'utf8');
   for (const hash of Object.values(OFFICIAL)) assert.ok(ci.includes(hash), `empreinte ${hash} absente du contrôle CI`);
+});
+
+test('polices embarquées : aucune requête Google Fonts, fichiers présents, licences jointes', () => {
+  const html = readFileSync(root('ui/index.html'), 'utf8');
+  assert.ok(!/fonts\.googleapis|fonts\.gstatic/.test(html), 'aucune police chargée depuis Google');
+  assert.match(html, /<link rel="stylesheet" href="\/vendor\/fonts\/fonts\.css" \/>/);
+  const css = readFileSync(root('ui/vendor/fonts/fonts.css'), 'utf8');
+  const urls = [...css.matchAll(/url\('\.\/([^']+)'\)/g)].map((m) => m[1]);
+  assert.equal(urls.length, 8, '5 graisses Plus Jakarta Sans + 3 graisses JetBrains Mono');
+  for (const u of urls) assert.ok(existsSync(root(`ui/vendor/fonts/${u}`)), u);
+  for (const fam of ['plus-jakarta-sans', 'jetbrains-mono']) assert.ok(existsSync(root(`ui/vendor/fonts/${fam}/LICENSE`)), fam);
+  // Le sous-ensemble couvre le français : œ (U+0153), € (U+20AC), espaces fines et guillemets (U+2000-206F)
+  assert.match(css, /U\+0152-0153/);
+  assert.match(css, /U\+20AC/);
+  assert.match(css, /U\+2000-206F/);
+  // Les familles déclarées sont celles utilisées par la feuille de style
+  const styles = readFileSync(root('ui/styles.css'), 'utf8');
+  assert.match(styles, /'Plus Jakarta Sans'/);
+  assert.match(styles, /'JetBrains Mono'/);
 });

@@ -1,12 +1,13 @@
 {
   "schema_version": 3,
-  "updated_at": "2026-11-30",
+  "updated_at": "2026-12-02",
   "period_label": "T4 2026 (Banque de France · DGFiP · ANIL · Action Logement)",
   "sources": [
     "Banque de France — Taux d'usure & Taux effectifs moyens T4 2026 (JO du 26/09/2026)",
     "DGFiP — DMTO 75/93/94/77 (Loi de finances 2025-2028, exonération primo-accédant)",
     "ANIL / Arrêté du 24/02/2026 — Plafonds RFR & Prix HT/m² BRS / PSLA / TVA 5,5 % Zone A / A bis",
-    "Action Logement — Prêt Accession 2026 (30 000 € à 1 %, 25 ans max, plafonds PLI BOFiP)"
+    "Action Logement — Prêt Accession 2026 (30 000 € à 1 %, 25 ans max, plafonds PLI BOFiP)",
+    "Observatoire Crédit Logement/CSA — taux nominaux moyens des prêts signés, octobre 2026 (20 ans 3,54 %, 25 ans 3,57 %)"
   ],
   "baremes": {
     "hcsf_max_debt_ratio": "0.35",
@@ -51,6 +52,9 @@
     "credit_logement_initio_commission_rate_pct": "0.22",
     "hypotheque_fixed_eur": "450",
     "hypotheque_ancien_rate_pct": "0.95",
-    "hypotheque_neuf_rate_pct": "1.55"
+    "hypotheque_neuf_rate_pct": "1.55",
+    "market_rate_20y_pct": "3.54",
+    "market_rate_25y_pct": "3.57",
+    "market_rate_source": "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)"
   }
 }

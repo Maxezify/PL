@@ -1,5 +1,5 @@
 use chrono::Utc;
-use maxence_immo_domain::{
+use maxence_immo_domain::{fr_num, 
     BorrowerProfile, ChecklistItem, FinancingEnvelope, Listing, PropertyFinancingPlan,
 };
 use rust_decimal::Decimal;
@@ -171,7 +171,7 @@ pub fn render_feasibility_dossier_html(
         format!(
             "<section class='block'>
                 <h2>Plan de financement dédié au bien ciblé</h2>
-                <p><strong>{}</strong> — {} ({}) · {:.1} m² · DPE {} · {}</p>
+                <p><strong>{}</strong> — {} ({}) · {} m² · DPE {} · {}</p>
                 {}
                 <div class='kpi-grid'>
                     <div class='kpi'><span>Prix du bien</span><strong>{}</strong></div>
@@ -194,7 +194,7 @@ pub fn render_feasibility_dossier_html(
             esc(&listing.title),
             esc(&listing.commune),
             esc(&listing.postal_code),
-            listing.surface_m2,
+            fr_num(listing.surface_m2, 1),
             esc(listing.dpe_letter.as_deref().unwrap_or("NC")),
             esc(listing
                 .geo

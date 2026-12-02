@@ -1,8 +1,9 @@
 #![allow(clippy::too_many_arguments)]
 
+pub mod bank_compare;
 pub mod dossier;
 
-use maxence_immo_domain::{
+use maxence_immo_domain::{fr_num, 
     AgeBracket, Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope, GuaranteeType,
     Listing, LoanLineSummary, PaymentStep, PropertyFinancingPlan, PropertyType,
     YearlyAmortizationPoint,
@@ -422,7 +423,7 @@ pub fn compute_action_logement_max(
     if !profile.is_first_time_buyer {
         return (
             Decimal::ZERO,
-            Some("Prêt Action Logement réservé aux primo-accédants (non-propriétaire depuis 10 ans).".to_string()),
+            Some("Prêt Action Logement non retenu : Action Logement peut le réserver aux primo-accédants (non-propriétaires de leur résidence principale). À vérifier sur actionlogement.fr.".to_string()),
         );
     }
     let pli_cap = action_logement_rfr_cap(profile.household_size, baremes);
@@ -1817,6 +1818,31 @@ fn compute_envelope_inner(
     let alloc = &montage.alloc;
     let sched = &montage.sched;
 
+    // Un prêt dont le TAEG dépasse l'usure ne peut pas être accordé (art. L314-6) : l'enveloppe n'est pas finançable,
+    // comme le plan d'un bien dans le même cas. Le motif dit quoi changer.
+    let (eligible, ineligibility_reason) = if eligible && !usury_ok && alloc.principal > Decimal::ZERO {
+        let fixed = round2(alloc.dossier_fees + alloc.principal_guarantee_upfront);
+        let small_loan = fixed * dec!(100) >= alloc.principal * dec!(5);
+        let reason = if small_loan {
+            format!(
+                "Prêt non accordable : {} € de frais fixes (dossier, garantie) sur un prêt de {} € portent son TAEG à {} %, au-delà du taux d'usure ({} %). Pistes : des frais de dossier proportionnels au montant, ou un achat sans prêt.",
+                fmt_amount(fixed),
+                fmt_amount(alloc.principal),
+                fmt_pct(principal_taeg_pct, 2),
+                fmt_pct(usury_cap, 2)
+            )
+        } else {
+            format!(
+                "Prêt non accordable : TAEG du prêt principal {} % au-delà du taux d'usure ({} %). Pistes : délégation d'assurance (loi Lemoine), meilleur taux nominal ou frais de dossier réduits.",
+                fmt_pct(principal_taeg_pct, 2),
+                fmt_pct(usury_cap, 2)
+            )
+        };
+        (false, Some(reason))
+    } else {
+        (eligible, ineligibility_reason)
+    };
+
     let total_monthly_owner_cost =
         round2(sched.max_monthly_credit + estimated_brs_fee + owner.total);
     let current_tenant_cost = round2(
@@ -2264,9 +2290,9 @@ fn compute_property_plan_with_schedule(
     }
     if brs_fee_is_estimated && monthly_brs_fee > Decimal::ZERO {
         warnings.push(format!(
-            "Redevance foncière BRS estimée à {} €/mois (~2 €/m²/mois × {:.0} m²) : confirmez le barème OFS exact.",
+            "Redevance foncière BRS estimée à {} €/mois (~2 €/m²/mois × {} m²) : confirmez le barème OFS exact.",
             fmt_amount(monthly_brs_fee),
-            listing.surface_m2
+            fr_num(listing.surface_m2, 0)
         ));
     }
 
@@ -3096,6 +3122,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Audit v0.6 : un petit revenu avec beaucoup d'épargne donnait un prêt de 3 221 € portant 1 042 € de frais fixes
+    /// (TAEG 10,13 % > usure 4,68 %) présenté comme finançable.
+    #[test]
+    fn envelope_with_a_loan_above_usury_is_not_financeable() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        p.monthly_net_before_tax = dec!(1900);
+        p.lbp_nominal_rate_pct = dec!(2.90);
+        p.target_duration_years = 15;
+        p.household_size = 2;
+        p.rfr_n_minus_2 = Some(dec!(45000));
+        p.total_savings = dec!(45000);
+        p.existing_monthly_debt = dec!(180);
+        let env = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
+        assert!(!env.usury_ok);
+        assert!(!env.eligible, "un prêt au-dessus de l'usure ne peut pas être présenté comme finançable");
+        let reason = env.ineligibility_reason.expect("motif");
+        assert!(reason.contains("frais fixes") && reason.contains("usure"), "{reason}");
+        assert!(reason.contains("10,13 %") && reason.contains("4,68 %"), "{reason}");
+    }
+
+    /// Audit v0.6 : balayage permanent des invariants sur une grille de profils et les 4 enveloppes.
+    #[test]
+    fn invariants_hold_across_a_grid_of_profiles() {
+        let baremes = Baremes2026::default();
+        let mut checked = 0;
+        // 72 profils : revenus modeste / médian / élevé, taux bas / haut, les 3 tranches d'usure, foyer 1 ou 2,
+        // épargne faible sans dette ou forte avec dette (cas où le reste à vivre réduit le prêt à presque rien)
+        for income in [dec!(1900), dec!(3200), dec!(4500)] {
+            for rate in [dec!(2.90), dec!(3.90)] {
+                for years in [15u16, 20, 25] {
+                    for (household, rfr) in [(1u8, dec!(26000)), (2, dec!(45000))] {
+                        for (savings, debt) in [(dec!(12000), dec!(0)), (dec!(45000), dec!(180))] {
+                            let mut p = BorrowerProfile::default();
+                            p.monthly_net_before_tax = income;
+                            p.lbp_nominal_rate_pct = rate;
+                            p.target_duration_years = years;
+                            p.household_size = household;
+                            p.rfr_n_minus_2 = Some(rfr);
+                            p.total_savings = savings;
+                            p.existing_monthly_debt = debt;
+                            for env in compute_all_envelopes(&p, &baremes) {
+                                let ctx = format!("{:?} revenu {income} taux {rate} {years} ans foyer {household} épargne {savings} dette {debt}", env.kind);
+                                for (label, v) in [
+                                    ("prix", env.max_purchase_price),
+                                    ("notaire", env.notary_fees),
+                                    ("garantie", env.guarantee_upfront),
+                                    ("emprunt", env.total_borrowed),
+                                    ("apport", env.down_payment_used),
+                                    ("PTZ", env.ptz_amount),
+                                    ("Action Logement", env.action_logement_amount),
+                                    ("mensualité", env.monthly_loan_payment),
+                                ] {
+                                    assert!(v >= Decimal::ZERO, "{label} négatif : {ctx}");
+                                }
+                                if !env.eligible {
+                                    continue;
+                                }
+                                checked += 1;
+                                // Emplois = ressources, au centime
+                                assert_eq!(
+                                    env.max_purchase_price + env.notary_fees + env.guarantee_upfront + env.dossier_fees,
+                                    env.total_borrowed + env.down_payment_used,
+                                    "besoins ≠ ressources : {ctx}"
+                                );
+                                // L'apport utilisé ne dépasse jamais l'épargne disponible hors matelas
+                                assert!(env.down_payment_used <= (savings - p.safety_cushion).max(Decimal::ZERO), "apport > épargne : {ctx}");
+                                // 35 % : la mensualité (assurance comprise, + redevance BRS) tient dans le plafond HCSF
+                                let cap = income * baremes.hcsf_max_debt_ratio - debt - env.estimated_brs_fee;
+                                assert!(env.monthly_loan_payment <= cap, "HCSF dépassé ({} > {cap}) : {ctx}", env.monthly_loan_payment);
+                                // Usure : TAEG du prêt principal sous le seuil de sa durée
+                                assert!(
+                                    env.principal_taeg_pct <= usury_cap_for_years(years, &baremes),
+                                    "usure ({} %) : {ctx}",
+                                    env.principal_taeg_pct
+                                );
+                                // Le PTZ ne finance jamais plus que les autres prêts réunis
+                                assert!(env.ptz_amount <= env.total_borrowed - env.ptz_amount, "PTZ > autres prêts : {ctx}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 150, "trop peu d'enveloppes finançables vérifiées : {checked}");
     }
 
     /// F4 (audit) : enveloppe et plan d'un bien au même prix utilisent le même montage (montants identiques).

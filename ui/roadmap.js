@@ -98,16 +98,21 @@
     return d ? d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }) : '—';
   }
 
+  /** Format français avec une espace insécable classique (l'espace fine U+202F manque dans certaines polices). */
+  function frNum(v, opts) {
+    return num(v).toLocaleString('fr-FR', opts).replace(/\u202f/g, '\u00a0');
+  }
+
   function fmtEur(v) {
-    return `${Math.round(num(v)).toLocaleString('fr-FR')} €`;
+    return `${frNum(Math.round(num(v)))}\u00a0€`;
   }
 
   function fmtPct(v, digits = 2) {
-    return `${num(v).toLocaleString('fr-FR', { minimumFractionDigits: digits, maximumFractionDigits: digits })} %`;
+    return `${frNum(v, { minimumFractionDigits: digits, maximumFractionDigits: digits })}\u00a0%`;
   }
 
   function fmtM2(v) {
-    return `${num(v).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} m²`;
+    return `${frNum(v, { maximumFractionDigits: 0 })}\u00a0m²`;
   }
 
   function median(values) {
@@ -543,9 +548,9 @@
             due: addDays(c.start, 40),
             why: c.saving10bp > 0 ? `Chaque 0,10 point vaut ${fmtEur(c.saving10bp)} d’intérêts sur votre prêt principal.` : 'Une offre concurrente écrite est le seul levier qui fait baisser un taux.',
             actions: [
-              'Envoyer le même dossier PDF à deux autres banques et à un courtier, la même semaine.',
-              'Demander une proposition écrite, puis la présenter à votre conseiller LBP.',
-              'Retenir l’offre au TAEG le plus bas à garanties équivalentes, pas forcément votre banque actuelle.',
+              'Envoyer le même dossier PDF à deux autres banques et à un courtier, la même semaine. Moins de 36 ans : demander en priorité les prêts « jeunes » à 0 % (Caisse d’Épargne Île-de-France, Banque Populaire / CASDEN), annoncés jusqu’au 31/12/2026.',
+              'Saisir chaque proposition écrite dans l’onglet « Comparer les banques » : il calcule le coût réel (frais de changement compris), le verdict et le taux exact à obtenir de La Banque Postale pour égaler la meilleure offre.',
+              'Présenter ce taux à votre conseiller LBP avec l’offre écrite ; ne changer de banque que si elle refuse de s’aligner et que le gain dépasse le seuil affiché.',
             ],
             proof: 'Tableau comparatif de 3 propositions écrites (TAEG, coût total, conditions).',
             pitfalls: ['Accepter une domiciliation des revenus ou des produits annexes sans les chiffrer.'],

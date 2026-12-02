@@ -6,9 +6,7 @@
   <title>Maxence-Immo — Assistant d'Achat Immobilier Est Parisien &amp; La Banque Postale</title>
   <meta name="description" content="Application locale d'aide à l'achat immobilier primo-accédant en Est parisien (RER A & Grand Paris Express ≤ 10 min à pied) avec simulateur La Banque Postale." />
   <link rel="icon" type="image/png" href="/assets/logo.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/vendor/fonts/fonts.css" />
   <!-- Leaflet 1.9.4 embarqué (licence BSD-2, ui/vendor) : aucune dépendance à un CDN. L'identité des fichiers avec
        la version officielle est vérifiée par scripts/tests/vendor.test.mjs et par le build Windows (pas d'attribut
        « integrity » : servi depuis le binaire signé, il ne protège de rien et bloquerait la carte au moindre octet modifié). -->
@@ -86,6 +84,13 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 21h18M4 18h16M6 18V9m4 9V9m4 9V9m4 9V9M2 9l10-6 10 6"/></svg>
           </span>
           <span>Crédit &amp; Dossier LBP</span>
+        </button>
+
+        <button class="nav-item" data-view="banks" id="nav-banks">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>
+          </span>
+          <span>Comparer les banques</span>
         </button>
 
         <button class="nav-item" data-view="extension" id="nav-extension">
@@ -644,6 +649,17 @@
       </section>
 
       <!-- ==================== VUE 5 : EXTENSION WEB CHROME ==================== -->
+      <!-- ==================== VUE : COMPARER LES BANQUES ==================== -->
+      <section class="view" id="view-banks">
+        <header class="view-header">
+          <div>
+            <h1>Faut-il changer de banque ?</h1>
+            <p class="view-lead">Comparez l'offre de La Banque Postale à vos offres concurrentes écrites · Coût réel au centime, frais de changement compris · Taux à obtenir pour négocier</p>
+          </div>
+        </header>
+        <div id="banks-root" class="banks-root"><p class="rm-muted">Chargement…</p></div>
+      </section>
+
       <section class="view" id="view-extension">
         <header class="view-header">
           <div>
@@ -994,6 +1010,7 @@
 
   <script src="/vendor/leaflet-1.9.4/leaflet.js"></script>
   <script src="/roadmap.js"></script>
+  <script src="/banks.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

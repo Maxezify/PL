@@ -1,8 +1,8 @@
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use maxence_immo_domain::{
-    BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem, Listing,
-    RoadmapProgress, ScoringWeights,
+    BackupBundle, BankOffersBook, Baremes2026, BorrowerProfile, CachedStationIsochrone,
+    ChecklistItem, Listing, RoadmapProgress, ScoringWeights,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -288,6 +288,14 @@ impl Storage {
 
     pub fn set_baremes_official_snapshot(&self, baremes: &Baremes2026) -> Result<()> {
         self.set_kv("baremes_official_snapshot", baremes)
+    }
+
+    pub fn get_bank_offers(&self) -> Result<BankOffersBook> {
+        Ok(self.get_kv("bank_offers")?.unwrap_or_default())
+    }
+
+    pub fn save_bank_offers(&self, book: &BankOffersBook) -> Result<()> {
+        self.set_kv("bank_offers", book)
     }
 
     pub fn get_roadmap(&self) -> Result<RoadmapProgress> {
@@ -582,6 +590,9 @@ impl Storage {
         let roadmap: RoadmapProgress = read_kv(&tx, "roadmap")?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let bank_offers: BankOffersBook = read_kv(&tx, "bank_offers")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
         let listings = {
             let mut stmt =
@@ -642,6 +653,7 @@ impl Storage {
             checklist,
             cached_isochrones,
             roadmap,
+            bank_offers,
         })
     }
 
@@ -679,6 +691,11 @@ impl Storage {
             kv_stmt.execute(params![
                 "roadmap",
                 serde_json::to_string(&bundle.roadmap)?,
+                now
+            ])?;
+            kv_stmt.execute(params![
+                "bank_offers",
+                serde_json::to_string(&bundle.bank_offers)?,
                 now
             ])?;
         }
@@ -895,5 +912,26 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("roadmap");
         let parsed: BackupBundle = serde_json::from_value(legacy).unwrap();
         assert_eq!(parsed.roadmap, RoadmapProgress::default());
+        assert_eq!(parsed.bank_offers, BankOffersBook::default());
+    }
+
+    #[test]
+    fn bank_offers_are_saved_exported_and_restored() {
+        use maxence_immo_domain::BankOffer;
+        use rust_decimal_macros::dec;
+        let store1 = Storage::open_in_memory().unwrap();
+        let book = BankOffersBook {
+            horizon_years: Some(8),
+            offers: vec![
+                BankOffer { id: "lbp".into(), bank_name: "La Banque Postale".into(), is_reference: true, nominal_rate_pct: dec!(3.30), ..Default::default() },
+                BankOffer { id: "ce".into(), bank_name: "Caisse d'Épargne".into(), nominal_rate_pct: dec!(3.15), extra_loan_amount_eur: dec!(20000), extra_loan_months: 180, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        store1.save_bank_offers(&book).unwrap();
+        let json = serde_json::to_string(&store1.export_backup().unwrap()).unwrap();
+        let store2 = Storage::open_in_memory().unwrap();
+        store2.import_backup(&serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(store2.get_bank_offers().unwrap(), book);
     }
 }

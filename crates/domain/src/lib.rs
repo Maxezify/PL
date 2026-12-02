@@ -194,6 +194,49 @@ impl Checks {
 }
 
 const MAX_MONTHLY_EUR: Decimal = dec!(1_000_000);
+
+/// Nombre au format français pour l'affichage : virgule décimale, espace insécable entre les milliers.
+pub fn fr_num(value: f64, decimals: usize) -> String {
+    if !value.is_finite() {
+        return "—".to_string();
+    }
+    let s = format!("{:.*}", decimals, value.abs());
+    let (int_part, frac) = match s.split_once('.') {
+        Some((i, f)) => (i.to_string(), Some(f.to_string())),
+        None => (s.clone(), None),
+    };
+    let mut grouped = String::new();
+    let len = int_part.len();
+    for (i, ch) in int_part.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            grouped.push('\u{a0}');
+        }
+        grouped.push(ch);
+    }
+    let is_zero = s.chars().all(|c| c == '0' || c == '.');
+    let sign = if value < 0.0 && !is_zero { "-" } else { "" };
+    match frac {
+        Some(f) => format!("{sign}{grouped},{f}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+/// Montant `Decimal` au format français, arrondi à la demi-unité supérieure (comme les montants du moteur).
+pub fn fr_dec(value: Decimal, decimals: u32) -> String {
+    let rounded = value.round_dp_with_strategy(decimals, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    fr_num(rounded.to_string().parse::<f64>().unwrap_or(0.0), decimals as usize)
+}
+
+/// Vrai si le texte contient un caractère de contrôle (octet nul, échappements…) ou un caractère de mise en forme
+/// bidirectionnelle (U+202A–U+202E, U+2066–U+2069) qui pourrait maquiller un nom dans le dossier remis à la banque.
+/// Les retours à la ligne et tabulations sont admis seulement si `multiline`.
+pub fn has_forbidden_text_chars(text: &str, multiline: bool) -> bool {
+    text.chars().any(|c| {
+        let allowed_ws = multiline && matches!(c, '\n' | '\r' | '\t');
+        (c.is_control() && !allowed_ws)
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
+    })
+}
 const MAX_STOCK_EUR: Decimal = dec!(100_000_000);
 
 impl BorrowerProfile {
@@ -204,6 +247,9 @@ impl BorrowerProfile {
         let mut c = Checks(Vec::new());
         if self.display_name.chars().count() > 200 {
             c.0.push("Le nom affiché ne doit pas dépasser 200 caractères.".to_string());
+        }
+        if has_forbidden_text_chars(&self.display_name, false) {
+            c.0.push("Le nom affiché contient des caractères de contrôle ou d'inversion du sens d'écriture.".to_string());
         }
         c.range("Le revenu mensuel net avant impôt", self.monthly_net_before_tax, z, MAX_MONTHLY_EUR);
         c.range("L'impôt mensuel prélevé à la source", self.monthly_income_tax, z, self.monthly_net_before_tax.max(z));
@@ -287,6 +333,14 @@ impl Baremes2026 {
         c.range("La part fixe de l'hypothèque", self.hypotheque_fixed_eur, z, dec!(10000));
         c.range("Le taux d'hypothèque ancien (%)", self.hypotheque_ancien_rate_pct, z, dec!(5));
         c.range("Le taux d'hypothèque neuf (%)", self.hypotheque_neuf_rate_pct, z, dec!(5));
+        c.range("Le taux moyen du marché à 20 ans (%)", self.market_rate_20y_pct, z, dec!(15));
+        c.range("Le taux moyen du marché à 25 ans (%)", self.market_rate_25y_pct, z, dec!(15));
+        if self.market_rate_source.chars().count() > 200 {
+            c.0.push("La source des taux du marché dépasse 200 caractères.".to_string());
+        }
+        if has_forbidden_text_chars(&self.market_rate_source, false) {
+            c.0.push("La source des taux du marché contient des caractères interdits.".to_string());
+        }
         c.finish()
     }
 }
@@ -363,6 +417,12 @@ pub struct Baremes2026 {
     pub hypotheque_fixed_eur: Decimal,
     pub hypotheque_ancien_rate_pct: Decimal,
     pub hypotheque_neuf_rate_pct: Decimal,
+    /// Taux nominal moyen du marché à 20 ans, hors assurance (repère pour juger l'offre de la banque).
+    pub market_rate_20y_pct: Decimal,
+    /// Taux nominal moyen du marché à 25 ans, hors assurance.
+    pub market_rate_25y_pct: Decimal,
+    /// Source et période de ces taux moyens.
+    pub market_rate_source: String,
 }
 
 impl Default for Baremes2026 {
@@ -411,6 +471,9 @@ impl Default for Baremes2026 {
             hypotheque_fixed_eur: dec!(450),
             hypotheque_ancien_rate_pct: dec!(0.95),
             hypotheque_neuf_rate_pct: dec!(1.55),
+            market_rate_20y_pct: dec!(3.54),
+            market_rate_25y_pct: dec!(3.57),
+            market_rate_source: "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)".to_string(),
         }
     }
 }
@@ -932,6 +995,248 @@ pub struct ChecklistItem {
     pub note: String,
 }
 
+/// Assiette de l'assurance emprunteur : capital initial (cotisation constante, contrats de groupe)
+/// ou capital restant dû (cotisation décroissante, fréquent en délégation).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InsuranceBasis {
+    #[default]
+    InitialCapital,
+    RemainingCapital,
+}
+
+/// Une proposition de prêt (La Banque Postale ou banque concurrente), saisie depuis l'offre écrite.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BankOffer {
+    pub id: String,
+    pub bank_name: String,
+    /// Offre de référence (votre banque actuelle, La Banque Postale) : base de toutes les comparaisons.
+    pub is_reference: bool,
+    /// Taux nominal annuel du prêt principal (%).
+    pub nominal_rate_pct: Decimal,
+    pub duration_years: u16,
+    /// Taux annuel d'assurance emprunteur (%), appliqué selon `insurance_basis`.
+    pub insurance_rate_pct: Decimal,
+    pub insurance_basis: InsuranceBasis,
+    pub dossier_fees_eur: Decimal,
+    /// Garantie (caution ou hypothèque) : montant versé au départ et part restituée en fin de prêt.
+    pub guarantee_upfront_eur: Decimal,
+    pub guarantee_refund_eur: Decimal,
+    /// Honoraires de courtier (dus seulement après le déblocage des fonds).
+    pub broker_fees_eur: Decimal,
+    /// Surcoût annuel de compte (tenue de compte, carte…) par rapport à votre banque actuelle.
+    pub account_fees_annual_eur: Decimal,
+    /// Durée de domiciliation des revenus exigée (0 à 10 ans, plafond légal).
+    pub domiciliation_years: u8,
+    /// Prêt complémentaire proposé par la banque (prêt « jeunes » à 0 %, prêt bonifié…).
+    pub extra_loan_amount_eur: Decimal,
+    pub extra_loan_rate_pct: Decimal,
+    pub extra_loan_months: u16,
+    /// Indemnités de remboursement anticipé supprimées en cas de revente.
+    pub ira_waived_on_sale: bool,
+    /// Date de l'offre (AAAA-MM-JJ).
+    pub offer_date: Option<String>,
+    pub notes: String,
+}
+
+impl Default for BankOffer {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            bank_name: String::new(),
+            is_reference: false,
+            nominal_rate_pct: Decimal::ZERO,
+            duration_years: 25,
+            insurance_rate_pct: Decimal::ZERO,
+            insurance_basis: InsuranceBasis::InitialCapital,
+            dossier_fees_eur: Decimal::ZERO,
+            guarantee_upfront_eur: Decimal::ZERO,
+            guarantee_refund_eur: Decimal::ZERO,
+            broker_fees_eur: Decimal::ZERO,
+            account_fees_annual_eur: Decimal::ZERO,
+            domiciliation_years: 0,
+            extra_loan_amount_eur: Decimal::ZERO,
+            extra_loan_rate_pct: Decimal::ZERO,
+            extra_loan_months: 0,
+            ira_waived_on_sale: false,
+            offer_date: None,
+            notes: String::new(),
+        }
+    }
+}
+
+/// Carnet d'offres bancaires et réglages de la comparaison (onglet « Comparer les banques »).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BankOffersBook {
+    /// Enveloppe dont le prêt principal sert de base (vide = la plus grande enveloppe finançable).
+    pub envelope_kind: Option<EnvelopeKind>,
+    /// Capital du prêt principal à comparer (vide = celui de l'enveloppe).
+    pub principal_override_eur: Option<Decimal>,
+    /// Durée de détention envisagée avant revente (années ; vide = 10 ans).
+    pub horizon_years: Option<u16>,
+    pub offers: Vec<BankOffer>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl BankOffersBook {
+    pub const MAX_OFFERS: usize = 12;
+
+    /// Refuse toute offre hors bornes plausibles avant enregistrement ou import.
+    pub fn validate(&self) -> Result<(), String> {
+        let z = Decimal::ZERO;
+        let mut c = Checks(Vec::new());
+        if self.offers.len() > Self::MAX_OFFERS {
+            return Err(format!("Trop d'offres ({} > {}).", self.offers.len(), Self::MAX_OFFERS));
+        }
+        if let Some(p) = self.principal_override_eur {
+            c.range("Le capital comparé", p, dec!(1000), dec!(5_000_000));
+        }
+        if let Some(h) = self.horizon_years {
+            c.range_int("La durée de détention (ans)", h as i64, 1, 30);
+        }
+        if self.offers.iter().filter(|o| o.is_reference).count() > 1 {
+            return Err("Une seule offre peut servir de référence.".to_string());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for o in &self.offers {
+            let id_ok = !o.id.is_empty()
+                && o.id.len() <= 40
+                && o.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !id_ok {
+                return Err(format!("Identifiant d'offre invalide : « {} ».", o.id));
+            }
+            if !ids.insert(o.id.as_str()) {
+                return Err(format!("Identifiant d'offre en double : « {} ».", o.id));
+            }
+            if o.bank_name.trim().is_empty() || o.bank_name.chars().count() > 80 {
+                return Err("Chaque offre doit porter un nom de banque (80 caractères au plus).".to_string());
+            }
+            if o.notes.chars().count() > 1000 {
+                return Err(format!("Notes trop longues pour l'offre {} (1 000 caractères au plus).", o.bank_name));
+            }
+            if has_forbidden_text_chars(&o.bank_name, false) || has_forbidden_text_chars(&o.notes, true) {
+                return Err("Le nom ou les notes d'une offre contiennent des caractères de contrôle ou d'inversion du sens d'écriture.".to_string());
+            }
+            if let Some(d) = o.offer_date.as_deref().filter(|d| !d.is_empty()) {
+                if NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+                    return Err(format!("Date d'offre invalide pour {} : « {} ».", o.bank_name, d));
+                }
+            }
+            let n = &o.bank_name;
+            c.range(&format!("Le taux nominal ({n})"), o.nominal_rate_pct, z, dec!(20));
+            c.range_int(&format!("La durée ({n}, ans)"), o.duration_years as i64, 5, 30);
+            c.range(&format!("Le taux d'assurance ({n})"), o.insurance_rate_pct, z, dec!(3));
+            c.range(&format!("Les frais de dossier ({n})"), o.dossier_fees_eur, z, dec!(20000));
+            c.range(&format!("La garantie versée ({n})"), o.guarantee_upfront_eur, z, dec!(50000));
+            c.range(&format!("La garantie restituée ({n})"), o.guarantee_refund_eur, z, o.guarantee_upfront_eur.max(z));
+            c.range(&format!("Les honoraires de courtier ({n})"), o.broker_fees_eur, z, dec!(20000));
+            c.range(&format!("Le surcoût annuel de compte ({n})"), o.account_fees_annual_eur, z, dec!(2000));
+            c.range_int(&format!("La durée de domiciliation ({n}, ans)"), o.domiciliation_years as i64, 0, 10);
+            c.range(&format!("Le prêt complémentaire ({n})"), o.extra_loan_amount_eur, z, dec!(200000));
+            c.range(&format!("Le taux du prêt complémentaire ({n})"), o.extra_loan_rate_pct, z, dec!(20));
+            if o.extra_loan_amount_eur > z {
+                c.range_int(&format!("La durée du prêt complémentaire ({n}, mois)"), o.extra_loan_months as i64, 12, 360);
+            }
+        }
+        c.finish()
+    }
+}
+
+/// Résultat chiffré d'une offre (calcul exact au centime, à capital égal).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BankOfferResult {
+    pub id: String,
+    pub bank_name: String,
+    pub is_reference: bool,
+    pub main_principal: Decimal,
+    pub duration_months: u16,
+    /// Mensualités du 1er mois : prêt principal, assurance, prêt complémentaire (assurance comprise), total.
+    pub monthly_main: Decimal,
+    pub monthly_insurance: Decimal,
+    pub monthly_extra: Decimal,
+    pub monthly_total: Decimal,
+    pub total_interest: Decimal,
+    pub total_insurance: Decimal,
+    pub guarantee_net: Decimal,
+    pub upfront_fees: Decimal,
+    pub account_fees_total: Decimal,
+    /// Coût total jusqu'au dernier remboursement (intérêts + assurance + frais + garantie nette + compte).
+    pub total_cost: Decimal,
+    pub horizon_months: u16,
+    /// Coût si le bien est revendu à l'horizon (indemnités de remboursement anticipé comprises).
+    pub cost_at_horizon: Decimal,
+    pub ira_at_horizon: Decimal,
+    pub taeg_pct: Decimal,
+    /// TAEG du prêt principal avec tous les frais : contrôle prudent de l'usure.
+    pub taeg_main_pct: Decimal,
+    pub usury_cap_pct: Decimal,
+    pub usury_ok: bool,
+    /// Mensualité totale estimée du montage (PTZ, Action Logement compris) et respect du plafond de 35 %.
+    pub montage_monthly_estimate: Decimal,
+    pub hcsf_cap: Decimal,
+    pub hcsf_ok: bool,
+    /// Écarts avec l'offre de référence (positif = moins cher que la référence).
+    pub gain_vs_reference: Decimal,
+    pub gain_vs_reference_at_horizon: Decimal,
+    pub monthly_delta_vs_reference: Decimal,
+    /// Capital empruntable (principal + complémentaire) pour la même mensualité que la référence.
+    pub borrowing_capacity_same_monthly: Decimal,
+    /// Faux tant que le taux (ou la durée du prêt complémentaire) n'est pas saisi : l'offre est alors
+    /// exclue du verdict et ses chiffres ne doivent pas être affichés.
+    pub complete: bool,
+    pub issues: Vec<String>,
+}
+
+/// Position d'un taux par rapport à la moyenne du marché.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MarketRateContext {
+    pub market_rate_pct: Decimal,
+    pub market_duration_years: u16,
+    pub source: String,
+    pub reference_rate_pct: Decimal,
+    /// Écart taux de référence − marché, en points (positif = au-dessus du marché).
+    pub reference_gap_pts: Decimal,
+}
+
+/// Verdict : rester, négocier ou changer de banque.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BankDecision {
+    Incomplete,
+    Stay,
+    Negotiate,
+    Switch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BankRecommendation {
+    pub decision: BankDecision,
+    pub title: String,
+    pub details: Vec<String>,
+}
+
+/// Comparaison complète des offres saisies.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BankComparison {
+    pub envelope_kind: Option<EnvelopeKind>,
+    pub envelope_title: String,
+    pub principal: Decimal,
+    pub ptz_amount: Decimal,
+    pub action_logement_amount: Decimal,
+    pub horizon_years: u16,
+    pub reference_id: Option<String>,
+    pub best_id: Option<String>,
+    /// Taux que l'offre de référence doit atteindre pour égaler la meilleure offre (coût à l'horizon).
+    pub break_even_reference_rate_pct: Option<Decimal>,
+    /// Seuil de gain au-delà duquel changer de banque vaut l'effort.
+    pub switch_threshold_eur: Decimal,
+    pub market: Option<MarketRateContext>,
+    pub recommendation: BankRecommendation,
+    pub results: Vec<BankOfferResult>,
+}
+
 /// État d'une étape de la feuille de route.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoadmapStepState {
@@ -1007,6 +1312,9 @@ impl RoadmapProgress {
             if !id_ok {
                 return Err(format!("Identifiant d'étape invalide : « {id} »."));
             }
+            if has_forbidden_text_chars(&step.note, true) {
+                return Err(format!("La note de l'étape {id} contient des caractères de contrôle ou d'inversion du sens d'écriture."));
+            }
             if step.note.chars().count() > Self::MAX_NOTE_CHARS {
                 return Err(format!(
                     "Note trop longue pour l'étape {id} (max {} caractères).",
@@ -1036,6 +1344,9 @@ pub struct BackupBundle {
     /// Avancement de la feuille de route (absent des sauvegardes antérieures à v0.5 : vide par défaut).
     #[serde(default)]
     pub roadmap: RoadmapProgress,
+    /// Offres bancaires comparées (absentes des sauvegardes antérieures à v0.6 : vide par défaut).
+    #[serde(default)]
+    pub bank_offers: BankOffersBook,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1050,6 +1361,57 @@ pub struct CachedStationIsochrone {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_num_formats_numbers_the_french_way() {
+        assert_eq!(fr_num(27.14, 1), "27,1");
+        assert_eq!(fr_num(-18.75, 1), "-18,8");
+        assert_eq!(fr_num(1233.4, 0), "1\u{a0}233");
+        assert_eq!(fr_num(1234567.891, 2), "1\u{a0}234\u{a0}567,89");
+        assert_eq!(fr_num(-0.04, 1), "0,0");
+        assert_eq!(fr_num(999.96, 1), "1\u{a0}000,0");
+        assert_eq!(fr_num(f64::NAN, 1), "—");
+        assert_eq!(fr_num(42.0, 0), "42");
+        // Decimal : demi-unité arrondie vers le haut, jamais tronquée
+        assert_eq!(fr_dec(dec!(1232.5), 0), "1\u{a0}233");
+        assert_eq!(fr_dec(dec!(1232.49), 0), "1\u{a0}232");
+        assert_eq!(fr_dec(dec!(4.055), 2), "4,06");
+        assert_eq!(fr_dec(dec!(-2.5), 0), "-3");
+    }
+
+    #[test]
+    fn free_text_fields_reject_control_and_bidi_override_characters() {
+        assert!(!has_forbidden_text_chars("Maxence Dupont-Élysée « T2 »", false));
+        assert!(!has_forbidden_text_chars("ligne 1\nligne 2\ttab", true));
+        assert!(has_forbidden_text_chars("ligne 1\nligne 2", false));
+        assert!(has_forbidden_text_chars("nom\u{0}", true));
+        assert!(has_forbidden_text_chars("txt.exe\u{202E}fdp", true));
+        assert!(has_forbidden_text_chars("\u{2066}isolé\u{2069}", true));
+
+        let mut p = BorrowerProfile::default();
+        p.display_name = "Max\u{202E}ecnam".into();
+        assert!(p.validate().is_err());
+        let mut b = Baremes2026::default();
+        b.market_rate_source = "source\u{0}".into();
+        assert!(b.validate().is_err());
+        let book = BankOffersBook {
+            offers: vec![BankOffer { id: "a".into(), bank_name: "Banque\u{202E}".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert!(book.validate().is_err());
+        let mut ok_notes = BankOffersBook {
+            offers: vec![BankOffer { id: "a".into(), bank_name: "Banque".into(), notes: "Taux 3,15 %\nfrais offerts".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert!(ok_notes.validate().is_ok());
+        ok_notes.offers[0].notes.push('\u{1b}');
+        assert!(ok_notes.validate().is_err());
+        let mut r = RoadmapProgress::default();
+        r.steps.insert("note".into(), RoadmapStepState { note: "rdv\nOK".into(), ..Default::default() });
+        assert!(r.validate().is_ok());
+        r.steps.insert("note2".into(), RoadmapStepState { note: "\u{202D}x".into(), ..Default::default() });
+        assert!(r.validate().is_err());
+    }
 
     #[test]
     fn roadmap_progress_validation_rejects_malformed_input() {

@@ -9,6 +9,10 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (
   - Solveur de **lissage multi-prêts** (Prêt Habitat LBP + PTZ à différé 0–10 ans + Action Logement 30 k€ à 1 %).
   - Garantie **Crédit Logement Initio (< 37 ans)** vs Classic, comparaison **CNP vs délégation Loi Lemoine**, calcul du **TAEG légal** face aux **taux d'usure T4 2026**.
   - **Dossier Emprunteur LBP imprimable / PDF** + **Checklist interactive des 11 pièces justificatives**.
+- **Faut-il changer de banque ?** (onglet « Comparer les banques ») :
+  - Saisie de l'offre de La Banque Postale (préremplie) et des offres concurrentes écrites : taux, assurance (capital initial ou restant dû), garantie et restitution, frais de dossier, courtier, surcoût de compte et domiciliation, prêt complémentaire (prêts « jeunes » à 0 %), indemnités de remboursement anticipé.
+  - Calcul au centime à besoin égal : mensualité, TAEG et usure, endettement de 35 %, coût total et coût en cas de revente à l'horizon choisi.
+  - Verdict rester / négocier / changer, et taux exact à obtenir de La Banque Postale pour égaler la meilleure offre ; repères de marché sourcés.
 - **Feuille de route personnelle** (onglet dédié) :
   - 7 phases et une trentaine d'étapes datées, de la préparation du dossier bancaire à la première année après l'achat, chiffrées avec votre profil (apport, enveloppes, gain d'un 0,1 point de taux, économie d'assurance) et vos gares prioritaires.
   - Piste recommandée (ancien, neuf + PTZ, BRS) + piste parallèle, dates clés (fin du PTZ, taux d'usure, M15 Sud), règles d'or et « coups audacieux » avec leurs risques.

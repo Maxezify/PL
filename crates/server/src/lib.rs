@@ -11,8 +11,9 @@ use axum::{
     Json, Router,
 };
 use chrono::{Datelike, Utc};
-use maxence_immo_domain::{
-    BackupBundle, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
+use maxence_immo_domain::{fr_dec, fr_num, 
+    BackupBundle, BankComparison, BankOffersBook, Baremes2026, BorrowerProfile,
+    CachedStationIsochrone, ChecklistItem,
     FinancingEnvelope, IngestListingPayload, Listing, ListingStatus, PriceHistoryEntry,
     RoadmapProgress, ScoringWeights, Station, StationOpportunity,
 };
@@ -358,6 +359,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/dossier/feasibility", get(api_feasibility_dossier))
         .route("/api/checklist/:id", patch(api_patch_checklist))
         .route("/api/roadmap", get(api_get_roadmap).put(api_put_roadmap))
+        .route("/api/bank-comparison", get(api_get_bank_comparison).put(api_put_bank_comparison))
         .route("/api/backup/export", get(api_export_backup))
         .route("/api/backup/import", post(api_import_backup))
         .route("/api/open-external", post(api_open_external))
@@ -1569,9 +1571,9 @@ fn clean_megatitle(
         None => String::new(),
     };
     let surf = if (surface_m2 - surface_m2.round()).abs() < 0.05 {
-        format!("{:.0} m²", surface_m2)
+        format!("{} m²", fr_num(surface_m2, 0))
     } else {
-        format!("{:.1} m²", surface_m2)
+        format!("{} m²", fr_num(surface_m2, 1))
     };
     let loc = if !commune.trim().is_empty() && !is_junk_commune_name(commune) {
         commune.trim()
@@ -3689,6 +3691,52 @@ async fn api_patch_checklist(
     Ok(Json(updated))
 }
 
+#[derive(Serialize)]
+struct BankComparisonResponse {
+    /// Carnet enregistré, ou offre La Banque Postale préremplie (non enregistrée) si le carnet est vide.
+    book: BankOffersBook,
+    comparison: BankComparison,
+}
+
+fn bank_comparison_response(
+    state: &AppState,
+    stored: BankOffersBook,
+) -> Result<BankComparisonResponse, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let envelopes = state
+        .bootstrap_cache
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| c.envelopes.clone()))
+        .unwrap_or_else(|| compute_all_envelopes(&profile, &baremes));
+    let mut book = stored;
+    if book.offers.is_empty() {
+        let env = maxence_immo_finance::bank_compare::pick_envelope(&envelopes, book.envelope_kind);
+        book.offers = vec![maxence_immo_finance::bank_compare::default_reference_offer(&profile, env)];
+    }
+    let comparison =
+        maxence_immo_finance::bank_compare::compare_bank_offers(&profile, &baremes, &envelopes, &book);
+    Ok(BankComparisonResponse { book, comparison })
+}
+
+async fn api_get_bank_comparison(
+    State(state): State<AppState>,
+) -> Result<Json<BankComparisonResponse>, (StatusCode, String)> {
+    let stored = state.storage.get_bank_offers().map_err(internal_err)?;
+    Ok(Json(bank_comparison_response(&state, stored)?))
+}
+
+async fn api_put_bank_comparison(
+    State(state): State<AppState>,
+    Json(mut book): Json<BankOffersBook>,
+) -> Result<Json<BankComparisonResponse>, (StatusCode, String)> {
+    book.validate().map_err(|msg| (StatusCode::BAD_REQUEST, format!("Offres refusées : {msg}")))?;
+    book.updated_at = Some(Utc::now());
+    state.storage.save_bank_offers(&book).map_err(internal_err)?;
+    Ok(Json(bank_comparison_response(&state, book)?))
+}
+
 async fn api_get_roadmap(
     State(state): State<AppState>,
 ) -> Result<Json<RoadmapProgress>, (StatusCode, String)> {
@@ -3749,6 +3797,12 @@ async fn api_import_backup(
         (
             StatusCode::BAD_REQUEST,
             format!("Sauvegarde refusée (feuille de route) : {}", e),
+        )
+    })?;
+    bundle.bank_offers.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Sauvegarde refusée (offres bancaires) : {}", e),
         )
     })?;
     state.storage.import_backup(&bundle).map_err(internal_err)?;
@@ -5190,8 +5244,8 @@ async fn sync_baremes_internal(state: &AppState) -> Result<BaremesSyncReport, (S
             sources.insert(
                 0,
                 format!(
-                    "{} (en direct : usure ≥20 ans = {:.2} %, 10–20 ans = {:.2} %, taux moyen = {:.2} %)",
-                    bdf_label, r_20p, r_10_20, avg_20p
+                    "{} (en direct : usure ≥20 ans = {} %, 10–20 ans = {} %, taux moyen = {} %)",
+                    bdf_label, fr_dec(r_20p, 2), fr_dec(r_10_20, 2), fr_dec(avg_20p, 2)
                 ),
             );
             if !live_official_json_ok {
@@ -5275,10 +5329,10 @@ async fn sync_baremes_internal(state: &AppState) -> Result<BaremesSyncReport, (S
             official.action_logement_max_months = terms.max_months;
             any_live_update = true;
             sources.push(format!(
-                "{} (en direct : {} € à {:.2} %, max {} ans)",
+                "{} (en direct : {} € à {} %, max {} ans)",
                 al_label,
                 terms.max_eur,
-                terms.rate_pct,
+                fr_dec(terms.rate_pct, 2),
                 terms.max_months / 12
             ));
         } else {
@@ -6795,6 +6849,82 @@ mod tests {
             app.clone().oneshot(cross).await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    async fn bank_comparison_api_prefills_validates_and_compares() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+        let req = |method: Method, body: Option<&str>| {
+            Request::builder()
+                .method(method)
+                .uri("/api/bank-comparison")
+                .header("host", "127.0.0.1:8787")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty))
+                .unwrap()
+        };
+        let read = |res: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+
+        // Carnet vide : La Banque Postale préremplie depuis le profil, comparaison « à compléter »
+        let res = app.clone().oneshot(req(Method::GET, None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = read(res).await;
+        assert_eq!(v["book"]["offers"][0]["bank_name"], "La Banque Postale");
+        assert_eq!(v["book"]["offers"][0]["is_reference"], true);
+        assert_eq!(v["comparison"]["recommendation"]["decision"], "incomplete");
+        assert!(storage.get_bank_offers().unwrap().offers.is_empty(), "rien n'est enregistré sans action");
+
+        // Deux offres valides : enregistrées et comparées
+        let book = r#"{"horizon_years":10,"offers":[
+            {"id":"lbp","bank_name":"La Banque Postale","is_reference":true,"nominal_rate_pct":3.6,"duration_years":25,"insurance_rate_pct":0.3,"dossier_fees_eur":1000},
+            {"id":"rival","bank_name":"Banque B","nominal_rate_pct":3.1,"duration_years":25,"insurance_rate_pct":0.3,"dossier_fees_eur":1000}]}"#;
+        let res = app.clone().oneshot(req(Method::PUT, Some(book))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = read(res).await;
+        assert_eq!(v["comparison"]["best_id"], "rival");
+        assert_eq!(v["comparison"]["recommendation"]["decision"], "switch");
+        assert_eq!(storage.get_bank_offers().unwrap().offers.len(), 2);
+
+        // Entrées invalides : refusées, rien n'est écrasé
+        for bad in [
+            r#"{"offers":[{"id":"a","bank_name":"A","nominal_rate_pct":25}]}"#,
+            r#"{"offers":[{"id":"a","bank_name":"A","domiciliation_years":15}]}"#,
+            r#"{"offers":[{"id":"A B","bank_name":"A"}]}"#,
+            r#"{"offers":[{"id":"a","bank_name":""}]}"#,
+            r#"{"offers":[{"id":"a","bank_name":"A","is_reference":true},{"id":"b","bank_name":"B","is_reference":true}]}"#,
+            r#"{"offers":[{"id":"a","bank_name":"A","guarantee_upfront_eur":100,"guarantee_refund_eur":500}]}"#,
+            r#"{"offers":[{"id":"a","bank_name":"A","extra_loan_amount_eur":20000,"extra_loan_months":0}]}"#,
+            r#"{"horizon_years":0,"offers":[]}"#,
+        ] {
+            let res = app.clone().oneshot(req(Method::PUT, Some(bad))).await.unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{}", bad);
+        }
+        assert_eq!(storage.get_bank_offers().unwrap().offers.len(), 2);
     }
 
     #[test]

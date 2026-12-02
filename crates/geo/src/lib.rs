@@ -4,7 +4,7 @@ pub mod stations;
 use anyhow::Result;
 use geo::{Contains, Point};
 use geojson::GeoJson;
-use maxence_immo_domain::{
+use maxence_immo_domain::{fr_num, 
     AdemeCandidate, AddressConfidence, CoordWgs84, GeoResolution, IngestListingPayload, Station,
 };
 use reqwest::Client;
@@ -462,7 +462,7 @@ pub fn score_ademe_candidate(
     }
     if (params.surface_m2 - cand_surface).abs() <= 0.5 {
         score += 8;
-        reasons.push(format!("Surface {:.1} m² ✓", cand_surface));
+        reasons.push(format!("Surface {} m² ✓", fr_num(cand_surface, 1)));
     }
 
     // 1. Croisement année / période de construction
@@ -969,10 +969,10 @@ pub async fn resolve_listing_geo(
             client,
             AddressConfidence::MultipleCandidates,
             format!(
-                "{} adresses candidates via DPE ADEME (entre {:.0} et {:.0} min à pied)",
+                "{} adresses candidates via DPE ADEME (entre {} et {} min à pied)",
                 cands.len(),
-                if min_w.is_finite() { min_w } else { 0.0 },
-                max_w
+                fr_num(if min_w.is_finite() { min_w } else { 0.0 }, 0),
+                fr_num(max_w, 0)
             ),
             Some(format!("{} (+ {} autres candidats)", best.address_ban, cands.len() - 1)),
             best.coord,

@@ -1,4 +1,4 @@
-use maxence_immo_domain::{
+use maxence_immo_domain::{fr_dec, fr_num, 
     AddressConfidence, BorrowerProfile, EnvelopeKind, FinancingEnvelope, FloodRiskLevel,
     IngestListingPayload, Listing, ListingScore, PropertyFinancingPlan, ScoringWeights, Station,
     StationHorizon, StationOpportunity,
@@ -397,10 +397,6 @@ pub fn evaluate_one_bedroom(payload: &IngestListingPayload) -> (bool, String) {
     }
 }
 
-/// Arrondi à `dp` décimales (demi vers le haut) avant affichage : `format!("{:.0}")` sur un `Decimal` TRONQUE.
-fn rd(v: Decimal, dp: u32) -> Decimal {
-    v.round_dp_with_strategy(dp, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
-}
 
 /// Prime de prix du neuf sur l'ancien local, à TVA 20 % (DVF 2024-2025 : VEFA ≈ 1,35 × ancien autour des
 /// gares du référentiel, dont ≈ 5 % de parking vendu avec le logement). Vérifiée contre les données générées
@@ -588,20 +584,20 @@ pub fn rank_stations_for_profile(
             ));
         }
         if acc_ancien {
-            highlights.push(format!("~{:.0} m² achetables dans l'ancien", buyable_ancien));
+            highlights.push(format!("~{} m² achetables dans l'ancien", fr_num(buyable_ancien, 0)));
         }
         if acc_neuf {
-            highlights.push(format!("~{:.0} m² achetables dans le neuf + PTZ", buyable_neuf));
+            highlights.push(format!("~{} m² achetables dans le neuf + PTZ", fr_num(buyable_neuf, 0)));
         }
         if let Some(m_brs) = buyable_brs.filter(|&m| m >= min_m2) {
-            highlights.push(format!("~{:.0} m² accessibles en BRS", m_brs));
+            highlights.push(format!("~{} m² accessibles en BRS", fr_num(m_brs, 0)));
         }
 
         let mut cautions = Vec::new();
         if !acc_ancien && !acc_neuf && !acc_brs {
             cautions.push(format!(
-                "Marché tendu pour le budget actuel (surface médiane estimée {:.0} m² < {:.0} m²).",
-                best_m2, min_m2
+                "Marché tendu pour le budget actuel (surface médiane estimée {} m² < {} m²).",
+                fr_num(best_m2, 0), fr_num(min_m2, 0)
             ));
         }
         if st.flood_risk == FloodRiskLevel::EleveMarneSeine {
@@ -695,34 +691,34 @@ pub fn score_listing(
         Some(mins) => {
             if mins <= 5.0 {
                 strengths.push(format!(
-                    "À {:.0} min à pied réels de {}",
-                    mins,
+                    "À {} min à pied réels de {}",
+                    fr_num(mins, 0),
                     listing.geo.nearest_station_name.as_deref().unwrap_or("la gare")
                 ));
                 98.0
             } else if mins <= 8.0 {
                 strengths.push(format!(
-                    "À {:.0} min à pied de {}",
-                    mins,
+                    "À {} min à pied de {}",
+                    fr_num(mins, 0),
                     listing.geo.nearest_station_name.as_deref().unwrap_or("la gare")
                 ));
                 88.0
             } else if mins <= profile.max_walk_minutes as f64 {
                 strengths.push(format!(
-                    "Dans la limite des {} min ({:.0} min à pied)",
-                    profile.max_walk_minutes, mins
+                    "Dans la limite des {} min ({} min à pied)",
+                    profile.max_walk_minutes, fr_num(mins, 0)
                 ));
                 76.0
             } else if mins <= (profile.max_walk_minutes as f64) + 3.0 {
                 warnings.push(format!(
-                    "Légèrement au-delà des {} min ({:.1} min à pied estimés).",
-                    profile.max_walk_minutes, mins
+                    "Légèrement au-delà des {} min ({} min à pied estimés).",
+                    profile.max_walk_minutes, fr_num(mins, 1)
                 ));
                 45.0
             } else {
                 warnings.push(format!(
-                    "Hors critère ≤ {} min ({:.0} min à pied de la gare la plus proche).",
-                    profile.max_walk_minutes, mins
+                    "Hors critère ≤ {} min ({} min à pied de la gare la plus proche).",
+                    profile.max_walk_minutes, fr_num(mins, 0)
                 ));
                 15.0
             }
@@ -735,20 +731,20 @@ pub fn score_listing(
                 let max_ok = profile.max_walk_minutes as f64;
                 if max_w <= max_ok {
                     strengths.push(format!(
-                        "Tous les candidats DPE sont entre {:.0} et {:.0} min à pied (≤ {} min)",
-                        min_w, max_w, profile.max_walk_minutes
+                        "Tous les candidats DPE sont entre {} et {} min à pied (≤ {} min)",
+                        fr_num(min_w, 0), fr_num(max_w, 0), profile.max_walk_minutes
                     ));
                     80.0
                 } else if min_w <= max_ok {
                     warnings.push(format!(
-                        "Fourchette estimée entre {:.0} et {:.0} min à pied : confirmer la rue exacte.",
-                        min_w, max_w
+                        "Fourchette estimée entre {} et {} min à pied : confirmer la rue exacte.",
+                        fr_num(min_w, 0), fr_num(max_w, 0)
                     ));
                     58.0
                 } else {
                     warnings.push(format!(
-                        "Candidats DPE estimés entre {:.0} et {:.0} min (> {} min).",
-                        min_w, max_w, profile.max_walk_minutes
+                        "Candidats DPE estimés entre {} et {} min (> {} min).",
+                        fr_num(min_w, 0), fr_num(max_w, 0), profile.max_walk_minutes
                     ));
                     25.0
                 }
@@ -770,20 +766,20 @@ pub fn score_listing(
             let rfr_blocked = p.warnings.iter().any(|w| w.starts_with("Non éligible"));
             if p.financeable && effort <= 32.0 {
                 strengths.push(format!(
-                    "Confortablement finançable (HCSF {:.1} % · tout compris {:.0} €/mois soit {:.1} %)",
-                    hcsf, rd(p.total_monthly_housing_cost, 0), effort
+                    "Confortablement finançable (HCSF {} % · tout compris {} €/mois soit {} %)",
+                    fr_num(hcsf, 1), fr_dec(p.total_monthly_housing_cost, 0), fr_num(effort, 1)
                 ));
                 96.0
             } else if p.financeable && effort <= 35.5 {
                 strengths.push(format!(
-                    "Finançable LBP & budget propriétaire respecté ({:.0} €/mois tout compris · reste à vivre réel {:.0} €)",
-                    rd(p.total_monthly_housing_cost, 0), rd(p.reste_a_vivre, 0)
+                    "Finançable LBP & budget propriétaire respecté ({} €/mois tout compris · reste à vivre réel {} €)",
+                    fr_dec(p.total_monthly_housing_cost, 0), fr_dec(p.reste_a_vivre, 0)
                 ));
                 85.0
             } else if p.financeable {
                 warnings.push(format!(
-                    "Finançable HCSF ({:.1} %), mais effort logement réel élevé ({:.1} % · {:.0} €/mois tout compris).",
-                    hcsf, effort, rd(p.total_monthly_housing_cost, 0)
+                    "Finançable HCSF ({} %), mais effort logement réel élevé ({} % · {} €/mois tout compris).",
+                    fr_num(hcsf, 1), fr_num(effort, 1), fr_dec(p.total_monthly_housing_cost, 0)
                 ));
                 68.0
             } else if rfr_blocked {
@@ -791,32 +787,32 @@ pub fn score_listing(
                 15.0
             } else if hcsf <= 35.0 && !p.budget_ok {
                 warnings.push(format!(
-                    "OK banque HCSF ({:.1} %), MAIS hors budget propriétaire tout compris ({:.0} €/mois dont {:.0} € de charges TF/copro/MRH/entretien).",
-                    hcsf, rd(p.total_monthly_housing_cost, 0), rd(p.total_owner_charges_monthly, 0)
+                    "OK banque HCSF ({} %), MAIS hors budget propriétaire tout compris ({} €/mois dont {} € de charges TF/copro/MRH/entretien).",
+                    fr_num(hcsf, 1), fr_dec(p.total_monthly_housing_cost, 0), fr_dec(p.total_owner_charges_monthly, 0)
                 ));
                 44.0
             } else if hcsf <= 35.0 && !p.usury_ok {
                 warnings.push(format!(
-                    "TAEG ({:.2} %) au-dessus du taux d'usure : délégation d'assurance nécessaire.",
-                    rd(p.taeg_pct, 2)
+                    "TAEG ({} %) au-dessus du taux d'usure : délégation d'assurance nécessaire.",
+                    fr_dec(p.taeg_pct, 2)
                 ));
                 48.0
             } else if hcsf <= 35.0 {
                 warnings.push(format!(
-                    "Reste à vivre réel ({:.0} €/mois) sous le seuil prudent Île-de-France malgré un HCSF à {:.1} %.",
-                    rd(p.reste_a_vivre, 0), hcsf
+                    "Reste à vivre réel ({} €/mois) sous le seuil prudent Île-de-France malgré un HCSF à {} %.",
+                    fr_dec(p.reste_a_vivre, 0), fr_num(hcsf, 1)
                 ));
                 42.0
             } else if hcsf <= 37.0 {
                 warnings.push(format!(
-                    "Légèrement hors capacité HCSF ({:.1} % · {:.0} €/mois tout compris) : négociable ou apport à ajuster.",
-                    hcsf, rd(p.total_monthly_housing_cost, 0)
+                    "Légèrement hors capacité HCSF ({} % · {} €/mois tout compris) : négociable ou apport à ajuster.",
+                    fr_num(hcsf, 1), fr_dec(p.total_monthly_housing_cost, 0)
                 ));
                 34.0
             } else {
                 warnings.push(format!(
-                    "Hors capacité HCSF ({:.1} % banque · {:.1} % tout compris).",
-                    hcsf, effort
+                    "Hors capacité HCSF ({} % banque · {} % tout compris).",
+                    fr_num(hcsf, 1), fr_num(effort, 1)
                 ));
                 12.0
             }
@@ -828,18 +824,18 @@ pub fn score_listing(
     let dvf_raw: f64 = match listing.dvf_diff_pct {
         Some(diff) => {
             if diff <= -10.0 {
-                strengths.push(format!("Décote attractive : {:.1} % sous le prix médian DVF local", diff));
+                strengths.push(format!("Décote attractive : {} % sous le prix médian DVF local", fr_num(diff, 1)));
                 96.0
             } else if diff <= -3.0 {
-                strengths.push(format!("Bien positionné : {:.1} % sous la médiane DVF locale", diff));
+                strengths.push(format!("Bien positionné : {} % sous la médiane DVF locale", fr_num(diff, 1)));
                 85.0
             } else if diff <= 6.0 {
                 72.0
             } else if diff <= 15.0 {
-                warnings.push(format!("Prix affiché +{:.1} % au-dessus du DVF local : marge de négociation à tester.", diff));
+                warnings.push(format!("Prix affiché +{} % au-dessus du DVF local : marge de négociation à tester.", fr_num(diff, 1)));
                 50.0
             } else {
-                warnings.push(format!("Bien nettement surcoté (+{:.1} % vs DVF local).", diff));
+                warnings.push(format!("Bien nettement surcoté (+{} % vs DVF local).", fr_num(diff, 1)));
                 22.0
             }
         }
@@ -854,14 +850,14 @@ pub fn score_listing(
     }
     if listing.surface_m2 >= 42.0 {
         quality_raw += 14.0;
-        strengths.push(format!("Belle surface T2 ({:.0} m²)", listing.surface_m2));
+        strengths.push(format!("Belle surface T2 ({} m²)", fr_num(listing.surface_m2, 0)));
     } else if listing.surface_m2 >= profile.min_surface_m2 {
         quality_raw += 6.0;
     } else {
         quality_raw -= 18.0;
         warnings.push(format!(
-            "Surface ({:.0} m²) inférieure à votre cible ({:.0} m²).",
-            listing.surface_m2, profile.min_surface_m2
+            "Surface ({} m²) inférieure à votre cible ({} m²).",
+            fr_num(listing.surface_m2, 0), fr_num(profile.min_surface_m2, 0)
         ));
     }
     if listing.has_balcony_or_terrace {
@@ -894,14 +890,14 @@ pub fn score_listing(
         if avg > 0.0 && avg <= 750.0 {
             quality_raw += 4.0;
             strengths.push(format!(
-                "Facture énergétique DPE maîtrisée ({:.0}–{:.0} €/an, soit ~{:.0} €/mois)",
-                rd(lo, 0), rd(hi, 0), avg / 12.0
+                "Facture énergétique DPE maîtrisée ({}–{} €/an, soit ~{} €/mois)",
+                fr_dec(lo, 0), fr_dec(hi, 0), fr_num(avg / 12.0, 0)
             ));
         } else if avg >= 1300.0 {
             quality_raw -= 5.0;
             warnings.push(format!(
-                "Facture énergétique DPE élevée ({:.0}–{:.0} €/an, soit ~{:.0} €/mois) : vérifier si chauffage inclus dans la copro.",
-                rd(lo, 0), rd(hi, 0), avg / 12.0
+                "Facture énergétique DPE élevée ({}–{} €/an, soit ~{} €/mois) : vérifier si chauffage inclus dans la copro.",
+                fr_dec(lo, 0), fr_dec(hi, 0), fr_num(avg / 12.0, 0)
             ));
         }
     }
