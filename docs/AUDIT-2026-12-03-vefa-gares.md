@@ -1,6 +1,6 @@
 # Audit Maxence-Immo v0.8.0 — 03/12/2026 : achat sur plan (VEFA) et gares RER C / RER D
 
-Cinquième passe, après l'audit de la v0.7.0 (`AUDIT-2026-12-02-banques.md`). Demande :
+Cinquième passe, après l'audit de la v0.7.0 (`AUDIT-2026-12-02-banques.md`). Le simulateur a ensuite été contre-audité en v0.8.1 (`AUDIT-2026-12-03-vefa-contre-audit.md`) : les règles du tableau ci-dessous ont été précisées en conséquence. Demande :
 
 - un simulateur d'achat sur plan, qui montre mois par mois ce qui est payé jusqu'aux clés ;
 - des explications détaillées, notamment la réponse à la question « si l'acte est signé début 2027 pour une livraison au 3e trimestre 2028, faut-il commencer à rembourser le crédit, et l'apport peut-il aider ? » ;
@@ -105,12 +105,12 @@ Il se trouve dans l'onglet « Crédit & Dossier LBP » : bouton « Achat sur pla
 | Appels de fonds plafonnés en cumul : 35 % aux fondations, 70 % hors d'eau, 95 % à l'achèvement, solde à la livraison | CCH art. R261-14, cité par service-public.fr F39743 et ANIL « Acheter sur plan » |
 | Solde de 5 % consignable en cas de réserves de conformité à la livraison | service-public.fr F2956, ANIL |
 | Dépôt de garantie : 5 % au plus si l'acte est signé dans l'année, 2 % entre 1 et 2 ans, aucun au-delà ; sur un compte spécial au nom de l'acheteur | CCH art. R261-28 et R261-29, cités par service-public.fr F2963 |
-| Rétractation de 10 jours après la remise du contrat de réservation ; projet d'acte notifié au moins un mois avant la signature | service-public.fr F2963 et F2961 |
+| Rétractation de 10 jours à compter du lendemain de la première présentation de la lettre recommandée qui notifie le contrat de réservation (ou de sa remise en main propre) ; projet d'acte notifié au moins un mois avant la signature (point de départ précisé par le contre-audit v0.8.1) | service-public.fr F2963 et F2961 |
 | Intérêts intercalaires dus dès le premier déblocage, jusqu'au début du remboursement | service-public.fr F2956, ANIL « Contrat de crédit immobilier » |
 | Pénalités de retard seulement si le contrat prévoit une clause pénale | service-public.fr F2956 |
-| Défauts apparents : à signaler dans le mois qui suit la prise de possession, action en justice dans l'année qui suit, soit 13 mois au plus tard | service-public.fr F2956 et F2958, ANIL |
+| Défauts apparents : à signaler dans le mois qui suit la prise de possession, action en justice dans l'année qui suit, soit 13 mois après la prise de possession, ou 1 an après la réception des travaux si elle est plus tardive (seconde branche ajoutée par le contre-audit v0.8.1) | service-public.fr F2956 et F2958, ANIL |
 | Préavis du locataire d'un logement vide : 1 mois en zone tendue, à préciser dans la lettre de congé (sinon 3 mois) | service-public.fr F1168 |
-| Taxe foncière : exonération de 2 ans à partir du 1er janvier qui suit l'achèvement, que la commune peut réduire | service-public.fr F59 |
+| Taxe foncière : exonération de 2 ans à partir du 1er janvier qui suit l'achèvement, que la commune peut réduire ; déclaration H2 dans les 90 jours, à faire par l'acheteur en VEFA ; déclarée en retard, exonération limitée à la période restant à courir après le 31 décembre de l'année qui suit la déclaration (ajouté par le contre-audit v0.8.1) | service-public.fr F59 et R1253, BOFiP BOI-IF-TFB-10-60-20 |
 
 ### Calculs vérifiés à la main
 

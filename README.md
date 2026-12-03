@@ -61,6 +61,7 @@ cargo run -p maxence-immo-server
 
 Le rapport d'audit du 30/11/2026 et le suivi des corrections (v0.4.0) sont dans [`docs/AUDIT-2026-11-30.md`](docs/AUDIT-2026-11-30.md).
 Le simulateur d'achat sur plan (VEFA) et les gares RER C / RER D (v0.8.0) sont audités dans [`docs/AUDIT-2026-12-03-vefa-gares.md`](docs/AUDIT-2026-12-03-vefa-gares.md) : règles appliquées et leurs sources, calculs refaits à la main, points restant à vérifier.
+Le contre-audit du simulateur VEFA (v0.8.1) est dans [`docs/AUDIT-2026-12-03-vefa-contre-audit.md`](docs/AUDIT-2026-12-03-vefa-contre-audit.md) : défauts corrigés, règles confirmées, points auparavant bloqués et ce qui reste à vérifier.
 Les frais de garantie Crédit Logement sont des **estimations** paramétrables dans l'onglet *Sauvegarde & Barèmes* : remplacez-les par les montants de votre offre de prêt.
 
 ## Signature des mises à jour

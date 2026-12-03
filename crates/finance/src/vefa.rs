@@ -98,6 +98,9 @@ struct Run {
     peak_construction: Decimal,
     /// Mois le plus lourd pendant le préavis (loyer + mensualité + charges).
     peak_overlap: Decimal,
+    /// Mois le plus lourd de l'acte à la fin de la simulation, et ce mois (le premier à l'atteindre).
+    peak_all: Decimal,
+    peak_all_month: Option<i32>,
     shortfall: Decimal,
     undisbursed: Decimal,
 }
@@ -121,6 +124,29 @@ fn pct_label(v: Decimal) -> String {
     let n = v.normalize();
     let dp = n.scale().min(2);
     fmt_pct(n, dp)
+}
+
+/// Mois lisible dans les messages (« juin 2029 ») ; `vefa_month_label` garde le format AAAA-MM des données.
+fn month_fr(index: i32) -> String {
+    const NAMES: [&str; 12] = [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ];
+    format!(
+        "{} {}",
+        NAMES[index.rem_euclid(12) as usize],
+        index.div_euclid(12)
+    )
 }
 
 fn eur(v: Decimal) -> String {
@@ -534,6 +560,10 @@ fn run(inputs: &Inputs, settings: &VefaSettings, tl: Timeline, sc: Scenario) -> 
         } else if m > delivery && m <= delivery + overlap {
             out.peak_overlap = out.peak_overlap.max(row.monthly_outflow);
         }
+        if m >= tl.acte && (out.peak_all_month.is_none() || row.monthly_outflow > out.peak_all) {
+            out.peak_all = row.monthly_outflow;
+            out.peak_all_month = Some(m);
+        }
         out.rows.push(row);
     }
     out.interest_capitalized = capitalized;
@@ -846,7 +876,7 @@ pub fn simulate_vefa(
                 "Préfinancement de {} mois, au-delà des {} mois prévus dans votre hypothèse d'offre de prêt. Si l'offre fixe cette limite, le remboursement commencerait vers {} alors que le logement n'est pas livré : environ {} par mois au prorata des {} déjà débloqués, en plus du loyer. Demandez à la banque une durée de préfinancement couvrant le retard possible.",
                 prefinancing_months,
                 settings.max_prefinancing_months,
-                vefa_month_label(switch),
+                month_fr(switch),
                 eur(payment_if_prefinancing_exceeded),
                 eur(outstanding)
             ));
@@ -881,7 +911,7 @@ pub fn simulate_vefa(
     }
     if settings.delay_months > 0 {
         notes.push(format!(
-            "Retard simulé de {} mois : l'achèvement et la livraison sont décalés. Des pénalités de retard ne sont dues que si le contrat comporte une clause pénale, et le contrat peut prévoir des causes légitimes de report (intempéries, défaillance d'une entreprise…). Au-delà, les intérêts intercalaires et l'assurance payés pendant le retard peuvent être réclamés au promoteur comme préjudice.",
+            "Retard simulé de {} mois : l'achèvement et la livraison sont décalés. Des pénalités de retard ne sont dues que si le contrat comporte une clause pénale, et le contrat peut prévoir des causes légitimes de report (intempéries, défaillance d'une entreprise…). En dehors de ces causes, vous pouvez demander réparation du préjudice au promoteur : service-public.fr cite notamment les frais de relogement (loyers), le garde-meubles, les intérêts intercalaires et les cotisations d'assurance payés inutilement pendant le retard.",
             settings.delay_months
         ));
     }
@@ -891,12 +921,33 @@ pub fn simulate_vefa(
                 .to_string(),
         );
     } else if let Some(last) = main.calls.last() {
+        // Ce qui est exigé dès la signature ne peut dépasser le plafond du stade atteint (art. R261-14).
+        let (cap, stage_txt) = match settings.stage_at_signing {
+            VefaStageAtSigning::NotStarted => (dec!(35), "les fondations ne sont pas achevées"),
+            VefaStageAtSigning::Foundations => (dec!(35), "l'immeuble n'est pas hors d'eau"),
+            VefaStageAtSigning::HorsDEau => (dec!(70), "l'immeuble n'est pas achevé"),
+        };
+        let at_signing = main
+            .calls
+            .iter()
+            .filter(|c| c.month <= acte)
+            .map(|c| c.cum)
+            .max()
+            .unwrap_or(Decimal::ZERO);
+        if at_signing > cap {
+            warnings.push(format!(
+                "L'échéancier saisi demande {} % du prix à la signature de l'acte, alors que {} d'après l'avancement indiqué : la loi limite alors les paiements à {} % du prix (art. R261-14 du Code de la construction). Vérifiez l'échéancier du contrat ou l'avancement du chantier.",
+                pct_label(at_signing),
+                stage_txt,
+                pct_label(cap)
+            ));
+        }
         let expected = delivery + settings.delay_months as i32;
         if last.month != expected {
             notes.push(format!(
                 "La dernière échéance saisie ({}) ne tombe pas le mois de livraison indiqué ({}) : la simulation retient l'échéancier saisi.",
-                vefa_month_label(last.month),
-                vefa_month_label(expected)
+                month_fr(last.month),
+                month_fr(expected)
             ));
         }
     }
@@ -915,7 +966,7 @@ pub fn simulate_vefa(
         ));
     }
     notes.push(format!(
-        "Charges de propriétaire comptées dès la livraison ({} par mois, taxe foncière comprise). Dans le neuf, la taxe foncière est exonérée 2 ans à partir du 1er janvier qui suit l'achèvement, sauf si la commune a réduit cette exonération : le simulateur ne la déduit pas.",
+        "Charges de propriétaire comptées dès la livraison ({} par mois, taxe foncière comprise). Dans le neuf, la taxe foncière est exonérée 2 ans à partir du 1er janvier qui suit l'achèvement, à condition de déclarer le logement dans les 90 jours (déclaration H2) et sauf si la commune a réduit cette exonération : le simulateur ne la déduit pas.",
         eur(inputs.owner_charges)
     ));
     for w in &plan.warnings {
@@ -960,7 +1011,11 @@ pub fn simulate_vefa(
         payment_if_prefinancing_exceeded,
         monthly_net_income: profile.monthly_net_before_tax,
         peak_monthly_interest_and_insurance: round2(main.peak_interest_insurance),
-        peak_monthly_with_rent: round2(main.peak_construction.max(main.peak_overlap)),
+        peak_monthly_with_rent: round2(main.peak_all),
+        peak_month: main
+            .peak_all_month
+            .map(vefa_month_label)
+            .unwrap_or_default(),
         monthly_payment_after_delivery: round2(inputs.monthly_credit + main.extra_monthly),
         extra_monthly_from_capitalization: main.extra_monthly,
         owner_charges_monthly: inputs.owner_charges,
@@ -1260,5 +1315,115 @@ mod tests {
         // Le prix proposé par défaut tient dans la capacité d'emprunt (même montage que l'onglet Finances).
         assert!(r.financeable, "{:?}", r.notes);
         assert!(!r.warnings.iter().any(|w| w.contains("pas finançable")));
+    }
+
+    #[test]
+    fn heaviest_month_is_dated_and_covers_the_months_after_the_keys() {
+        // Loyer faible et aucun mois de préavis : le mois le plus lourd est une mensualité après les clés.
+        for (rent, overlap) in [
+            (dec!(300), 0u8),
+            (dec!(968), 1),
+            (dec!(1500), 2),
+            (Decimal::ZERO, 0),
+        ] {
+            let r = sim(&VefaSettings {
+                rent_override: Some(rent),
+                rent_overlap_months: overlap,
+                ..base_settings()
+            });
+            let acte = vefa_month_index("2027-04").unwrap();
+            let window: Vec<&VefaMonthRow> = r
+                .rows
+                .iter()
+                .filter(|row| vefa_month_index(&row.month).unwrap() >= acte)
+                .collect();
+            let max = window.iter().map(|row| row.monthly_outflow).max().unwrap();
+            assert_eq!(
+                r.peak_monthly_with_rent, max,
+                "loyer {rent}, préavis {overlap}"
+            );
+            let first = window
+                .iter()
+                .find(|row| row.monthly_outflow == max)
+                .unwrap();
+            assert_eq!(r.peak_month, first.month);
+            // Jamais en dessous de ce qui sort chaque mois une fois installé
+            assert!(
+                r.peak_monthly_with_rent
+                    >= r.monthly_payment_after_delivery + r.owner_charges_monthly
+            );
+        }
+    }
+
+    #[test]
+    fn custom_schedule_above_the_legal_ceiling_at_signing_is_flagged() {
+        let calls = |at_acte: Decimal| {
+            vec![
+                VefaCall {
+                    label: "Signature".into(),
+                    month: "2027-04".into(),
+                    cumulative_pct: at_acte,
+                },
+                VefaCall {
+                    label: "Livraison".into(),
+                    month: "2028-10".into(),
+                    cumulative_pct: dec!(100),
+                },
+            ]
+        };
+        let flagged = |stage, at_acte| {
+            sim(&VefaSettings {
+                custom_schedule: true,
+                stage_at_signing: stage,
+                calls: calls(at_acte),
+                ..base_settings()
+            })
+            .warnings
+            .iter()
+            .any(|w| w.contains("R261-14"))
+        };
+        assert!(flagged(VefaStageAtSigning::NotStarted, dec!(50)));
+        assert!(!flagged(VefaStageAtSigning::NotStarted, dec!(35)));
+        assert!(flagged(VefaStageAtSigning::Foundations, dec!(40)));
+        assert!(!flagged(VefaStageAtSigning::HorsDEau, dec!(70)));
+        assert!(flagged(VefaStageAtSigning::HorsDEau, dec!(80)));
+    }
+
+    #[test]
+    fn messages_name_months_in_french() {
+        assert_eq!(month_fr(2029 * 12 + 5), "juin 2029");
+        assert_eq!(month_fr(2028 * 12), "janvier 2028");
+        assert_eq!(month_fr(2027 * 12 + 11), "décembre 2027");
+        // Préfinancement dépassé et dernière échéance hors du mois de livraison : deux messages datés.
+        let r = sim(&VefaSettings {
+            custom_schedule: true,
+            max_prefinancing_months: 6,
+            calls: vec![
+                VefaCall {
+                    label: "Fondations".into(),
+                    month: "2027-08".into(),
+                    cumulative_pct: dec!(35),
+                },
+                VefaCall {
+                    label: "Livraison".into(),
+                    month: "2029-06".into(),
+                    cumulative_pct: dec!(100),
+                },
+            ],
+            ..base_settings()
+        });
+        let texts: Vec<&String> = r.warnings.iter().chain(r.notes.iter()).collect();
+        assert!(texts.iter().any(|t| t.contains("Préfinancement de")));
+        assert!(texts.iter().any(|t| t.contains("(juin 2029)")));
+        let iso_month = |t: &str| {
+            t.as_bytes().windows(7).any(|w| {
+                w[..4].iter().all(u8::is_ascii_digit)
+                    && w[4] == b'-'
+                    && w[5..].iter().all(u8::is_ascii_digit)
+            })
+        };
+        for t in texts {
+            assert!(!iso_month(t), "mois au format AAAA-MM dans : {t}");
+        }
     }
 }

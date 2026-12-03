@@ -4234,6 +4234,7 @@ const OFFICIAL_INFO_HOSTS: &[&str] = &[
     "www.georisques.gouv.fr",
     "app.dvf.etalab.gouv.fr",
     "www.impots.gouv.fr",
+    "bofip.impots.gouv.fr",
     "www.registre-coproprietes.gouv.fr",
     "www.geoportail.gouv.fr",
     "france-renov.gouv.fr",

@@ -44,6 +44,18 @@
       label: 'Service-public.fr — Taxe foncière (F59)',
       url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F59',
     },
+    spCredit: {
+      label: 'Service-public.fr — Crédit immobilier (F16123)',
+      url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F16123',
+    },
+    spZonesTendues: {
+      label: 'Service-public.fr — Simulateur : zone tendue et délai de préavis',
+      url: 'https://www.service-public.gouv.fr/simulateur/calcul/zones-tendues',
+    },
+    spDeclarationH2: {
+      label: 'Service-public.fr — Déclaration d’un appartement neuf ou acheté sur plan (R1253)',
+      url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/R1253',
+    },
     anilPlan: {
       label: 'ANIL — Acheter sur plan',
       url: 'https://www.anil.org/votre-besoin/acheter/types-dachat/achat-sur-plan/',
@@ -51,6 +63,18 @@
     anilCredit: {
       label: 'ANIL — Contrat de crédit immobilier',
       url: 'https://www.anil.org/votre-besoin/acheter/financement/contrat-de-credit-immobilier/',
+    },
+    lbpEtapes: {
+      label: 'La Banque Postale — Obtenir un prêt immobilier en 6 étapes (versement des fonds)',
+      url: 'https://www.labanquepostale.fr/particulier/emprunter/financement-logement-et-travaux/guide-immobilier/etapes.html',
+    },
+    lbpPtz: {
+      label: 'La Banque Postale — Le prêt à taux zéro (PTZ)',
+      url: 'https://www.labanquepostale.fr/particulier/emprunter/financement-logement-et-travaux/pret-a-taux-zero-ptz.html',
+    },
+    bofipTaxeFonciere: {
+      label: 'BOFiP — Taxe foncière : durée et portée de l’exonération de 2 ans (BOI-IF-TFB-10-60-20)',
+      url: 'https://bofip.impots.gouv.fr/bofip/5137-PGP.html/identifiant=BOI-IF-TFB-10-60-20-20211220',
     },
     cch: { label: 'Code de la construction et de l’habitation, art. R261-14 et R261-28', url: null },
   };
@@ -213,7 +237,7 @@
           'les 5 % restants à la livraison, avec la remise des clés. Si vous émettez des réserves sur la conformité du logement, vous pouvez consigner ce solde (le déposer à la Caisse des dépôts ou chez le notaire) au lieu de le verser au promoteur.',
         ],
         after: [
-          'Entre ces paliers, les contrats prévoient souvent des étapes intermédiaires (hors d’air, cloisons…), toujours sous ces plafonds. Chaque programme a son propre échéancier, écrit dans le contrat de réservation : c’est lui qu’il faut saisir ci-dessus dès que vous l’avez.',
+          'Entre ces paliers, le contrat peut prévoir des étapes intermédiaires (hors d’air, cloisons…), toujours sous ces plafonds. Chaque programme a son propre échéancier, écrit dans le contrat de réservation : c’est lui qu’il faut saisir ci-dessus dès que vous l’avez.',
           'Le promoteur doit aussi vous fournir une garantie financière d’achèvement : s’il fait défaut, l’immeuble est quand même terminé. Cette garantie prend fin à l’achèvement de l’immeuble.',
         ],
         sources: ['spVefa', 'anilPlan', 'cch'],
@@ -224,8 +248,17 @@
         paragraphs: [
           'À la signature du contrat de réservation, le promoteur peut demander un dépôt de garantie. Son plafond dépend du délai prévu jusqu’à l’acte de vente : 5 % du prix si l’acte est signé dans l’année, 2 % s’il l’est entre 1 et 2 ans, et aucun dépôt au-delà de 2 ans (article R261-28).',
           'Ce dépôt n’est jamais remis au promoteur : il est bloqué sur un compte spécial ouvert à votre nom, à la banque ou chez le notaire. À l’acte, il est imputé sur le prix ; dans la simulation, il couvre le premier appel de fonds.',
-          'Il vous est rendu, dans les 3 mois de votre demande, si la vente ne se fait pas pour l’une des raisons prévues par la loi : notamment si le prêt prévu est refusé, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de la valeur prévue (surface réduite, équipement supprimé…).',
-          'Après la remise du contrat signé, vous disposez de 10 jours pour vous rétracter, sans motif et sans frais. Le projet d’acte de vente doit ensuite vous être notifié au moins un mois avant la signature : faites-le relire par votre notaire pendant ce délai.',
+          'Il vous est rendu sans retenue, dans les 3 mois de votre demande (lettre recommandée avec avis de réception au promoteur et au dépositaire du dépôt), dans les cas prévus par la loi :',
+        ],
+        bullets: [
+          'la vente n’est pas conclue du fait du promoteur dans le délai prévu au contrat de réservation ;',
+          'le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, même si la hausse vient d’une modification ou d’une amélioration de l’immeuble ;',
+          'le prêt prévu au contrat de réservation est refusé par la banque ;',
+          'un ou plusieurs équipements annoncés au contrat ne sont pas réalisés ;',
+          'le logement présente, dans sa consistance ou dans la qualité des ouvrages, une réduction de valeur de plus de 10 %.',
+        ],
+        after: [
+          'Vous pouvez aussi vous rétracter sans motif ni frais pendant 10 jours, à compter du lendemain de la première présentation de la lettre recommandée qui vous notifie le contrat de réservation (ou de sa remise en main propre). Le projet d’acte de vente doit ensuite vous être notifié au moins un mois avant la signature : faites-le relire par votre notaire pendant ce délai.',
           s
             ? `Dans votre simulation : ${gap !== null ? plural(gap, 'mois', 'mois') : '?'} entre la réservation et l’acte, soit un plafond de ${fmtPct(s.deposit_cap_pct)} ; dépôt simulé de ${fmtEur(s.deposit_amount)}.`
             : '',
@@ -237,20 +270,21 @@
         title: 'Rembourser le crédit pendant le chantier ? Non : seulement des intérêts',
         paragraphs: [
           'C’est la question clé. Si vous signez l’acte début 2027 pour une livraison au 3e trimestre 2028, vous ne remboursez pas votre crédit pendant le chantier : le remboursement du capital (l’amortissement) commence après la livraison, une fois tous les fonds versés.',
-          'En revanche, dès que la banque verse une première somme au promoteur, elle vous facture des intérêts sur les sommes déjà versées : ce sont les intérêts intercalaires. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence. S’y ajoute l’assurance emprunteur, souvent prélevée dès le premier déblocage sur la totalité du capital emprunté : c’est l’hypothèse prudente du simulateur, modifiable ci-dessus si votre contrat la calcule sur les seules sommes débloquées.',
-          'Leur montant grossit à chaque appel de fonds : faible au début, il atteint son maximum juste avant la livraison, quand 95 % du prix ont été versés. Ces intérêts ne remboursent aucun capital : ils s’ajoutent au coût de l’achat. La période pendant laquelle ils courent s’appelle le préfinancement ; l’offre de prêt en fixe la durée maximale, et si le chantier la dépasse, le remboursement peut commencer avant la remise des clés.',
+          'En revanche, dès que la banque verse une première somme au promoteur, elle vous facture des intérêts sur les sommes déjà versées : ce sont les intérêts intercalaires. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence. S’y ajoute l’assurance emprunteur. Selon le contrat, elle est calculée sur tout le capital emprunté ou sur les seules sommes débloquées : le simulateur retient par prudence tout le capital dès le premier déblocage, réglage modifiable ci-dessus.',
+          'Leur montant grossit à chaque appel de fonds : faible au début, il atteint son maximum juste avant la livraison, quand 95 % du prix ont été versés. Ces intérêts ne remboursent aucun capital : ils s’ajoutent au coût de l’achat. La période pendant laquelle ils courent s’appelle le préfinancement. L’offre de prêt peut lui fixer une durée maximale : si le chantier la dépasse, le remboursement peut commencer avant la remise des clés. Faites préciser cette durée par écrit.',
+          'Attention en comparant les offres : service-public.fr précise que les intérêts intercalaires ne sont pas pris en compte dans le calcul du TAEG. Le coût affiché par l’offre ne les contient donc pas ; ce simulateur les chiffre à part.',
           s && firstPaid
             ? `Dans votre simulation : premier déblocage en ${monthLabel(s.first_disbursement_month)}, ${plural(num(s.prefinancing_months), 'mois', 'mois')} de préfinancement. Intérêts et assurance : ${fmtEur(num(firstPaid.interest_paid) + num(firstPaid.interest_capitalized) + num(firstPaid.insurance))} le premier mois, jusqu’à ${fmtEur(s.peak_monthly_interest_and_insurance)} par mois avant la livraison ; au total ${fmtEur(total)} d’intérêts et ${fmtEur(s.total_insurance)} d’assurance.`
             : '',
         ].filter(Boolean),
-        sources: ['anilCredit', 'spLivraison'],
+        sources: ['anilCredit', 'spCredit', 'spLivraison'],
       },
       {
         id: 'differe',
         title: 'Différé partiel ou différé total',
         paragraphs: ['L’offre de prêt peut prévoir un différé d’amortissement pendant le chantier, de deux façons :'],
         bullets: [
-          'Différé partiel : vous payez chaque mois les intérêts intercalaires et l’assurance. C’est la formule la plus courante et la moins chère.',
+          'Différé partiel : vous payez chaque mois les intérêts intercalaires et l’assurance. C’est la moins chère des deux.',
           'Différé total : vous ne payez que l’assurance ; les intérêts sont ajoutés au capital (« capitalisés »). Ils produisent à leur tour des intérêts, et vous les remboursez ensuite avec le reste du prêt, pendant toute sa durée.',
         ],
         after: [
@@ -271,10 +305,10 @@
           s && (num(s.ptz_amount) > 0 || num(s.al_amount) > 0)
             ? `Le PTZ ne porte pas d’intérêts, et le prêt Action Logement est à ${fmtPct(s.al_rate_pct)} : s’ils sont versés avant le prêt principal (${fmtPct(s.main_rate_pct)}), les intérêts intercalaires baissent encore, de ${fmtEur(s.savings_from_aided_loans_first)} dans votre simulation.`
             : 'Le PTZ ne porte pas d’intérêts : s’il est versé avant le prêt principal, les intérêts intercalaires baissent encore.',
-          'L’ordre de déblocage dépend de la banque et des règles de chaque prêt : demandez-le à votre conseiller et vérifiez qu’il est écrit dans l’offre de prêt.',
+          'L’ordre de déblocage dépend de la banque et des règles de chaque prêt : demandez-le à votre conseiller et vérifiez qu’il est écrit dans l’offre de prêt. La Banque Postale conseille elle-même de « débloquer votre apport personnel en priorité ». Pour un achat sur plan, elle verse au notaire les fonds nécessaires à la signature, puis le reste au promoteur au fur et à mesure de l’avancement des travaux.',
           'Limite : l’apport ne supprime pas le loyer, premier coût de l’attente, et ne doit pas entamer votre épargne de précaution. Gardez de quoi payer quelques mois de loyer et d’intérêts en cas de retard.',
         ].filter(Boolean),
-        sources: ['anilCredit'],
+        sources: ['anilCredit', 'lbpEtapes', 'lbpPtz'],
       },
       {
         id: 'loyer',
@@ -282,20 +316,23 @@
         paragraphs: [
           'Tant que vous n’avez pas les clés, vous restez locataire. Par rapport à un achat dans l’ancien, où l’on emménage le jour de l’acte, chaque mois de chantier coûte un loyer de plus.',
           s
-            ? `C’est souvent bien plus que les intérêts : dans votre simulation, ${fmtEur(s.total_rent)} de loyers${waitMonths !== null ? ` sur ${plural(waitMonths, 'mois', 'mois')}` : ''}, contre ${fmtEur(total)} d’intérêts et ${fmtEur(s.total_insurance)} d’assurance.`
+            ? `Comparez avec les intérêts : dans votre simulation, ${fmtEur(s.total_rent)} de loyers${waitMonths !== null ? ` sur ${plural(waitMonths, 'mois', 'mois')}` : ''}, contre ${fmtEur(total)} d’intérêts et ${fmtEur(s.total_insurance)} d’assurance.`
             : '',
-          'Pour ne pas payer deux logements trop longtemps, donnez congé au bon moment. En zone tendue, ce qui est le cas de toute la petite couronne, le préavis d’un logement loué vide est d’un mois, à condition de le préciser dans la lettre de congé ; sinon il est de 3 mois. Attendez que le promoteur confirme la date de livraison par écrit : un congé donné trop tôt vous laisserait sans logement si le chantier prend du retard.',
+          'Pour ne pas payer deux logements trop longtemps, donnez congé au bon moment. En zone tendue (c’est le cas de l’agglomération parisienne ; vérifiez votre commune avec le simulateur de service-public.fr), le préavis d’un logement loué vide est d’un mois, à condition d’indiquer dans la lettre de congé l’adresse du logement et le fait que vous bénéficiez de ce préavis réduit ; sinon il est de 3 mois. Il court à partir de la réception de la lettre par le propriétaire, et le loyer reste dû jusqu’à sa fin, sauf si un nouveau locataire entre plus tôt.',
+          'Attendez que le promoteur confirme la date de livraison par écrit : un congé donné trop tôt vous laisserait sans logement si le chantier prend du retard.',
         ].filter(Boolean),
-        sources: ['spPreavis'],
+        sources: ['spPreavis', 'spZonesTendues'],
       },
       {
         id: 'retard',
         title: 'Si la livraison prend du retard',
         paragraphs: [
           s
-            ? `Un retard de quelques mois est fréquent. Chaque mois coûte un loyer, plus les intérêts et l’assurance sur presque tout le capital : ${fmtEur(s.cost_per_month_of_delay)} par mois dans votre simulation. Testez le champ « Retard simulé » pour voir l’effet sur votre budget.`
-            : 'Un retard de quelques mois est fréquent. Chaque mois coûte un loyer, plus les intérêts et l’assurance sur presque tout le capital.',
-          'Le contrat peut prévoir des causes légitimes de report (intempéries, défaillance d’une entreprise…) qui décalent la date sans indemnité. Au-delà, des pénalités de retard ne sont dues que si le contrat comporte une clause pénale : lisez-la avant de signer. Vous pouvez aussi demander réparation de votre préjudice ; service-public.fr cite notamment les intérêts intercalaires et les cotisations d’assurance payés pendant le retard. Gardez tous les justificatifs : relevés de prêt et quittances de loyer.',
+            ? `Un retard de livraison est un risque à prévoir. Chaque mois coûte un loyer, plus les intérêts et l’assurance sur presque tout le capital : ${fmtEur(s.cost_per_month_of_delay)} par mois dans votre simulation. Testez le champ « Retard simulé » pour voir l’effet sur votre budget.`
+            : 'Un retard de livraison est un risque à prévoir. Chaque mois coûte un loyer, plus les intérêts et l’assurance sur presque tout le capital.',
+          'Il est courant que le contrat prévoie des causes légitimes de report (intempéries, grèves, faillite d’une entreprise, force majeure…), qui décalent la date sans indemnité. En dehors de ces causes, des pénalités de retard ne sont dues d’office que si le contrat comporte une clause pénale : lisez-la avant de signer.',
+          'Vous pouvez aussi demander réparation de votre préjudice. Service-public.fr cite notamment les frais de relogement (loyers ou charges d’un autre logement), le garde-meubles, les intérêts intercalaires du prêt et les cotisations d’assurance payées inutilement pendant le retard. Gardez tous les justificatifs : quittances de loyer et relevés de prêt. Tant que le logement n’est pas livré, vous pouvez refuser de payer le solde du prix (« exception d’inexécution »), mais avec prudence : si le contrat prévoit une clause résolutoire pour défaut de paiement, faites-vous conseiller par un avocat. Si le retard est suffisamment grave, la vente peut être annulée (résolution), en application du contrat ou par décision du juge ; l’aide d’un avocat est alors nécessaire.',
+
           'Vérifiez enfin la durée maximale de préfinancement de l’offre de prêt : elle doit couvrir la date de livraison, avec une marge pour un retard.',
         ],
         sources: ['spLivraison'],
@@ -305,11 +342,11 @@
         title: 'À la livraison : réserves, solde et garanties',
         paragraphs: [
           'La livraison se fait lors d’une visite avec le promoteur. Notez sur le procès-verbal tous les défauts visibles et les écarts avec la notice descriptive : ce sont les réserves. Si elles portent sur la conformité, vous pouvez consigner le solde de 5 % jusqu’à leur levée, au lieu de le verser.',
-          'Les défauts apparents que vous découvrez après la visite doivent être signalés au promoteur par lettre recommandée avec avis de réception dans le mois qui suit la livraison. S’ils ne sont pas réparés, vous devez agir en justice contre le vendeur dans l’année qui suit l’expiration de ce mois, soit 13 mois après la prise de possession.',
-          'Ensuite courent les garanties de construction : parfait achèvement pendant 1 an, bon fonctionnement des équipements pendant 2 ans, et garantie décennale pendant 10 ans pour les dommages graves.',
-          'Côté budget, les charges de copropriété et l’assurance habitation commencent à la livraison. La taxe foncière d’un logement neuf est exonérée pendant 2 ans à partir du 1er janvier qui suit l’achèvement, sauf si la commune a réduit cette exonération : renseignez-vous auprès de la mairie. Par prudence, le simulateur ne déduit pas cette exonération.',
+          'Les défauts apparents que vous découvrez après la visite doivent être signalés au promoteur par lettre recommandée avec avis de réception dans le mois qui suit la livraison. S’ils ne sont pas réparés, vous devez agir en justice contre le vendeur dans l’année qui suit l’expiration de ce mois, soit 13 mois après la prise de possession (ou 1 an après la réception des travaux, si celle-ci est plus tardive).',
+          'Les garanties de construction courent à partir de la réception des travaux, signée entre le promoteur et les entreprises (distincte de votre livraison) : parfait achèvement pendant 1 an, bon fonctionnement des équipements pendant 2 ans, garantie décennale pendant 10 ans pour les dommages graves. La garantie d’isolation phonique, elle, court à partir de votre prise de possession.',
+          'Côté budget, les charges de copropriété et l’assurance habitation commencent à la livraison. La taxe foncière d’un logement neuf est exonérée pendant 2 ans à partir du 1er janvier qui suit l’achèvement ; la commune peut réduire cette exonération (renseignez-vous en mairie). Pour l’obtenir, c’est à vous, propriétaire, de déclarer le logement (modèle H2 pour un appartement) sur votre espace Finances publiques, rubrique « Biens immobiliers », au plus tard 90 jours après l’achèvement. Déclaré en retard, le logement n’est exonéré que pour la période restant à courir après le 31 décembre de l’année qui suit la déclaration : vous perdez une partie, voire la totalité, des 2 ans. Par prudence, le simulateur ne déduit pas cette exonération.',
         ],
-        sources: ['spLivraison', 'anilPlan', 'spGaranties', 'spTaxeFonciere'],
+        sources: ['spLivraison', 'anilPlan', 'spGaranties', 'spTaxeFonciere', 'spDeclarationH2', 'bofipTaxeFonciere'],
       },
       {
         id: 'limites',
@@ -322,6 +359,7 @@
           'Un retard simulé décale l’achèvement et la livraison ; les appels précédents restent à leur date (hypothèse prudente).',
           'Les frais de notaire, de garantie et de dossier sont payés à l’acte par l’apport en priorité, quel que soit l’ordre de déblocage choisi.',
           'Les montants ne sont pas actualisés : un euro payé dans 10 ans compte comme un euro payé aujourd’hui.',
+          'Les règles de La Banque Postale pendant le chantier (durée maximale de préfinancement, différé total possible ou non, base de l’assurance) ne figurent pas sur son site (pages crédit immobilier, PTZ et assurance emprunteur consultées le 03/12/2026), et les modalités de versement du prêt Action Logement n’ont pas pu être vérifiées : le simulateur les rend réglables ou les traite comme le prêt principal. Faites-les préciser par écrit avant de signer l’offre.',
         ],
         sources: [],
       },
@@ -425,9 +463,10 @@
       }
       return n;
     };
-    const int = (field, label) => {
+    const int = (field, label, min, max) => {
       const n = parseDecimalInput(val(field));
-      if (n === null || !Number.isInteger(n) || n < 0) throw new Error(`${label} : nombre entier attendu.`);
+      if (n === null || !Number.isInteger(n)) throw new Error(`${label} : nombre entier attendu.`);
+      if (n < min || n > max) throw new Error(`${label} : entre ${min} et ${max} mois.`);
       return n;
     };
 
@@ -440,14 +479,14 @@
     out.acte_month = val('acte_month');
     out.delivery_month = val('delivery_month');
     out.stage_at_signing = val('stage_at_signing') || 'not_started';
-    out.delay_months = int('delay_months', 'Retard simulé');
+    out.delay_months = int('delay_months', 'Retard simulé', 0, 24);
     out.deposit_pct = decimal('deposit_pct', 'Dépôt de garantie', false);
     out.custom_schedule = checked('custom_schedule');
     out.disbursement_order = val('disbursement_order') || 'apport_then_prorata';
     out.deferral = val('deferral') || 'partial';
     out.insurance_base = val('insurance_base') || 'total_borrowed';
-    out.max_prefinancing_months = int('max_prefinancing_months', 'Durée maximale de préfinancement');
-    out.rent_overlap_months = int('rent_overlap_months', 'Mois de loyer après les clés');
+    out.max_prefinancing_months = int('max_prefinancing_months', 'Durée maximale de préfinancement', 6, 60);
+    out.rent_overlap_months = int('rent_overlap_months', 'Mois de loyer après les clés', 0, 3);
     out.rent_override = decimal('rent_override', 'Loyer', true);
 
     const callRows = rootEl.querySelectorAll('[data-vf-call]');
@@ -499,12 +538,9 @@
     ['owner_charges', 'charges'],
   ];
 
-  /** Mois et composition du mois le plus lourd (premier mois atteignant le maximum). */
+  /** Mois et composition du mois le plus lourd, tel que daté par le serveur (de l'acte à la fin de la simulation). */
   function peakMonthDetail(sim) {
-    let peak = null;
-    for (const r of sim.rows || []) {
-      if (!peak || num(r.monthly_outflow) > num(peak.monthly_outflow) + 0.005) peak = r;
-    }
+    const peak = (sim.rows || []).find((r) => r.month === sim.peak_month);
     if (!peak || num(peak.monthly_outflow) <= 0) return '';
     const parts = PEAK_PARTS.filter(([k]) => num(peak[k]) > 0).map(([k, l]) => `${l} ${fmtEur(peak[k])}`);
     const when = monthLabel(peak.month);

@@ -78,6 +78,11 @@ test('lecture du formulaire : prix vide = enveloppe, loyer vide = profil, nombre
 
   assert.throws(() => V.readVefaForm(fakeForm({ ...BASE_FIELDS, deposit_pct: 'cinq' }), RESP.settings), /Dépôt de garantie/);
   assert.throws(() => V.readVefaForm(fakeForm({ ...BASE_FIELDS, delay_months: '1,5' }), RESP.settings), /Retard simulé/);
+  // Hors limites : message en français avant tout envoi (le serveur refuserait un entier hors de 0 à 255 en anglais)
+  assert.throws(() => V.readVefaForm(fakeForm({ ...BASE_FIELDS, delay_months: '300' }), RESP.settings), /Retard simulé : entre 0 et 24 mois/);
+  assert.throws(() => V.readVefaForm(fakeForm({ ...BASE_FIELDS, delay_months: '-1' }), RESP.settings), /entre 0 et 24/);
+  assert.throws(() => V.readVefaForm(fakeForm({ ...BASE_FIELDS, max_prefinancing_months: '5' }), RESP.settings), /entre 6 et 60/);
+  assert.throws(() => V.readVefaForm(fakeForm({ ...BASE_FIELDS, rent_overlap_months: '4' }), RESP.settings), /entre 0 et 3/);
 });
 
 test('lecture de l’échéancier saisi ; un pourcentage illisible est refusé', () => {
@@ -126,8 +131,9 @@ test('rendu complet : chiffres clés, leviers, graphique, tableau, explications,
   assert.ok(!/undefined|NaN|\[object /.test(html), 'aucune valeur manquante affichée');
   const cost = Math.round(RESP.simulation.construction_cost).toLocaleString('fr-FR').replace(/[  ]/g, ' ');
   assert.ok(html.includes(`${cost} €`), `coût de l’attente affiché : ${cost} €`);
-  // Le mois le plus lourd est daté et détaillé (ici le mois du préavis : loyer + crédit + charges)
-  const peak = RESP.simulation.rows.reduce((a, r) => (r.monthly_outflow > a.monthly_outflow + 0.005 ? r : a));
+  // Le mois le plus lourd est daté par le serveur et détaillé (ici le mois du préavis : loyer + crédit + charges)
+  const peak = RESP.simulation.rows.find((r) => r.month === RESP.simulation.peak_month);
+  assert.ok(peak, 'mois du pic présent dans le tableau');
   assert.equal(Math.round(peak.monthly_outflow * 100), Math.round(RESP.simulation.peak_monthly_with_rent * 100));
   assert.ok(html.includes(`${V.monthLabel(peak.month).replace(/^./, (c) => c.toUpperCase())} : loyer `), 'mois du pic affiché');
   assert.ok(html.includes(' + crédit ') && html.includes(' + charges '), 'composition du pic affichée');
@@ -146,7 +152,11 @@ test('explications : neuf chapitres, sources officielles uniquement, chiffres de
     for (const k of c.sources) assert.ok(V.SRC[k], `source connue : ${k}`);
   }
   const hosts = new Set(Object.values(V.SRC).filter((s) => s.url).map((s) => new URL(s.url).host));
-  assert.deepEqual([...hosts].sort(), ['www.anil.org', 'www.service-public.gouv.fr']);
+  assert.deepEqual([...hosts].sort(), ['bofip.impots.gouv.fr', 'www.anil.org', 'www.labanquepostale.fr', 'www.service-public.gouv.fr']);
+  const server = readFileSync(new URL('../../crates/server/src/lib.rs', import.meta.url), 'utf8');
+  const block = server.slice(server.indexOf('const OFFICIAL_INFO_HOSTS'), server.indexOf('];', server.indexOf('const OFFICIAL_INFO_HOSTS')));
+  const allowed = new Set([...block.matchAll(/"([a-z0-9.-]+)"/g)].map((m) => m[1]));
+  for (const h of hosts) assert.ok(allowed.has(h), `${h} doit être autorisé par /api/open-external`);
 
   const all = JSON.stringify(chapters);
   const eur = (v) => `${Math.round(v).toLocaleString('fr-FR').replace(/[  ]/g, ' ')} €`;
@@ -198,5 +208,46 @@ test('graphique : 5 séries dans l’ordre fixe de la palette', () => {
   const css = readFileSync(new URL('../../ui/styles.css', import.meta.url), 'utf8');
   for (let i = 1; i <= 5; i += 1) {
     assert.equal((css.match(new RegExp(`--vf-s${i}:`, 'g')) || []).length, 2, `--vf-s${i} défini en clair et en sombre`);
+  }
+});
+
+test('mois le plus lourd : celui que date le serveur, même après les clés', () => {
+  const resp = clone(RESP);
+  const last = resp.simulation.rows[resp.simulation.rows.length - 1];
+  resp.simulation.peak_month = last.month;
+  resp.simulation.peak_monthly_with_rent = last.monthly_outflow;
+  const html = V.renderVefaHtml(resp, { detailsState: new Map() });
+  assert.ok(html.includes(`${V.monthLabel(last.month).replace(/^./, (c) => c.toUpperCase())} : crédit `));
+  assert.ok(!html.includes(`${V.monthLabel(last.month).replace(/^./, (c) => c.toUpperCase())} : loyer `));
+  // Sans mois daté (ancienne réponse) : repli sur le maximum d’intérêts et d’assurance, sans valeur manquante
+  delete resp.simulation.peak_month;
+  const html2 = V.renderVefaHtml(resp, { detailsState: new Map() });
+  assert.ok(html2.includes('Intérêts et assurance payés au plus haut'));
+  assert.ok(!/undefined|NaN/.test(html2));
+});
+
+test('explications conformes aux sources relues lors de l’audit', () => {
+  const chapters = V.explanationChapters(RESP.simulation, RESP.settings);
+  const by = (id) => chapters.find((c) => c.id === id);
+  const depot = by('depot');
+  assert.equal(depot.bullets.length, 5, 'les 5 cas de restitution du dépôt (service-public.fr F2963)');
+  assert.ok(JSON.stringify(depot).includes('à compter du lendemain de la première présentation de la lettre recommandée'));
+  assert.ok(JSON.stringify(by('intercalaires')).includes('ne sont pas pris en compte dans le calcul du TAEG'));
+  const livraison = JSON.stringify(by('livraison'));
+  for (const rule of ['modèle H2', '90 jours après l’achèvement', '1 an après la réception des travaux', 'à partir de la réception des travaux', 'après le 31 décembre de l’année qui suit la déclaration']) {
+    assert.ok(livraison.includes(rule), rule);
+  }
+  assert.ok(by('livraison').sources.includes('bofipTaxeFonciere'), 'déclaration H2 tardive : BOFiP');
+  const apport = by('apport');
+  assert.ok(JSON.stringify(apport).includes('« débloquer votre apport personnel en priorité »'), 'conseil La Banque Postale');
+  assert.ok(apport.sources.includes('lbpEtapes'));
+  const retard = JSON.stringify(by('retard'));
+  assert.ok(retard.includes('frais de relogement') && retard.includes('garde-meubles'));
+  assert.ok(retard.includes('exception d’inexécution') && retard.includes('clause résolutoire'), 'solde retenu avec prudence (F2956)');
+  assert.ok(by('loyer').sources.includes('spZonesTendues'));
+  // Aucune généralité non sourcée sur la fréquence des pratiques
+  const all = JSON.stringify(chapters);
+  for (const claim of ['souvent', 'la plus courante', 'est fréquent', 'toute la petite couronne']) {
+    assert.ok(!all.includes(claim), claim);
   }
 });

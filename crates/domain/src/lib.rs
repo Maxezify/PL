@@ -1768,7 +1768,7 @@ pub enum VefaDisbursementOrder {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VefaInsuranceBase {
-    /// Sur tout le capital emprunté dès le premier déblocage (hypothèse prudente, fréquente en contrat groupe).
+    /// Sur tout le capital emprunté dès le premier déblocage (hypothèse prudente).
     #[default]
     TotalBorrowed,
     /// Sur le seul capital déjà débloqué.
@@ -1906,13 +1906,13 @@ impl VefaSettings {
             24,
         );
         c.range_int(
-            "La durée maximale de préfinancement (mois)",
+            "Le nombre maximal de mois de préfinancement",
             self.max_prefinancing_months as i64,
             6,
             60,
         );
         c.range_int(
-            "Les mois de loyer après la remise des clés",
+            "Le nombre de mois de loyer après la remise des clés",
             self.rent_overlap_months as i64,
             0,
             3,
@@ -2092,7 +2092,10 @@ pub struct VefaSimulation {
     /// Revenus nets mensuels du profil (pour situer le pic de dépenses).
     pub monthly_net_income: Decimal,
     pub peak_monthly_interest_and_insurance: Decimal,
+    /// Mois le plus lourd de l'acte à la fin de la simulation (chantier, préavis et premières mensualités).
     pub peak_monthly_with_rent: Decimal,
+    /// Mois (AAAA-MM) de ce pic : le premier qui l'atteint.
+    pub peak_month: String,
     pub monthly_payment_after_delivery: Decimal,
     /// Supplément de mensualité dû aux intérêts capitalisés (différé total).
     pub extra_monthly_from_capitalization: Decimal,

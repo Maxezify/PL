@@ -32,6 +32,10 @@
  *    LRAR dans le mois de la livraison, action contre le vendeur dans les 13 mois de la prise de possession ;
  *    pénalités de retard seulement avec une clause pénale ; préavis du locataire d'un mois en zone tendue si la
  *    lettre de congé le précise ; taxe foncière du neuf exonérée 2 ans (réduction possible par la commune).
+ *  - Audit du 03/12/2026 (v0.8.1) : intérêts intercalaires hors TAEG (F16123) ; déclaration H2 du propriétaire sous
+ *    90 jours en VEFA (F59, R1253) ; action pour vices apparents : 13 mois après la prise de possession ou 1 an après
+ *    la réception si elle est plus tardive (F2956) ; déclaration hors délai : exonération limitée à la période restant
+ *    à courir après le 31 décembre de l'année qui suit la déclaration (CGI art. 1406 II, BOFiP BOI-IF-TFB-10-60-20).
  *  - M15 Sud : mise en service visée à l'automne 2027 (Société des grands projets).
  */
 (function (root) {
@@ -1199,7 +1203,7 @@
             ],
             actions: [
               'Comparer 3 lots : étage, orientation, vis-à-vis, nuisances du chantier voisin.',
-              'Négocier les frais de notaire offerts, une place de parking, des options (cuisine, revêtements) ou la prise en charge des intérêts intercalaires par le promoteur, geste commercial parfois proposé.',
+              'Négocier les frais de notaire offerts, une place de parking, des options (cuisine, revêtements) ou la prise en charge des intérêts intercalaires par le promoteur, à demander comme geste commercial.',
               'Vérifier que le prix entre dans votre enveloppe, frais et intérêts intercalaires compris : saisissez le prix et la date de livraison du lot dans le simulateur « Achat sur plan ».',
             ],
             proof: 'Proposition écrite du promoteur.',
@@ -1214,7 +1218,7 @@
         goal: 'Un avant-contrat qui vous protège si le prêt ou le bien pose problème.',
         intro: [
           'L’avant-contrat (compromis ou promesse dans l’ancien, contrat de réservation dans le neuf et en BRS) est le document qui vous protège. Ce qui n’y est pas écrit ne vous protège pas : condition de prêt chiffrée, montant et sort du dépôt de garantie, date de signature.',
-          'Après sa remise, vous disposez de 10 jours pour vous rétracter sans motif ni frais. Ensuite, l’horloge du prêt démarre : la condition suspensive vous laisse au moins un mois (en pratique 45 à 60 jours) pour obtenir l’offre de prêt.',
+          'Vous disposez ensuite de 10 jours pour vous rétracter sans motif ni frais, à compter du lendemain de la première présentation de la lettre recommandée qui vous le notifie (ou de sa remise en main propre). Puis l’horloge du prêt démarre : la condition suspensive vous laisse au moins un mois, le minimum légal (prévoyez plutôt 45 à 60 jours), pour obtenir l’offre de prêt.',
         ],
         steps: [
           {
@@ -1247,7 +1251,7 @@
               'Viser des prêts « auprès de tout établissement de crédit » sans nommer une banque : vous restez libre d’en changer jusqu’à l’offre.',
               'Citer explicitement le PTZ et le prêt Action Logement si votre plan en dépend.',
               'Dépôt de garantie : aucun plafond légal dans l’ancien (usage : 5 à 10 %) ; négocier 5 % au plus, versé au séquestre du notaire, jamais au vendeur.',
-              'Délai de rétractation : 10 jours à compter du lendemain de la remise de l’acte signé.',
+              'Délai de rétractation : 10 jours à compter du lendemain de la première présentation de la lettre recommandée qui vous notifie l’avant-contrat (ou de sa remise en main propre).',
             ],
             proof: 'Avant-contrat relu par votre notaire.',
             pitfalls: ['Demander un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas et le vendeur pourrait garder le dépôt.'],
@@ -1263,7 +1267,7 @@
             details: [
               'Le dépôt de garantie est versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Vous disposez de 10 jours pour vous rétracter après la remise du contrat, sans motif ni pénalité.',
               'Le dépôt vous est rendu sans retenue notamment si le prêt prévu au contrat est refusé, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de sa valeur par rapport à ce qui était prévu. La restitution doit intervenir dans les 3 mois de votre demande.',
-              'Pendant le chantier, vous ne remboursez pas encore le crédit : la banque verse les fonds au promoteur à chaque appel, et vous payez seulement des intérêts intercalaires sur les sommes déjà versées, plus l’assurance emprunteur. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence, après la livraison. Tant que vous êtes locataire, ils s’ajoutent à votre loyer.',
+              'Pendant le chantier, vous ne remboursez pas encore le crédit : la banque verse les fonds au promoteur à chaque appel, et vous payez seulement des intérêts intercalaires sur les sommes déjà versées, plus l’assurance emprunteur. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence, après la livraison. Tant que vous êtes locataire, ils s’ajoutent à votre loyer. Ils ne sont pas compris dans le TAEG de l’offre (service-public.fr) : chiffrez-les à part avec le simulateur.',
             ],
             actions: [
               'Dépôt de garantie légal : au plus 5 % du prix si l’acte de vente est signé dans l’année, 2 % s’il l’est entre 1 et 2 ans, rien au-delà.',
@@ -1384,7 +1388,7 @@
             dueLabel: 'À la livraison',
             why: 'Ce qui n’est pas noté à la livraison est beaucoup plus difficile à faire reprendre ensuite.',
             details: [
-              'Vous disposez encore d’un mois après la livraison pour signaler par lettre recommandée avec avis de réception les défauts apparents non relevés le jour de la visite. Le promoteur doit ensuite les reprendre ; à défaut, vous devez agir en justice contre le vendeur dans l’année qui suit l’expiration de ce mois, soit 13 mois après la prise de possession.',
+              'Vous disposez encore d’un mois après la livraison pour signaler par lettre recommandée avec avis de réception les défauts apparents non relevés le jour de la visite. Le promoteur doit ensuite les reprendre ; à défaut, vous devez agir en justice contre le vendeur dans l’année qui suit l’expiration de ce mois, soit 13 mois après la prise de possession (ou 1 an après la réception des travaux, si elle est plus tardive).',
               'Si vos réserves portent sur la conformité du logement, vous pouvez consigner le solde de 5 % du prix au lieu de le verser au promoteur, jusqu’à leur levée.',
             ],
             actions: [
@@ -1406,10 +1410,15 @@
             details: [
               'L’exonération de deux ans des constructions neuves dépend de la décision de la commune, qui peut la limiter : renseignez-vous en mairie pour connaître le taux appliqué et budgéter la taxe foncière des années suivantes.',
             ],
-            actions: ['Déclarer le bien sur impots.gouv.fr (« Gérer mes biens immobiliers ») dans les 90 jours qui suivent l’achèvement.'],
+            actions: ['Déclarer le logement (modèle H2 pour un appartement) sur votre espace Finances publiques, rubrique « Biens immobiliers », au plus tard 90 jours après l’achèvement. En achat sur plan, c’est à vous, propriétaire, de le faire.'],
             proof: 'Accusé de dépôt de la déclaration.',
-            pitfalls: ['Laisser passer les 90 jours : l’exonération est perdue.'],
-            links: [{ label: 'impots.gouv.fr', url: 'https://www.impots.gouv.fr/' }],
+            pitfalls: ['Laisser passer les 90 jours : le logement n’est alors exonéré que pour la période restant à courir après le 31 décembre de l’année qui suit la déclaration, ce qui fait perdre une année d’exonération, voire les deux.'],
+            links: [
+              { label: 'Déclaration d’un appartement neuf ou acheté sur plan (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/R1253' },
+              { label: 'Taxe foncière (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F59' },
+              { label: 'Déclaration hors délai : durée et portée de l’exonération (BOFiP)', url: 'https://bofip.impots.gouv.fr/bofip/5137-PGP.html/identifiant=BOI-IF-TFB-10-60-20-20211220' },
+              { label: 'impots.gouv.fr', url: 'https://www.impots.gouv.fr/' },
+            ],
           },
           {
             id: 'obligations-aides',

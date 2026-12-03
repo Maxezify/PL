@@ -81,6 +81,7 @@
   "monthly_net_income": 3200.0,
   "peak_monthly_interest_and_insurance": 334.81,
   "peak_monthly_with_rent": 2082.73,
+  "peak_month": "2028-11",
   "monthly_payment_after_delivery": 842.73,
   "extra_monthly_from_capitalization": 0.0,
   "owner_charges_monthly": 272.0,
@@ -569,7 +570,7 @@
    "Les frais de notaire, de garantie et de dossier sont payés à l'acte par l'apport d'abord, quel que soit l'ordre de déblocage choisi.",
    "Calcul au mois : chaque déblocage porte intérêt dès le début de son mois. La banque calcule au jour près à partir de chaque versement réel : les montants affichés sont légèrement prudents.",
    "Le PTZ (60 000 €) ne porte pas d'intérêts : débloqué tôt, il ne coûte que l'assurance.",
-   "Charges de propriétaire comptées dès la livraison (272 € par mois, taxe foncière comprise). Dans le neuf, la taxe foncière est exonérée 2 ans à partir du 1er janvier qui suit l'achèvement, sauf si la commune a réduit cette exonération : le simulateur ne la déduit pas."
+   "Charges de propriétaire comptées dès la livraison (272 € par mois, taxe foncière comprise). Dans le neuf, la taxe foncière est exonérée 2 ans à partir du 1er janvier qui suit l'achèvement, à condition de déclarer le logement dans les 90 jours (déclaration H2) et sauf si la commune a réduit cette exonération : le simulateur ne la déduit pas."
   ]
  }
 }
