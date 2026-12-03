@@ -618,10 +618,17 @@ pub fn rank_stations_for_profile(
                 st.lines.join(" / "),
                 st.minutes_to_paris_center
             ));
-        } else if st.has_existing_rail_today {
+        } else if st.has_existing_rail_today && st.has_gpe {
             highlights.push(format!(
                 "Déjà desservie ({}) + futur GPE",
                 st.existing_connections.join(" / ")
+            ));
+        } else if st.has_existing_rail_today {
+            // Gares RER C / RER D sans projet Grand Paris Express : ne pas promettre de « futur GPE ».
+            highlights.push(format!(
+                "Desservie aujourd'hui ({}) · {} min de Paris centre",
+                st.existing_connections.join(" / "),
+                st.minutes_to_paris_center
             ));
         }
         if acc_ancien {

@@ -9,6 +9,10 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (
   - Solveur de **lissage multi-prêts** (Prêt Habitat LBP + PTZ à différé 0–10 ans + Action Logement 30 k€ à 1 %).
   - Garantie **Crédit Logement Initio (< 37 ans)** vs Classic, comparaison **CNP vs délégation Loi Lemoine**, calcul du **TAEG légal** face aux **taux d'usure T4 2026**.
   - **Dossier Emprunteur LBP imprimable / PDF** + **Checklist interactive des 11 pièces justificatives**.
+- **Achat sur plan (VEFA) : ce que vous paierez jusqu'aux clés** (onglet « Crédit & Dossier LBP », bouton *Achat sur plan (VEFA)*) :
+  - Simulation mois par mois, de la réservation à la remise des clés et au premier mois de remboursement : dépôt de garantie (plafond 5 % / 2 % / 0 % selon le délai avant l'acte), appels de fonds plafonnés par la loi (35 % aux fondations, 70 % hors d'eau, 95 % à l'achèvement, solde à la livraison) ou échéancier saisi depuis le contrat, frais de notaire et de garantie, intérêts intercalaires des prêts au fur et à mesure des déblocages (PTZ à 0 %), assurance emprunteur (sur le capital emprunté ou débloqué), loyer actuel jusqu'aux clés et mois de préavis.
+  - Comparaison chiffrée des leviers : apport versé en premier, prêts aidés (PTZ, Action Logement) débloqués en premier, différé partiel ou total, coût d'un mois de retard de livraison, durée maximale de préfinancement de la banque.
+  - Graphique empilé interactif + tableau mois par mois, alertes (dépôt au-delà du plafond, préfinancement trop long, mois le plus lourd supérieur à la future mensualité, préavis) et **9 chapitres d'explications** personnalisés avec vos chiffres et sourcés (service-public.fr, ANIL).
 - **Faut-il changer de banque ?** (onglet « Comparer les banques ») :
   - Saisie de l'offre de La Banque Postale (préremplie) et des offres concurrentes écrites : taux, assurance (capital initial ou restant dû), garantie et restitution, frais de dossier, courtier, surcoût de compte et domiciliation, prêt complémentaire (prêts « jeunes » à 0 %), indemnités de remboursement anticipé.
   - Calcul au centime à besoin égal : mensualité, TAEG et usure, endettement de 35 %, coût total et coût en cas de revente à l'horizon choisi.
@@ -17,8 +21,8 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (
   - 7 phases et une trentaine d'étapes datées, de la préparation du dossier bancaire à la première année après l'achat, chiffrées avec votre profil (apport, enveloppes, gain d'un 0,1 point de taux, économie d'assurance) et vos gares prioritaires.
   - Piste recommandée (ancien, neuf + PTZ, BRS) + piste parallèle, dates clés (fin du PTZ, taux d'usure, M15 Sud), règles d'or et « coups audacieux » avec leurs risques.
   - Étapes cochables, notes, date cible modifiable ; avancement enregistré localement et inclus dans la sauvegarde `.json`.
-- **Carte stratégique Est & Sud parisien (59 gares)** :
-  - RER A Est + métros M1, M8, M9, M11 + **Métro 14 Sud** (Maison Blanche → Thiais – Orly) et **Villejuif – Louis Aragon** (M7) + Grand Paris Express (**M15 Sud automne 2027**, **M15 Est ~2031**), mettant en avant les **3 pôles d'interconnexion** (*Val de Fontenay*, *Saint-Maur – Créteil*, *Noisy-Champs*).
+- **Carte stratégique Est & Sud parisien (63 gares)** :
+  - RER A Est + métros M1, M8, M9, M11 + **Métro 14 Sud** (Maison Blanche → Thiais – Orly) et **Villejuif – Louis Aragon** (M7) + **RER C** (Ivry-sur-Seine, Vitry-sur-Seine, Choisy-le-Roi) et **RER D** (Créteil Pompadour) + Grand Paris Express (**M15 Sud automne 2027**, **M15 Est ~2031**), mettant en avant les **3 pôles d'interconnexion** (*Val de Fontenay*, *Saint-Maur – Créteil*, *Noisy-Champs*).
   - Prix médians, quartiles et volumes de ventes de T2 **calculés sur les ventes réelles DVF 2024-2025** à 1 km de chaque gare (`scripts/dvf/station_medians.py`, reproductible).
   - Fond de carte officiel **Plan IGN v2** (sans clé API) + **Satellite IGN** + **OpenStreetMap**, avec **isochrones piétons réels IGN BD TOPO®** mis en cache localement.
 - **Extension Web Chrome (Interrupteur ON/OFF)** :
@@ -46,6 +50,9 @@ cargo test --workspace
 # Tests de la collecte de l'extension Chrome (liens, pagination, filtre T2, fiches SeLoger Neuf)
 node --test extension/tests/crawl.test.mjs
 
+# Tests de l'interface (feuille de route, comparateur de banques, simulateur VEFA…)
+node --test scripts/tests/*.test.mjs
+
 # Lancer le serveur local en mode standalone (http://127.0.0.1:8787)
 cargo run -p maxence-immo-server
 ```
@@ -53,6 +60,7 @@ cargo run -p maxence-immo-server
 ## Audit & fiabilité du moteur financier
 
 Le rapport d'audit du 30/11/2026 et le suivi des corrections (v0.4.0) sont dans [`docs/AUDIT-2026-11-30.md`](docs/AUDIT-2026-11-30.md).
+Le simulateur d'achat sur plan (VEFA) et les gares RER C / RER D (v0.8.0) sont audités dans [`docs/AUDIT-2026-12-03-vefa-gares.md`](docs/AUDIT-2026-12-03-vefa-gares.md) : règles appliquées et leurs sources, calculs refaits à la main, points restant à vérifier.
 Les frais de garantie Crédit Logement sont des **estimations** paramétrables dans l'onglet *Sauvegarde & Barèmes* : remplacez-les par les montants de votre offre de prêt.
 
 ## Signature des mises à jour

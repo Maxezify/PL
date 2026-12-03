@@ -2,6 +2,7 @@
 
 pub mod bank_compare;
 pub mod dossier;
+pub mod vefa;
 
 use maxence_immo_domain::{
     fr_num, AgeBracket, Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope,

@@ -12,9 +12,10 @@ use axum::{
 };
 use chrono::{Datelike, Utc};
 use maxence_immo_domain::{
-    fr_dec, fr_num, BackupBundle, BankComparison, BankOffersBook, Baremes2026, BorrowerProfile,
-    CachedStationIsochrone, ChecklistItem, FinancingEnvelope, IngestListingPayload, Listing,
-    ListingStatus, PriceHistoryEntry, RoadmapProgress, ScoringWeights, Station, StationOpportunity,
+    fr_dec, fr_num, vefa_month_index, vefa_month_label, BackupBundle, BankComparison,
+    BankOffersBook, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
+    FinancingEnvelope, IngestListingPayload, Listing, ListingStatus, PriceHistoryEntry,
+    RoadmapProgress, ScoringWeights, Station, StationOpportunity, VefaSettings, VefaSimulation,
 };
 use maxence_immo_finance::{
     compute_all_envelopes, compute_property_plan, dossier::render_feasibility_dossier_html,
@@ -373,6 +374,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/bank-comparison",
             get(api_get_bank_comparison).put(api_put_bank_comparison),
         )
+        .route("/api/vefa", get(api_get_vefa).put(api_put_vefa))
         .route("/api/backup/export", get(api_export_backup))
         .route("/api/backup/import", post(api_import_backup))
         .route("/api/open-external", post(api_open_external))
@@ -1646,12 +1648,14 @@ fn commune_for_postal_code(postal_code: &str) -> Option<&'static str> {
         "94500" => Some("Champigny-sur-Marne"),
         "94700" => Some("Maisons-Alfort"),
         "94150" => Some("Rungis"),
+        "94200" => Some("Ivry-sur-Seine"),
         "94240" => Some("L'Haÿ-les-Roses"),
         "94250" => Some("Gentilly"),
         "94270" => Some("Le Kremlin-Bicêtre"),
         "94310" => Some("Orly"),
         "94320" => Some("Thiais"),
         "94550" => Some("Chevilly-Larue"),
+        "94600" => Some("Choisy-le-Roi"),
         "94800" => Some("Villejuif"),
         "77184" => Some("Émerainville"),
         "77185" => Some("Lognes"),
@@ -4062,6 +4066,72 @@ async fn api_put_bank_comparison(
     Ok(Json(bank_comparison_response(&state, book)?))
 }
 
+#[derive(Serialize)]
+struct VefaResponse {
+    /// Réglages enregistrés, complétés par un calendrier par défaut si des mois manquent (non enregistré).
+    settings: VefaSettings,
+    /// Prix simulé quand le champ prix est vide : prix maximal de l'enveloppe « neuf » du profil.
+    default_price: Decimal,
+    simulation: VefaSimulation,
+}
+
+/// Calendrier par défaut : réservation le mois prochain, acte 3 mois plus tard, livraison 18 mois après l'acte.
+fn vefa_with_default_months(mut settings: VefaSettings, today_index: i32) -> VefaSettings {
+    if vefa_month_index(&settings.reservation_month).is_none() {
+        settings.reservation_month = vefa_month_label(today_index + 1);
+    }
+    let reservation = vefa_month_index(&settings.reservation_month).unwrap_or(today_index + 1);
+    if vefa_month_index(&settings.acte_month).is_none() {
+        settings.acte_month = vefa_month_label(reservation + 3);
+    }
+    let acte = vefa_month_index(&settings.acte_month).unwrap_or(reservation + 3);
+    if vefa_month_index(&settings.delivery_month).is_none() {
+        settings.delivery_month = vefa_month_label(acte + 18);
+    }
+    settings
+}
+
+fn vefa_response(
+    state: &AppState,
+    stored: VefaSettings,
+) -> Result<VefaResponse, (StatusCode, String)> {
+    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let today = Utc::now().date_naive();
+    let today_index = today.year() * 12 + today.month0() as i32;
+    let settings = vefa_with_default_months(stored, today_index);
+    let default_price =
+        maxence_immo_finance::vefa::default_vefa_price(&profile, &baremes, settings.reduced_vat);
+    let simulation = maxence_immo_finance::vefa::simulate_vefa(&profile, &baremes, &settings);
+    Ok(VefaResponse {
+        settings,
+        default_price,
+        simulation,
+    })
+}
+
+async fn api_get_vefa(
+    State(state): State<AppState>,
+) -> Result<Json<VefaResponse>, (StatusCode, String)> {
+    let stored = state.storage.get_vefa_settings().map_err(internal_err)?;
+    Ok(Json(vefa_response(&state, stored)?))
+}
+
+async fn api_put_vefa(
+    State(state): State<AppState>,
+    Json(mut settings): Json<VefaSettings>,
+) -> Result<Json<VefaResponse>, (StatusCode, String)> {
+    settings
+        .validate()
+        .map_err(|msg| (StatusCode::BAD_REQUEST, format!("Réglages refusés : {msg}")))?;
+    settings.updated_at = Some(Utc::now());
+    state
+        .storage
+        .save_vefa_settings(&settings)
+        .map_err(internal_err)?;
+    Ok(Json(vefa_response(&state, settings)?))
+}
+
 async fn api_get_roadmap(
     State(state): State<AppState>,
 ) -> Result<Json<RoadmapProgress>, (StatusCode, String)> {
@@ -4128,6 +4198,12 @@ async fn api_import_backup(
         (
             StatusCode::BAD_REQUEST,
             format!("Sauvegarde refusée (offres bancaires) : {}", e),
+        )
+    })?;
+    bundle.vefa_settings.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Sauvegarde refusée (simulateur VEFA) : {}", e),
         )
     })?;
     state.storage.import_backup(&bundle).map_err(internal_err)?;
@@ -7237,6 +7313,46 @@ mod tests {
     }
 
     #[test]
+    fn rer_c_and_rer_d_stations_are_ranked_without_promising_a_gpe_line() {
+        let profile = BorrowerProfile::default();
+        let envelopes = compute_all_envelopes(&profile, &Baremes2026::default());
+        let ops = rank_stations_for_profile(&default_east_paris_stations(), &envelopes, &profile);
+        assert_eq!(ops.len(), 63);
+        // Temps mesurés sur le GTFS IDFM (médiane, mardi, départs 7 h – 9 h 30).
+        for (id, minutes) in [
+            ("ivry-sur-seine", 10),
+            ("vitry-sur-seine", 13),
+            ("choisy-le-roi", 17),
+            ("creteil-pompadour", 17),
+            ("les-ardoines", 16),
+            ("le-vert-de-maisons", 13),
+        ] {
+            let op = ops
+                .iter()
+                .find(|o| o.station.id == id)
+                .unwrap_or_else(|| panic!("{} absente du classement", id));
+            assert_eq!(op.station.minutes_to_paris_center, minutes, "{}", id);
+            if !op.station.has_gpe {
+                assert!(
+                    op.highlights.iter().all(|h| !h.contains("GPE")),
+                    "{} n'a pas de ligne GPE prévue : {:?}",
+                    id,
+                    op.highlights
+                );
+                assert!(op
+                    .highlights
+                    .iter()
+                    .any(|h| h.starts_with("Desservie aujourd'hui")));
+                assert_eq!(
+                    op.station.flood_risk,
+                    maxence_immo_domain::FloodRiskLevel::Modere
+                );
+                assert!(op.station.flood_note.contains("Géorisques"));
+            }
+        }
+    }
+
+    #[test]
     fn older_releases_are_never_installed() {
         assert!(is_downgrade("0.4.0", "0.3.2"));
         assert!(!is_downgrade("0.4.0", "0.4.0"));
@@ -7358,6 +7474,108 @@ mod tests {
         assert_eq!(
             app.clone().oneshot(cross).await.unwrap().status(),
             StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn vefa_api_prefills_dates_validates_and_simulates() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+        let req = |method: Method, body: Option<&str>| {
+            Request::builder()
+                .method(method)
+                .uri("/api/vefa")
+                .header("host", "127.0.0.1:8787")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(
+                    body.map(|b| Body::from(b.to_string()))
+                        .unwrap_or_else(Body::empty),
+                )
+                .unwrap()
+        };
+        let read = |res: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 22)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+
+        // Rien d'enregistré : calendrier par défaut (réservation M+1, acte +3, livraison +18), prix de l'enveloppe neuf
+        let res = app.clone().oneshot(req(Method::GET, None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = read(res).await;
+        let resa = vefa_month_index(v["settings"]["reservation_month"].as_str().unwrap()).unwrap();
+        let acte = vefa_month_index(v["settings"]["acte_month"].as_str().unwrap()).unwrap();
+        let livraison =
+            vefa_month_index(v["settings"]["delivery_month"].as_str().unwrap()).unwrap();
+        assert_eq!((acte - resa, livraison - acte), (3, 18));
+        assert_eq!(v["simulation"]["available"], true);
+        assert_eq!(v["simulation"]["price"], v["default_price"]);
+        assert!(!v["simulation"]["rows"].as_array().unwrap().is_empty());
+        assert!(
+            storage.get_vefa_settings().unwrap().updated_at.is_none(),
+            "rien n'est enregistré sans action"
+        );
+
+        // Réglages valides : enregistrés et simulés
+        let ok = r#"{"price":"240000","reservation_month":"2027-01","acte_month":"2027-04","delivery_month":"2028-10","deposit_pct":"5","deferral":"total","disbursement_order":"apport_then_aided_loans"}"#;
+        let res = app
+            .clone()
+            .oneshot(req(Method::PUT, Some(ok)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = read(res).await;
+        assert_eq!(v["simulation"]["price"].as_f64(), Some(240000.0));
+        assert_eq!(v["simulation"]["total_interest_paid"].as_f64(), Some(0.0));
+        assert_eq!(v["simulation"]["delivery_month_effective"], "2028-10");
+        let saved = storage.get_vefa_settings().unwrap();
+        assert_eq!(saved.deferral, maxence_immo_domain::VefaDeferral::Total);
+        assert!(saved.updated_at.is_some());
+
+        // Réglages invalides : refusés, rien n'est écrasé
+        for bad in [
+            r#"{"reservation_month":"2027-05","acte_month":"2027-04","delivery_month":"2028-10"}"#,
+            r#"{"acte_month":"2027-04","delivery_month":"2027-04"}"#,
+            r#"{"acte_month":"2027-13"}"#,
+            r#"{"deposit_pct":"6"}"#,
+            r#"{"price":"5000"}"#,
+            r#"{"delay_months":30}"#,
+            r#"{"custom_schedule":true,"calls":[]}"#,
+            r#"{"acte_month":"2027-04","delivery_month":"2028-10","custom_schedule":true,"calls":[{"label":"A","month":"2027-06","cumulative_pct":"96"},{"label":"L","month":"2028-10","cumulative_pct":"100"}]}"#,
+            r#"{"acte_month":"2027-04","delivery_month":"2028-10","custom_schedule":true,"calls":[{"label":"A","month":"2027-06","cumulative_pct":"35"}]}"#,
+        ] {
+            let res = app
+                .clone()
+                .oneshot(req(Method::PUT, Some(bad)))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{}", bad);
+        }
+        assert_eq!(
+            storage.get_vefa_settings().unwrap().price,
+            Decimal::from(240_000)
         );
     }
 

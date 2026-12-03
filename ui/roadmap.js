@@ -26,6 +26,12 @@
  *    de travail, une cessation forcée d'activité ou un décès (de l'emprunteur ou de son conjoint).
  *  - Loi Lemoine : changement d'assurance emprunteur à tout moment ; pas de questionnaire de santé si la part
  *    assurée ≤ 200 000 € par personne et fin du prêt avant 60 ans ; réponse de la banque sous 10 jours ouvrés.
+ *  - VEFA (vérifié le 03/12/2026, service-public.fr F39743, F2956, F1168, F59 ; ANIL « Acheter sur plan » et
+ *    « Contrat de crédit immobilier ») : intérêts intercalaires dus dès le premier déblocage, jusqu'au début du
+ *    remboursement ; solde de 5 % consignable en cas de réserves de conformité ; défauts apparents à notifier par
+ *    LRAR dans le mois de la livraison, action contre le vendeur dans les 13 mois de la prise de possession ;
+ *    pénalités de retard seulement avec une clause pénale ; préavis du locataire d'un mois en zone tendue si la
+ *    lettre de congé le précise ; taxe foncière du neuf exonérée 2 ans (réduction possible par la commune).
  *  - M15 Sud : mise en service visée à l'automne 2027 (Société des grands projets).
  */
 (function (root) {
@@ -42,7 +48,13 @@
   const TARIFFS_2027 = '2027-01-01';
   const BANK_DECISIONS = ['incomplete', 'stay', 'negotiate', 'switch'];
   /** Onglets que les étapes peuvent ouvrir directement. */
-  const STEP_TABS = { banks: 'Ouvrir l’onglet Banques', finance: 'Ouvrir l’onglet Crédit', listings: 'Ouvrir l’onglet Annonces', search: 'Ouvrir l’onglet Rechercher' };
+  const STEP_TABS = {
+    banks: 'Ouvrir l’onglet Banques',
+    finance: 'Ouvrir l’onglet Crédit',
+    vefa: 'Simuler l’achat sur plan (onglet Crédit)',
+    listings: 'Ouvrir l’onglet Annonces',
+    search: 'Ouvrir l’onglet Rechercher',
+  };
 
   const ROUTES = {
     ancien: {
@@ -1179,6 +1191,7 @@
             title: 'Choisir le lot et négocier avec le promoteur',
             kind: 'must',
             routes: ['neuf', 'brs'],
+            tab: 'vefa',
             due: addDays(T, -100),
             why: 'Dans le neuf, la négociation porte sur le lot, les frais et les options plus que sur le prix affiché.',
             details: [
@@ -1186,8 +1199,8 @@
             ],
             actions: [
               'Comparer 3 lots : étage, orientation, vis-à-vis, nuisances du chantier voisin.',
-              'Négocier les frais de notaire offerts, une place de parking, des options (cuisine, revêtements) ou un différé des intérêts intercalaires.',
-              'Vérifier que le prix entre dans votre enveloppe, frais et intérêts intercalaires compris.',
+              'Négocier les frais de notaire offerts, une place de parking, des options (cuisine, revêtements) ou la prise en charge des intérêts intercalaires par le promoteur, geste commercial parfois proposé.',
+              'Vérifier que le prix entre dans votre enveloppe, frais et intérêts intercalaires compris : saisissez le prix et la date de livraison du lot dans le simulateur « Achat sur plan ».',
             ],
             proof: 'Proposition écrite du promoteur.',
             pitfalls: ['Choisir un lot au rez-de-chaussée sur rue sans l’avoir vu à l’échelle du quartier.'],
@@ -1244,24 +1257,32 @@
             title: 'Contrat de réservation : les contrôles du neuf et du BRS',
             kind: 'must',
             routes: ['neuf', 'brs'],
+            tab: 'vefa',
             due: addDays(T, -90),
             why: 'Le contrat de réservation fixe le prix, la date de livraison et ce que vous recevrez.',
             details: [
               'Le dépôt de garantie est versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Vous disposez de 10 jours pour vous rétracter après la remise du contrat, sans motif ni pénalité.',
               'Le dépôt vous est rendu sans retenue notamment si le prêt prévu au contrat est refusé, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de sa valeur par rapport à ce qui était prévu. La restitution doit intervenir dans les 3 mois de votre demande.',
+              'Pendant le chantier, vous ne remboursez pas encore le crédit : la banque verse les fonds au promoteur à chaque appel, et vous payez seulement des intérêts intercalaires sur les sommes déjà versées, plus l’assurance emprunteur. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence, après la livraison. Tant que vous êtes locataire, ils s’ajoutent à votre loyer.',
             ],
             actions: [
               'Dépôt de garantie légal : au plus 5 % du prix si l’acte de vente est signé dans l’année, 2 % s’il l’est entre 1 et 2 ans, rien au-delà.',
               'Notice descriptive et plan du lot annexés ; surface habitable ; parking inclus ou non.',
-              'Date de livraison ferme, pénalités de retard, liste des causes légitimes de report.',
+              'Date de livraison ferme ; clause pénale fixant les pénalités de retard (sans elle, aucune pénalité n’est due d’office) ; liste des causes légitimes de report.',
               'Garantie financière d’achèvement mentionnée.',
               'Appels de fonds plafonnés : 35 % aux fondations, 70 % hors d’eau, 95 % à l’achèvement, solde à la livraison.',
-              'Budgéter les intérêts intercalaires pendant la construction, ou négocier un différé total.',
+              'Chiffrer avec le simulateur « Achat sur plan » ce que vous paierez jusqu’aux clés : intérêts intercalaires, assurance et loyer, mois par mois.',
+              'Demander à la banque que l’apport paie les premiers appels de fonds, puis le PTZ avant le prêt principal, et le faire écrire dans l’offre.',
+              'Différé total (intérêts ajoutés au capital) seulement si le loyer et les intérêts cumulés dépassent votre budget : il coûte plus cher au total.',
+              'Vérifier que la durée maximale de préfinancement de l’offre couvre la date de livraison, avec une marge pour un retard.',
               'BRS : agrément de l’organisme de foncier solidaire, plafonds de ressources, montant de la redevance et formule de revente.',
             ],
             proof: 'Contrat de réservation relu par votre notaire.',
             pitfalls: ['Signer sans notice descriptive détaillée.'],
-            links: [{ label: 'Achat en VEFA (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F2963' }],
+            links: [
+              { label: 'Contrat de réservation en VEFA (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F2963' },
+              { label: 'Acheter sur plan (ANIL)', url: 'https://www.anil.org/votre-besoin/acheter/types-dachat/achat-sur-plan/' },
+            ],
           },
           {
             id: 'dossier-pret',
@@ -1363,7 +1384,8 @@
             dueLabel: 'À la livraison',
             why: 'Ce qui n’est pas noté à la livraison est beaucoup plus difficile à faire reprendre ensuite.',
             details: [
-              'Vous disposez encore d’un mois après la prise de possession pour signaler par lettre recommandée les défauts apparents non relevés le jour de la livraison. Le promoteur doit ensuite les reprendre.',
+              'Vous disposez encore d’un mois après la livraison pour signaler par lettre recommandée avec avis de réception les défauts apparents non relevés le jour de la visite. Le promoteur doit ensuite les reprendre ; à défaut, vous devez agir en justice contre le vendeur dans l’année qui suit l’expiration de ce mois, soit 13 mois après la prise de possession.',
+              'Si vos réserves portent sur la conformité du logement, vous pouvez consigner le solde de 5 % du prix au lieu de le verser au promoteur, jusqu’à leur levée.',
             ],
             actions: [
               'Venir avec un expert ou un commissaire de justice, une lampe et un niveau.',

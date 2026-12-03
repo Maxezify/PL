@@ -61,7 +61,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/><path d="M9 3v15M15 6v15"/></svg>
           </span>
           <span>Carte des gares</span>
-          <span class="nav-badge" id="nav-badge-stations">59</span>
+          <span class="nav-badge" id="nav-badge-stations">63</span>
         </button>
 
         <button class="nav-item" data-view="search" id="nav-search">
@@ -180,7 +180,7 @@
                 <h2>Meilleures gares Est &amp; Sud-Est pour votre budget</h2>
                 <p class="panel-sub">Croisement de vos enveloppes LBP avec les prix médians DVF des T2</p>
               </div>
-              <button class="btn-link" data-jump="map">Explorer les <span data-station-count>59</span> gares →</button>
+              <button class="btn-link" data-jump="map">Explorer les <span data-station-count>63</span> gares →</button>
             </div>
             <div id="overview-top-stations" class="ranked-list"></div>
           </div>
@@ -217,20 +217,21 @@
       <section class="view" id="view-map">
         <header class="view-header compact">
           <div>
-            <h1>Carte stratégique — <span data-station-count>59</span> gares Est &amp; Sud parisien</h1>
-            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est · Métros M1 / M7 / M8 / M9 / M11 / M14 · Grand Paris Express</p>
+            <h1>Carte stratégique — <span data-station-count>63</span> gares Est &amp; Sud parisien</h1>
+            <p class="view-lead">Isochrones piétons réels IGN BD TOPO® · RER A Est · RER C · RER D · Métros M1 / M7 / M8 / M9 / M11 / M14 · Grand Paris Express</p>
           </div>
           <div class="header-actions">
-            <span class="iso-status mono" id="iso-status-text">0/59 isochrones IGN</span>
+            <span class="iso-status mono" id="iso-status-text">0/63 isochrones IGN</span>
             <button class="btn btn-primary" id="btn-sync-isochrones">Synchroniser isochrones IGN</button>
           </div>
         </header>
 
         <div class="map-toolbar">
           <div class="filter-group" id="map-filter-pills">
-            <button class="pill active" data-filter="all">Toutes (<span data-station-count>59</span>)</button>
+            <button class="pill active" data-filter="all">Toutes (<span data-station-count>63</span>)</button>
             <button class="pill" data-filter="interchange">Pôles RER A + GPE (3)</button>
             <button class="pill" data-filter="rer_a">RER A immédiat</button>
+            <button class="pill" data-filter="rer_cd">RER C · RER D</button>
             <button class="pill" data-filter="metro_est">Métros M1 · M7 · M8 · M9 · M11 · M14</button>
             <button class="pill" data-filter="m14">Métro 14 Sud</button>
             <button class="pill" data-filter="m1">Métro 1</button>
@@ -254,6 +255,8 @@
           <span class="map-point-filters-title">Points affichés :</span>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="interchange" checked /><i class="dot dot-interchange"></i><span>Pôle RER A + GPE</span><em class="pt-count mono" data-pt-count="interchange"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="rera" checked /><i class="dot dot-rera"></i><span>RER A</span><em class="pt-count mono" data-pt-count="rera"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="rerc" checked /><i class="dot dot-rerc"></i><span>RER C</span><em class="pt-count mono" data-pt-count="rerc"></em></label>
+          <label class="point-type-check checked"><input type="checkbox" data-point-type="rerd" checked /><i class="dot dot-rerd"></i><span>RER D</span><em class="pt-count mono" data-pt-count="rerd"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m14" checked /><i class="dot dot-m14"></i><span>M14</span><em class="pt-count mono" data-pt-count="m14"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m1" checked /><i class="dot dot-m1"></i><span>M1</span><em class="pt-count mono" data-pt-count="m1"></em></label>
           <label class="point-type-check checked"><input type="checkbox" data-point-type="m7" checked /><i class="dot dot-m7"></i><span>M7</span><em class="pt-count mono" data-pt-count="m7"></em></label>
@@ -443,6 +446,7 @@
             <p class="view-lead">Calcul décimal exact · Normes HCSF 35 % · Lissage PTZ 2026 + Action Logement · Crédit Logement Initio / Classic</p>
           </div>
           <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-goto-vefa">Achat sur plan (VEFA) ↓</button>
             <button type="button" class="btn btn-primary" data-open-dossier="/api/dossier/feasibility" data-dossier-title="Dossier Faisabilité — La Banque Postale">Générer Dossier Faisabilité LBP (PDF)</button>
           </div>
         </header>
@@ -651,6 +655,16 @@
             </div>
           </div>
         </div>
+
+        <section class="panel vefa-panel" id="vefa-section" aria-labelledby="vefa-title">
+          <div class="panel-head">
+            <div>
+              <h2 id="vefa-title">Achat sur plan (VEFA) : ce que vous paierez jusqu’aux clés</h2>
+              <p class="panel-sub">Appels de fonds, intérêts intercalaires, assurance et loyer, mois par mois · Mêmes prêts, frais et mensualité que ci-dessus · Explications détaillées en bas de section</p>
+            </div>
+          </div>
+          <div id="vefa-root" class="vefa-root"><p class="rm-muted">Chargement…</p></div>
+        </section>
       </section>
 
       <!-- ==================== VUE 5 : EXTENSION WEB CHROME ==================== -->
@@ -1029,6 +1043,7 @@
   <script src="/vendor/leaflet-1.9.4/leaflet.js"></script>
   <script src="/roadmap.js"></script>
   <script src="/banks.js"></script>
+  <script src="/vefa.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

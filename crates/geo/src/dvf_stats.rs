@@ -18,12 +18,12 @@ pub struct DvfStationStats {
 /// Période couverte, pour l'affichage.
 pub const DVF_PERIOD_LABEL: &str = "DVF 2024-2025";
 
-/// Médiane, sur les 29 gares ayant au moins 5 ventes VEFA, du ratio prix VEFA / prix ancien (T2).
+/// Médiane, sur les 30 gares ayant au moins 5 ventes VEFA, du ratio prix VEFA / prix ancien (T2).
 /// Inclut les ventes en accession sociale (BRS, PSLA) et les parkings vendus avec le logement.
-pub const DVF_VEFA_OVER_ANCIEN_RATIO: f64 = 1.345;
+pub const DVF_VEFA_OVER_ANCIEN_RATIO: f64 = 1.348;
 
 /// Même ratio en écartant les gares où le neuf se vend moins cher que l'ancien (signe d'accession sociale).
-pub const DVF_VEFA_OVER_ANCIEN_RATIO_MARKET: f64 = 1.361;
+pub const DVF_VEFA_OVER_ANCIEN_RATIO_MARKET: f64 = 1.364;
 
 pub fn dvf_stats_for_station(station_id: &str) -> Option<DvfStationStats> {
     let stats = match station_id {
@@ -63,6 +63,10 @@ pub fn dvf_stats_for_station(station_id: &str) -> Option<DvfStationStats> {
         "lhay-les-roses" => (4240, 3700, 4747, 62, 1000),
         "chevilly-larue" => (4553, 4089, 4900, 26, 1500),
         "thiais-orly" => (3803, 3179, 4419, 60, 2000),
+        "ivry-sur-seine" => (5000, 4481, 5738, 173, 1000),
+        "vitry-sur-seine" => (4222, 3765, 4904, 107, 1000),
+        "choisy-le-roi" => (3548, 2803, 4009, 136, 1000),
+        "creteil-pompadour" => (3744, 3494, 4384, 41, 1500),
         "porte-de-vincennes" => (8396, 7444, 9289, 564, 1000),
         "saint-mande" => (8171, 7317, 9028, 430, 1000),
         "berault" => (8357, 7452, 9286, 422, 1000),

@@ -2,6 +2,8 @@
   const DEFAULT_MAP_POINT_TYPES = {
     interchange: true,
     rera: true,
+    rerc: true,
+    rerd: true,
     m14: true,
     m1: true,
     m7: true,
@@ -45,6 +47,9 @@
     banks: null,
     banksSaving: Promise.resolve(),
     banksDetails: new Map(),
+    vefa: null,
+    vefaSaving: Promise.resolve(),
+    vefaDetails: new Map(),
     roadmapOpen: new Set(),
     roadmapSaveTimer: null,
     mapFilter: 'all',
@@ -477,6 +482,7 @@
       renderListings(opts);
     } else if (viewName === 'finance') {
       renderFinance(opts);
+      loadVefa();
     } else if (viewName === 'backup') {
       renderBaremesForm(opts);
     } else if (viewName === 'map' && state.map) {
@@ -648,7 +654,9 @@
       const view = ev.target.closest('[data-rm-view]');
       if (view) {
         const target = view.dataset.rmView;
-        if (['banks', 'finance', 'listings', 'search'].includes(target)) {
+        if (target === 'vefa') {
+          goToVefaSimulator();
+        } else if (['banks', 'finance', 'listings', 'search'].includes(target)) {
           switchView(target);
           window.scrollTo(0, 0);
         }
@@ -836,6 +844,140 @@
           o.is_reference = o.id === id;
         });
         saveBanks(book);
+      }
+    });
+  }
+
+  /* ==================== ACHAT SUR PLAN (VEFA) ==================== */
+
+  async function loadVefa() {
+    // Chaîné derrière les enregistrements : une relecture ne doit jamais écraser une saisie plus récente
+    state.vefaSaving = state.vefaSaving.then(async () => {
+      try {
+        state.vefa = await api('/api/vefa');
+        renderVefa();
+      } catch (err) {
+        const rootEl = $('#vefa-root');
+        if (rootEl) rootEl.innerHTML = `<p class="rm-muted">Simulateur indisponible : ${esc(err.message)}</p>`;
+      }
+    });
+    return state.vefaSaving;
+  }
+
+  function renderVefa() {
+    const rootEl = $('#vefa-root');
+    if (!rootEl || !state.vefa || !window.MaxenceVefa) return;
+    const active = document.activeElement;
+    const activeId = active && rootEl.contains(active) ? active.id : null;
+    const scrollY = window.scrollY;
+    rootEl.innerHTML = window.MaxenceVefa.renderVefaHtml(state.vefa, { detailsState: state.vefaDetails });
+    window.MaxenceVefa.bindChart(rootEl, state.vefa.simulation || {}, (state.vefa.settings || {}).acte_month);
+    if (activeId) {
+      const again = document.getElementById(activeId);
+      if (again) again.focus();
+    }
+    window.scrollTo(0, scrollY);
+  }
+
+  function showVefaError(message) {
+    const box = $('#vf-error');
+    if (!box) {
+      toast(message, 'error');
+      return;
+    }
+    box.textContent = message;
+    box.hidden = false;
+  }
+
+  function saveVefa(settings) {
+    // Enregistrements sérialisés : la dernière saisie l'emporte toujours
+    state.vefaSaving = state.vefaSaving.then(async () => {
+      try {
+        state.vefa = await api('/api/vefa', { method: 'PUT', body: JSON.stringify(settings) });
+        renderVefa();
+      } catch (err) {
+        // Saisie refusée : le formulaire garde ce que vous avez tapé, le message dit quoi corriger
+        showVefaError(String(err.message || err).replace(/^Réglages refusés : /, 'Non enregistré : '));
+      }
+    });
+    return state.vefaSaving;
+  }
+
+  function goToVefaSimulator() {
+    switchView('finance');
+    const scroll = () => {
+      const el = document.getElementById('vefa-section');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    setTimeout(scroll, 80);
+  }
+
+  function bindVefaEvents() {
+    const rootEl = $('#vefa-root');
+    if (!rootEl || rootEl.dataset.bound) return;
+    rootEl.dataset.bound = '1';
+    const V = () => window.MaxenceVefa;
+
+    // Mémorise l'ouverture des chapitres et du tableau (« toggle » ne remonte pas : écoute en capture)
+    rootEl.addEventListener(
+      'toggle',
+      (ev) => {
+        const d = ev.target;
+        if (d.dataset && d.dataset.vfDetails) state.vefaDetails.set(d.dataset.vfDetails, d.open);
+      },
+      true
+    );
+
+    const submit = (mutate) => {
+      if (!state.vefa || !V()) return;
+      let settings;
+      try {
+        settings = V().readVefaForm(rootEl, state.vefa.settings);
+      } catch (err) {
+        showVefaError(err.message);
+        return;
+      }
+      if (mutate) mutate(settings);
+      saveVefa(settings);
+    };
+
+    rootEl.addEventListener('submit', (ev) => ev.preventDefault());
+    rootEl.addEventListener('change', (ev) => {
+      const t = ev.target;
+      if (!t.closest('#vf-form')) return;
+      if (t.dataset.vfField === 'custom_schedule' && t.checked) {
+        // Premier passage en échéancier personnalisé : partir de l'échéancier type affiché
+        submit((s) => {
+          if (!s.calls || !s.calls.length) s.calls = V().startingCalls(state.vefa);
+        });
+        return;
+      }
+      submit();
+    });
+    rootEl.addEventListener('click', (ev) => {
+      const link = ev.target.closest('[data-vf-link]');
+      if (link) {
+        openPortalUrl(link.dataset.vfLink, 'la source officielle');
+        return;
+      }
+      if (ev.target.closest('[data-vf-add-call]')) {
+        submit((s) => {
+          const calls = s.calls || [];
+          const before = calls.length >= 2 ? calls[calls.length - 2] : null;
+          const fresh = before
+            ? { label: 'Appel de fonds', month: before.month, cumulative_pct: before.cumulative_pct }
+            : { label: 'Achèvement des fondations', month: s.acte_month, cumulative_pct: 35 };
+          calls.splice(Math.max(0, calls.length - 1), 0, fresh);
+          s.calls = calls;
+        });
+        return;
+      }
+      const remove = ev.target.closest('[data-vf-remove-call]');
+      if (remove) {
+        const idx = Number(remove.dataset.vfRemoveCall);
+        submit((s) => {
+          s.calls = (s.calls || []).filter((_, i) => i !== idx);
+        });
       }
     });
   }
@@ -1131,6 +1273,8 @@
   function stationPointType(st) {
     if (st.is_interchange_rer_a_gpe) return 'interchange';
     if (st.has_rer_a) return 'rera';
+    if (st.lines.includes('RER C')) return 'rerc';
+    if (st.lines.includes('RER D')) return 'rerd';
     if (st.lines.includes('M14')) return 'm14';
     if (st.lines.includes('M11')) return 'm11';
     if (st.lines.includes('M1')) return 'm1';
@@ -1146,6 +1290,8 @@
         return list.filter((o) => o.station.is_interchange_rer_a_gpe);
       case 'rer_a':
         return list.filter((o) => o.station.has_rer_a);
+      case 'rer_cd':
+        return list.filter((o) => o.station.lines.some((l) => l === 'RER C' || l === 'RER D'));
       case 'metro_est':
         return list.filter((o) => o.station.lines.some((l) => METRO_LINES_IN_SERVICE.includes(l)));
       case 'm14':
@@ -1177,7 +1323,7 @@
 
   function syncMapPointFilterUI() {
     const baseOps = state.data ? filterStations(state.data.station_opportunities) : [];
-    const counts = { interchange: 0, rera: 0, m14: 0, m1: 0, m7: 0, m8: 0, m9: 0, m11: 0, gpe: 0, listings: 0 };
+    const counts = { interchange: 0, rera: 0, rerc: 0, rerd: 0, m14: 0, m1: 0, m7: 0, m8: 0, m9: 0, m11: 0, gpe: 0, listings: 0 };
     for (const op of baseOps) {
       const k = stationPointType(op.station);
       if (counts[k] !== undefined) counts[k] += 1;
@@ -1203,6 +1349,9 @@
   function stationAccentColor(st) {
     if (st.is_interchange_rer_a_gpe) return '#c45d3a';
     if (st.has_rer_a) return '#c8323b';
+    // RER D : couleur officielle IDFM #00643C ; RER C : jaune IDFM #FFBE00 assombri pour rester lisible sur le fond clair (comme M1)
+    if (st.lines.includes('RER C')) return '#d9a100';
+    if (st.lines.includes('RER D')) return '#00643c';
     if (st.lines.includes('M14')) return '#62259d';
     if (st.lines.includes('M11')) return '#8d5e2a';
     if (st.lines.includes('M1')) return '#e6b800';
@@ -1214,6 +1363,8 @@
 
   function lineBadgeClass(line) {
     if (line === 'RER A') return 'rera';
+    if (line === 'RER C') return 'rerc';
+    if (line === 'RER D') return 'rerd';
     if (line === 'M1') return 'm1';
     if (line === 'M8') return 'm8';
     if (line === 'M9') return 'm9';
@@ -1225,7 +1376,7 @@
 
   function shouldShowMapLabels() {
     if (state.mapShowLabels !== null) return Boolean(state.mapShowLabels);
-    const focusedFilters = ['m11', 'm1', 'm7', 'm8', 'm9', 'm14', 'interchange', 'm15_est'];
+    const focusedFilters = ['m11', 'm1', 'm7', 'm8', 'm9', 'm14', 'rer_cd', 'interchange', 'm15_est'];
     if (focusedFilters.includes(state.mapFilter)) return true;
     return state.map ? state.map.getZoom() >= 13 : false;
   }
@@ -3488,6 +3639,11 @@
     $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
     bindRoadmapEvents();
     bindBanksEvents();
+    bindVefaEvents();
+    $('#btn-goto-vefa')?.addEventListener('click', () => {
+      const el = document.getElementById('vefa-section');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
 
     $$('.nav-item').forEach((btn) =>
       btn.addEventListener('click', () => switchView(btn.dataset.view))
@@ -3563,7 +3719,7 @@
       btn.textContent = 'Synchronisation IGN…';
       try {
         const res = await api('/api/stations/sync-isochrones', { method: 'POST' });
-        const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 59);
+        const total = (res && res.total_stations) || (state.data ? state.data.station_opportunities.length : 63);
         if (res && res.started === false) {
           btn.disabled = false;
           btn.textContent = 'Synchroniser isochrones IGN';

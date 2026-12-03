@@ -20,18 +20,23 @@ struct RawStation {
     anru_brs: bool,
 }
 
-/// Référentiel complet des 59 gares de l'Est & du Sud parisien :
+/// Référentiel complet des 63 gares de l'Est & du Sud parisien :
 /// RER A Est (hors Paris intra-muros) + Grand Paris Express (M15 Sud, M15 Est jusqu'à Rosny)
 /// + Métros Ligne 1 (dès Porte de Vincennes), Ligne 8 (hors Paris), Ligne 9 (dès Porte de Montreuil),
 ///   Ligne 11 (de Porte des Lilas jusqu'à Rosny – Bois-Perrier)
-/// + Métro 14 Sud (de Maison Blanche à Thiais – Orly) et Villejuif – Louis Aragon (M7, future M15 Sud).
+/// + Métro 14 Sud (de Maison Blanche à Thiais – Orly) et Villejuif – Louis Aragon (M7, future M15 Sud)
+/// + RER C (Ivry-sur-Seine, Vitry-sur-Seine, Choisy-le-Roi) et RER D (Créteil Pompadour).
+///
+/// Temps vers Paris centre : pour les gares RER C / RER D ajoutées en décembre 2026, ainsi que Les Ardoines et
+/// Le Vert de Maisons, médiane des trains directs d'un mardi, départs 7 h – 9 h 30 (GTFS IDFM), jusqu'à
+/// Saint-Michel Notre-Dame (RER C) ou Châtelet – Les Halles (RER D). Les autres temps sont des estimations.
 ///
 /// Prix médians et volumes de ventes : `dvf_stats.rs`, généré depuis les DVF géolocalisées 2024-2025
 /// (voir `scripts/dvf/station_medians.py`).
 ///
 /// Coordonnées WGS84 exactes issues des jeux Open Data officiels Île-de-France Mobilités (IDFM) :
 /// - `projets_arrets_idf` pour les futures gares du Grand Paris Express (M15 Sud, M15 Est) ;
-/// - `emplacement-des-gares-idf` pour les gares et stations existantes (RER A, M1, M7, M8, M9, M11, M14).
+/// - `emplacement-des-gares-idf` pour les gares et stations existantes (RER A, RER C, RER D, M1, M7, M8, M9, M11, M14).
 pub fn default_east_paris_stations() -> Vec<Station> {
     let raw = vec![
         // ================= PÔLES D'INTERCONNEXION RER A + GPE =================
@@ -429,7 +434,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             existing_conn: &["RER C"],
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (RER C aujourd'hui)",
-            min_paris: 20,
+            min_paris: 16,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Quartier en mutation proche Seine : PPRI Seine à vérifier impérativement.",
             anru_brs: true,
@@ -446,7 +451,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             existing_conn: &["RER D"],
             horizon: StationHorizon::Automne2027,
             horizon_label: "GPE M15 Sud · Automne 2027 (RER D aujourd'hui)",
-            min_paris: 17,
+            min_paris: 13,
             flood: FloodRiskLevel::EleveMarneSeine,
             flood_note: "Confluence Seine/Marne : PPRI fréquent à Alfortville/Maisons-Alfort.",
             anru_brs: true,
@@ -658,6 +663,79 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             min_paris: 22,
             flood: FloodRiskLevel::Faible,
             flood_note: "Plateau hors PPRI.",
+            anru_brs: false,
+        },
+
+        // ================= RER C (VAL DE SEINE) & RER D — SUD-EST =================
+        // Positions : IDFM `emplacement-des-gares-idf`. Temps : GTFS IDFM, mardi, départs 7 h – 9 h 30, médiane,
+        // jusqu'à Saint-Michel Notre-Dame (RER C) ou Châtelet – Les Halles (RER D), trains directs.
+        // Inondation : zones d'inondation potentielle Vigicrues (Géoplateforme, couche VIGINOND-DIFFUSION:zip).
+        RawStation {
+            id: "ivry-sur-seine",
+            name: "Ivry-sur-Seine",
+            commune: "Ivry-sur-Seine",
+            dept: "94",
+            cp: "94200",
+            lat: 48.813989,
+            lon: 2.391687,
+            lines: &["RER C"],
+            existing_conn: &["RER C"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (RER C)",
+            min_paris: 10,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Gare hors zone d'inondation potentielle, mais la zone inondée par une crue de la Seine à 7,58 m à Paris-Austerlitz (juin 2016 : 6,10 m ; 1910 : 8,62 m) passe à moins de 100 m : vérifier l'adresse exacte sur Géorisques.",
+            anru_brs: true,
+        },
+        RawStation {
+            id: "vitry-sur-seine",
+            name: "Vitry-sur-Seine",
+            commune: "Vitry-sur-Seine",
+            dept: "94",
+            cp: "94400",
+            lat: 48.800209,
+            lon: 2.402713,
+            lines: &["RER C"],
+            existing_conn: &["RER C"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (RER C)",
+            min_paris: 13,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Gare hors zone d'inondation potentielle, mais des zones inondables de la Seine (Vigicrues) commencent à moins de 100 m : vérifier l'adresse exacte sur Géorisques.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "choisy-le-roi",
+            name: "Choisy-le-Roi",
+            commune: "Choisy-le-Roi",
+            dept: "94",
+            cp: "94600",
+            lat: 48.763787,
+            lon: 2.411387,
+            lines: &["RER C"],
+            existing_conn: &["RER C", "TVM", "T9 (400 m)"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (RER C + TVM ; tram T9 à 400 m)",
+            min_paris: 17,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Gare hors zone d'inondation potentielle, mais les bords de Seine à moins de 200 m sont inondables, y compris pour les crues les plus fréquentes cartographiées par Vigicrues : vérifier l'adresse exacte sur Géorisques.",
+            anru_brs: false,
+        },
+        RawStation {
+            id: "creteil-pompadour",
+            name: "Créteil Pompadour",
+            commune: "Créteil",
+            dept: "94",
+            cp: "94000",
+            lat: 48.771266,
+            lon: 2.435306,
+            lines: &["RER D"],
+            existing_conn: &["RER D", "TVM"],
+            horizon: StationHorizon::EnService,
+            horizon_label: "En service (RER D + TVM)",
+            min_paris: 17,
+            flood: FloodRiskLevel::Modere,
+            flood_note: "Gare hors zone d'inondation potentielle, mais des zones inondables de la Seine (Vigicrues) commencent à moins de 100 m : vérifier l'adresse exacte sur Géorisques.",
             anru_brs: false,
         },
 
@@ -1123,12 +1201,18 @@ fn vigilance_note_for_station(station_id: &str) -> &'static str {
         "chevilly-larue" => "Marché très étroit autour de la gare (zone MIN de Rungis / Belle-Épine) : prix calculé sur un rayon élargi. Couloirs aériens d'Orly : consulter le plan d'exposition au bruit (PEB) avant toute offre.",
         "maison-blanche" => "Paris 13e (zone A bis) : prix de l'ancien hors de portée d'un budget primo-accédant standard ; piste réaliste = BRS de la Foncière de la Ville de Paris ou accession sociale.",
         "marne-la-vallee-chessy" => "Quasiment pas de logements à moins de 1 km (parcs Disneyland) : prix calculé sur un rayon élargi (Chessy / Serris).",
+        // RER C / RER D : fréquences mesurées sur le GTFS IDFM (mardi, départs vers Paris de 7 h à 9 h) ;
+        // quartiers prioritaires : périmètres 2015 de la Géoplateforme (les périmètres 2024 n'y sont pas publiés).
+        "ivry-sur-seine" => "RER C : 7 à 8 trains par heure vers Paris à la pointe du matin (un toutes les 8 min en médiane, jusqu'à 11 min d'attente), contre 12 à Choisy-le-Roi. Métro 7 (Mairie d'Ivry) à 650 m. TVA 5,5 % possible : quartiers prioritaires Gagarine à 160 m et Ivry Port à 200 m (périmètres 2015) ; vérifier le périmètre 2024 et l'éligibilité du programme avant de compter dessus.",
+        "vitry-sur-seine" => "RER C : 7 à 8 trains par heure vers Paris à la pointe du matin (un toutes les 8 min en médiane, jusqu'à 11 min d'attente). Aucun quartier prioritaire à moins de 1 km : pas de TVA à 5,5 % retenue autour de la gare.",
+        "choisy-le-roi" => "Aucun quartier prioritaire à moins de 1 km : pas de TVA à 5,5 % retenue autour de la gare.",
+        "creteil-pompadour" => "RER D : environ 14 trains par heure vers Paris à la pointe du matin, dont une partie s'arrête à Gare de Lyon (12 min) au lieu de continuer jusqu'à Châtelet – Les Halles (17 min). Aucun quartier prioritaire à moins de 1 km : pas de TVA à 5,5 % retenue autour de la gare.",
         _ => "",
     }
 }
 
 /// Identifiants officiels SeLoger (plateforme AVIV AD08FR / AD09FR) et slugs Bien'ici / SeLoger Neuf
-/// vérifiés pour chacune des 59 gares de l'Est & du Sud parisien.
+/// vérifiés pour chacune des 63 gares de l'Est & du Sud parisien.
 fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'static str]) {
     match station_id {
         // Pôles d'interconnexion RER A + GPE
@@ -1183,6 +1267,12 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
         "chevilly-larue" => ("chevilly-larue", &["AD08FR36685"]),
         "thiais-orly" => ("thiais", &["AD08FR36713"]),
 
+        // RER C (Val de Seine) & RER D — Sud-Est
+        "ivry-sur-seine" => ("ivry-sur-seine", &["AD08FR36692"]),
+        "vitry-sur-seine" => ("vitry-sur-seine", &["AD08FR36721"]),
+        "choisy-le-roi" => ("choisy-le-roi", &["AD08FR36686"]),
+        "creteil-pompadour" => ("creteil", &["AD08FR36687"]),
+
         // Métro Ligne 1 (dès Porte de Vincennes)
         "porte-de-vincennes" => ("paris-12e", &["AD09FR37", "AD09FR45", "AD08FR36708"]),
         "saint-mande" => ("saint-mande", &["AD08FR36708"]),
@@ -1224,7 +1314,7 @@ mod tests {
     #[test]
     fn every_east_paris_station_has_verified_portal_metadata() {
         let stations = default_east_paris_stations();
-        assert_eq!(stations.len(), 59);
+        assert_eq!(stations.len(), 63);
         assert!(
             stations.iter().all(|s| s.id != "chelles"),
             "Chelles a été retirée du référentiel"
@@ -1295,6 +1385,11 @@ mod tests {
             ("lhay-les-roses", 48.775314, 2.354365),
             ("chevilly-larue", 48.759550, 2.366485),
             ("thiais-orly", 48.746979, 2.372840),
+            // RER C et RER D (quais, IDFM emplacement-des-gares-idf)
+            ("ivry-sur-seine", 48.813989, 2.391687),
+            ("vitry-sur-seine", 48.800209, 2.402713),
+            ("choisy-le-roi", 48.763787, 2.411387),
+            ("creteil-pompadour", 48.771266, 2.435306),
         ];
 
         for &(id, lat, lon) in expected {

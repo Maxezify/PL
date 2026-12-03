@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use maxence_immo_domain::{
     BackupBundle, BankOffersBook, Baremes2026, BorrowerProfile, CachedStationIsochrone,
-    ChecklistItem, Listing, RoadmapProgress, ScoringWeights,
+    ChecklistItem, Listing, RoadmapProgress, ScoringWeights, VefaSettings,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -305,6 +305,14 @@ impl Storage {
         self.set_kv("bank_offers", book)
     }
 
+    pub fn get_vefa_settings(&self) -> Result<VefaSettings> {
+        Ok(self.get_kv("vefa_settings")?.unwrap_or_default())
+    }
+
+    pub fn save_vefa_settings(&self, settings: &VefaSettings) -> Result<()> {
+        self.set_kv("vefa_settings", settings)
+    }
+
     pub fn get_roadmap(&self) -> Result<RoadmapProgress> {
         Ok(self.get_kv("roadmap")?.unwrap_or_default())
     }
@@ -603,6 +611,9 @@ impl Storage {
         let bank_offers: BankOffersBook = read_kv(&tx, "bank_offers")?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let vefa_settings: VefaSettings = read_kv(&tx, "vefa_settings")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
         let listings = {
             let mut stmt =
@@ -664,6 +675,7 @@ impl Storage {
             cached_isochrones,
             roadmap,
             bank_offers,
+            vefa_settings,
         })
     }
 
@@ -708,6 +720,11 @@ impl Storage {
             kv_stmt.execute(params![
                 "bank_offers",
                 serde_json::to_string(&bundle.bank_offers)?,
+                now
+            ])?;
+            kv_stmt.execute(params![
+                "vefa_settings",
+                serde_json::to_string(&bundle.vefa_settings)?,
                 now
             ])?;
         }

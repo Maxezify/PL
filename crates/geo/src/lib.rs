@@ -1267,7 +1267,7 @@ mod tests {
     #[test]
     fn catalog_contains_all_east_southeast_stations_and_interchanges() {
         let st = stations::default_east_paris_stations();
-        assert_eq!(st.len(), 59);
+        assert_eq!(st.len(), 63);
         let interchanges: Vec<&str> = st
             .iter()
             .filter(|s| s.is_interchange_rer_a_gpe)
@@ -1300,6 +1300,20 @@ mod tests {
         assert!(st
             .iter()
             .any(|s| s.id == "villejuif-louis-aragon" && s.lines.contains(&"M7".to_string())));
+        for (id, line) in [
+            ("ivry-sur-seine", "RER C"),
+            ("vitry-sur-seine", "RER C"),
+            ("choisy-le-roi", "RER C"),
+            ("creteil-pompadour", "RER D"),
+        ] {
+            let s = st
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("{} absente", id));
+            assert_eq!(s.lines, vec![line.to_string()]);
+            // RER C / D seuls : ni RER A ni GPE, mais desservies dès aujourd'hui.
+            assert!(!s.has_rer_a && !s.has_gpe && s.has_existing_rail_today);
+        }
         for id in [
             "maison-blanche",
             "hopital-bicetre",

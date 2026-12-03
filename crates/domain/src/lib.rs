@@ -1734,6 +1734,381 @@ impl RoadmapProgress {
     }
 }
 
+// ============================================================================================
+// Achat sur plan (VEFA) : appels de fonds, intérêts intercalaires et loyer jusqu'aux clés
+// ============================================================================================
+
+/// Avancement du chantier le jour de la signature de l'acte chez le notaire (sert à proposer l'échéancier type).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VefaStageAtSigning {
+    /// Travaux pas encore aux fondations : seul le dépôt de garantie est imputé à la signature.
+    #[default]
+    NotStarted,
+    /// Fondations achevées : jusqu'à 35 % du prix sont exigibles dès la signature.
+    Foundations,
+    /// Immeuble hors d'eau : jusqu'à 70 % du prix sont exigibles dès la signature.
+    HorsDEau,
+}
+
+/// Ordre dans lequel l'apport et les prêts paient les appels de fonds.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VefaDisbursementOrder {
+    /// Apport d'abord, puis les prêts au prorata de leurs montants (hypothèse prudente).
+    #[default]
+    ApportThenProrata,
+    /// Apport d'abord, puis PTZ (0 %), prêt Action Logement (1 %), et le prêt principal en dernier.
+    ApportThenAidedLoans,
+    /// Prêts d'abord (au prorata), apport gardé jusqu'à la fin : sert à mesurer ce que l'apport fait gagner.
+    LoansFirst,
+}
+
+/// Base de calcul de l'assurance emprunteur pendant le chantier.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VefaInsuranceBase {
+    /// Sur tout le capital emprunté dès le premier déblocage (hypothèse prudente, fréquente en contrat groupe).
+    #[default]
+    TotalBorrowed,
+    /// Sur le seul capital déjà débloqué.
+    Disbursed,
+}
+
+/// Traitement des intérêts pendant le chantier (différé d'amortissement).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VefaDeferral {
+    /// Différé partiel : vous payez chaque mois les intérêts sur les sommes débloquées, plus l'assurance.
+    #[default]
+    Partial,
+    /// Différé total : vous ne payez que l'assurance ; les intérêts s'ajoutent au capital.
+    Total,
+}
+
+/// Un appel de fonds de l'échéancier : pourcentage CUMULÉ du prix exigible à ce mois.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VefaCall {
+    pub label: String,
+    /// Mois au format AAAA-MM.
+    pub month: String,
+    /// Pourcentage cumulé du prix (0 à 100).
+    pub cumulative_pct: Decimal,
+}
+
+/// Réglages du simulateur VEFA (enregistrés localement et inclus dans la sauvegarde).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VefaSettings {
+    /// Prix TTC du logement (parking compris). 0 = prix maximal de l'enveloppe « Neuf ».
+    pub price: Decimal,
+    /// Logement neuf à TVA 5,5 % (quartier prioritaire ANRU) plutôt qu'à 20 %.
+    pub reduced_vat: bool,
+    /// Signature du contrat de réservation (AAAA-MM) : versement du dépôt de garantie.
+    pub reservation_month: String,
+    /// Signature de l'acte de vente chez le notaire (AAAA-MM).
+    pub acte_month: String,
+    /// Livraison prévue au contrat (AAAA-MM).
+    pub delivery_month: String,
+    pub stage_at_signing: VefaStageAtSigning,
+    /// Dépôt de garantie versé à la réservation (% du prix ; 5 % au plus, selon le délai jusqu'à l'acte).
+    pub deposit_pct: Decimal,
+    /// Utiliser l'échéancier saisi (`calls`) plutôt que l'échéancier type aux plafonds légaux.
+    pub custom_schedule: bool,
+    pub calls: Vec<VefaCall>,
+    /// Retard de livraison simulé (mois) : décale l'achèvement et la livraison.
+    pub delay_months: u8,
+    pub disbursement_order: VefaDisbursementOrder,
+    pub insurance_base: VefaInsuranceBase,
+    pub deferral: VefaDeferral,
+    /// Durée maximale de la phase de préfinancement écrite dans l'offre de prêt (mois).
+    pub max_prefinancing_months: u8,
+    /// Mois de loyer encore payés après la remise des clés (préavis du bail).
+    pub rent_overlap_months: u8,
+    /// Loyer charges comprises pendant le chantier (vide = loyer du profil).
+    pub rent_override: Option<Decimal>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl Default for VefaSettings {
+    fn default() -> Self {
+        Self {
+            price: Decimal::ZERO,
+            reduced_vat: false,
+            reservation_month: String::new(),
+            acte_month: String::new(),
+            delivery_month: String::new(),
+            stage_at_signing: VefaStageAtSigning::NotStarted,
+            deposit_pct: dec!(5),
+            custom_schedule: false,
+            calls: Vec::new(),
+            delay_months: 0,
+            disbursement_order: VefaDisbursementOrder::ApportThenProrata,
+            insurance_base: VefaInsuranceBase::TotalBorrowed,
+            deferral: VefaDeferral::Partial,
+            max_prefinancing_months: 24,
+            rent_overlap_months: 1,
+            rent_override: None,
+            updated_at: None,
+        }
+    }
+}
+
+/// Convertit « AAAA-MM » en numéro de mois absolu (année × 12 + mois − 1).
+pub fn vefa_month_index(s: &str) -> Option<i32> {
+    let (y, m) = s.trim().split_once('-')?;
+    if y.len() != 4 || m.len() != 2 {
+        return None;
+    }
+    let y: i32 = y.parse().ok()?;
+    let m: i32 = m.parse().ok()?;
+    if !(2000..=2100).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    Some(y * 12 + m - 1)
+}
+
+/// Inverse de [`vefa_month_index`].
+pub fn vefa_month_label(index: i32) -> String {
+    format!(
+        "{:04}-{:02}",
+        index.div_euclid(12),
+        index.rem_euclid(12) + 1
+    )
+}
+
+impl VefaSettings {
+    pub const MAX_CALLS: usize = 15;
+
+    /// Refuse les réglages incohérents avant enregistrement, import ou calcul.
+    /// Les mois vides sont admis : le serveur les remplit avec un calendrier par défaut.
+    pub fn validate(&self) -> Result<(), String> {
+        let mut c = Checks(Vec::new());
+        if self.price != Decimal::ZERO {
+            c.range(
+                "Le prix du logement",
+                self.price,
+                dec!(20000),
+                dec!(2_000_000),
+            );
+        }
+        c.range(
+            "Le dépôt de garantie (%)",
+            self.deposit_pct,
+            Decimal::ZERO,
+            dec!(5),
+        );
+        c.range_int(
+            "Le retard de livraison (mois)",
+            self.delay_months as i64,
+            0,
+            24,
+        );
+        c.range_int(
+            "La durée maximale de préfinancement (mois)",
+            self.max_prefinancing_months as i64,
+            6,
+            60,
+        );
+        c.range_int(
+            "Les mois de loyer après la remise des clés",
+            self.rent_overlap_months as i64,
+            0,
+            3,
+        );
+        if let Some(r) = self.rent_override {
+            c.range(
+                "Le loyer pendant le chantier",
+                r,
+                Decimal::ZERO,
+                dec!(10000),
+            );
+        }
+        c.finish()?;
+
+        let parse = |label: &str, s: &str| -> Result<Option<i32>, String> {
+            if s.trim().is_empty() {
+                return Ok(None);
+            }
+            vefa_month_index(s)
+                .map(Some)
+                .ok_or_else(|| format!("{label} invalide : « {s} » (format attendu AAAA-MM)."))
+        };
+        let resa = parse("Mois de réservation", &self.reservation_month)?;
+        let acte = parse("Mois de l'acte", &self.acte_month)?;
+        let delivery = parse("Mois de livraison", &self.delivery_month)?;
+        if let (Some(r), Some(a)) = (resa, acte) {
+            if a < r {
+                return Err(
+                    "L'acte de vente ne peut pas précéder le contrat de réservation.".into(),
+                );
+            }
+            if a - r > 36 {
+                return Err(
+                    "Plus de 3 ans entre la réservation et l'acte : vérifiez les dates.".into(),
+                );
+            }
+        }
+        if let (Some(a), Some(d)) = (acte, delivery) {
+            if d <= a {
+                return Err("La livraison doit être postérieure à la signature de l'acte.".into());
+            }
+            if d - a > 60 {
+                return Err("Plus de 5 ans de chantier après l'acte : vérifiez les dates.".into());
+            }
+        }
+
+        if self.calls.len() > Self::MAX_CALLS {
+            return Err(format!(
+                "Trop d'appels de fonds ({} > {}).",
+                self.calls.len(),
+                Self::MAX_CALLS
+            ));
+        }
+        if self.custom_schedule {
+            if self.calls.is_empty() {
+                return Err(
+                    "Échéancier personnalisé vide : ajoutez au moins la livraison à 100 %.".into(),
+                );
+            }
+            let mut prev_pct = Decimal::ZERO;
+            let mut prev_month = i32::MIN;
+            for (i, call) in self.calls.iter().enumerate() {
+                let n = i + 1;
+                if call.label.chars().count() > 80 || has_forbidden_text_chars(&call.label, false) {
+                    return Err(format!(
+                        "Libellé de l'appel n° {n} invalide (80 caractères au plus)."
+                    ));
+                }
+                let m = vefa_month_index(&call.month).ok_or_else(|| {
+                    format!(
+                        "Mois de l'appel n° {n} invalide : « {} » (AAAA-MM).",
+                        call.month
+                    )
+                })?;
+                if let Some(a) = acte {
+                    if m < a {
+                        return Err(format!(
+                            "L'appel n° {n} ({}) précède l'acte : avant la signature, seul le dépôt de garantie peut être versé.",
+                            call.month
+                        ));
+                    }
+                }
+                if m < prev_month {
+                    return Err(format!("Les appels de fonds doivent être dans l'ordre chronologique (appel n° {n})."));
+                }
+                if call.cumulative_pct < prev_pct || call.cumulative_pct > dec!(100) {
+                    return Err(format!(
+                        "Le pourcentage cumulé de l'appel n° {n} doit être entre {} % et 100 %.",
+                        prev_pct
+                    ));
+                }
+                let last = n == self.calls.len();
+                if !last && call.cumulative_pct > dec!(95) {
+                    return Err(format!(
+                        "Appel n° {n} : au plus 95 % du prix avant la livraison (art. R261-14 du Code de la construction)."
+                    ));
+                }
+                prev_pct = call.cumulative_pct;
+                prev_month = m;
+            }
+            if prev_pct != dec!(100) {
+                return Err(
+                    "Le dernier appel (livraison) doit porter le cumul à 100 % du prix.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Une ligne mensuelle de la simulation VEFA.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct VefaMonthRow {
+    pub month: String,
+    /// reservation | chantier | livraison | remboursement
+    pub phase: String,
+    pub events: Vec<String>,
+    /// Montant appelé par le promoteur ce mois-ci.
+    pub called: Decimal,
+    /// Payé sur l'épargne : dépôt de garantie, apport, frais.
+    pub from_savings: Decimal,
+    pub disbursed_main: Decimal,
+    pub disbursed_ptz: Decimal,
+    pub disbursed_al: Decimal,
+    /// Capital des prêts débloqué à la fin du mois (intérêts capitalisés compris).
+    pub outstanding: Decimal,
+    pub interest_paid: Decimal,
+    pub interest_capitalized: Decimal,
+    pub insurance: Decimal,
+    pub rent: Decimal,
+    /// Mensualité de crédit (assurance comprise) une fois l'amortissement commencé.
+    pub loan_payment: Decimal,
+    /// Charges de propriétaire estimées (copropriété, taxe foncière, assurance habitation, entretien).
+    pub owner_charges: Decimal,
+    /// Sortie d'argent du mois sur vos revenus : loyer + intérêts payés + assurance + mensualité + charges.
+    pub monthly_outflow: Decimal,
+}
+
+/// Résultat complet du simulateur VEFA.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct VefaSimulation {
+    pub available: bool,
+    /// Le prix tient dans votre capacité d'emprunt (montage de l'onglet Finances).
+    pub financeable: bool,
+    pub price: Decimal,
+    pub notary_fees: Decimal,
+    pub guarantee_fees: Decimal,
+    pub dossier_fees: Decimal,
+    pub deposit_amount: Decimal,
+    /// Plafond légal du dépôt pour le délai réservation → acte (5, 2 ou 0 %).
+    pub deposit_cap_pct: Decimal,
+    pub apport_used: Decimal,
+    pub ptz_amount: Decimal,
+    pub al_amount: Decimal,
+    pub main_loan_amount: Decimal,
+    pub main_rate_pct: Decimal,
+    pub al_rate_pct: Decimal,
+    pub insurance_rate_pct: Decimal,
+    pub rent_monthly: Decimal,
+    /// Échéancier effectivement simulé (retard appliqué).
+    pub calls: Vec<VefaCall>,
+    pub schedule_is_default: bool,
+    pub first_disbursement_month: Option<String>,
+    pub delivery_month_effective: String,
+    pub prefinancing_months: u16,
+    pub total_interest_paid: Decimal,
+    pub total_interest_capitalized: Decimal,
+    pub total_insurance: Decimal,
+    /// Loyers payés du mois de l'acte au mois précédant la livraison : les mois de loyer que l'achat dans
+    /// l'ancien (clés le jour de l'acte) vous aurait évités. Le préavis existe dans les deux cas et n'y figure pas.
+    pub total_rent: Decimal,
+    /// Coût de l'attente : ces loyers + intérêts intercalaires (payés ou capitalisés) + assurance du chantier.
+    pub construction_cost: Decimal,
+    /// Mensualité approximative si la banque démarre l'amortissement à la fin du préfinancement maximal
+    /// alors que le logement n'est pas livré (0 si le préfinancement tient dans la limite).
+    pub payment_if_prefinancing_exceeded: Decimal,
+    /// Revenus nets mensuels du profil (pour situer le pic de dépenses).
+    pub monthly_net_income: Decimal,
+    pub peak_monthly_interest_and_insurance: Decimal,
+    pub peak_monthly_with_rent: Decimal,
+    pub monthly_payment_after_delivery: Decimal,
+    /// Supplément de mensualité dû aux intérêts capitalisés (différé total).
+    pub extra_monthly_from_capitalization: Decimal,
+    pub owner_charges_monthly: Decimal,
+    pub cost_per_month_of_delay: Decimal,
+    /// Intérêts et assurance évités en payant les appels avec l'apport avant les prêts.
+    pub savings_from_apport_first: Decimal,
+    /// Intérêts évités en débloquant PTZ et prêt Action Logement avant le prêt principal.
+    pub savings_from_aided_loans_first: Decimal,
+    /// Surcoût total du différé total par rapport au différé partiel (intérêts sur intérêts compris).
+    pub extra_cost_of_total_deferral: Decimal,
+    pub rows: Vec<VefaMonthRow>,
+    pub warnings: Vec<String>,
+    pub notes: Vec<String>,
+}
+
 /// Fichier de sauvegarde complet exportable / réimportable (versionné).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupBundle {
@@ -1752,6 +2127,9 @@ pub struct BackupBundle {
     /// Offres bancaires comparées (absentes des sauvegardes antérieures à v0.6 : vide par défaut).
     #[serde(default)]
     pub bank_offers: BankOffersBook,
+    /// Réglages du simulateur VEFA (absents des sauvegardes antérieures à v0.8 : valeurs par défaut).
+    #[serde(default)]
+    pub vefa_settings: VefaSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
