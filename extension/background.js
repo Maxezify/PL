@@ -686,6 +686,7 @@ async function runCrawlLoop(ctx) {
           capRes = await sendTabMessageWithRetry(detailTab.id, {
             type: 'CRAWL_CAPTURE_DETAIL',
             buyType,
+            priceCaps: ctx.job.price_caps || null,
             hud: ctx.job,
           });
           if (capRes?.captcha) {

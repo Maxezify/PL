@@ -313,12 +313,14 @@
         <div class="panel">
           <div class="search-controls-grid">
             <div class="search-control-group">
-              <span class="search-control-label">1. Type d'achat / Enveloppe LBP</span>
+              <span class="search-control-label">1. Type d'achat / Enveloppe LBP (chaque formule a son propre plafond)</span>
               <div class="filter-group" id="search-mode-pills">
                 <button class="pill active" data-mode="all">Tous (Ancien + Neuf)</button>
                 <button class="pill" data-mode="ancien">Ancien primo</button>
-                <button class="pill" data-mode="neuf">Neuf VEFA + PTZ</button>
-                <button class="pill" data-mode="brs_tva">TVA 5,5 % / BRS</button>
+                <button class="pill pill-group" data-mode="neuf">Tout le neuf</button>
+                <button class="pill" data-mode="neuf_vefa">Neuf VEFA + PTZ</button>
+                <button class="pill" data-mode="neuf_tva55">Neuf TVA 5,5 %</button>
+                <button class="pill" data-mode="neuf_brs">BRS</button>
               </div>
             </div>
 
@@ -388,6 +390,7 @@
           </div>
 
           <div class="search-kpi-strip" id="search-kpi-strip"></div>
+          <div class="search-formula-strip" id="search-formula-strip"></div>
 
           <div class="station-picker-box hidden" id="search-custom-picker">
             <div class="search-control-label" style="margin-bottom:8px;">Cliquez sur les gares à inclure (jusqu'à 10 gares — triées par pertinence pour votre budget)</div>
@@ -1044,6 +1047,7 @@
   <script src="/roadmap.js"></script>
   <script src="/banks.js"></script>
   <script src="/vefa.js"></script>
+  <script src="/search.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

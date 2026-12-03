@@ -155,3 +155,36 @@ test('programme sans lot T2 : aucun lot retenu', () => {
   assert.equal(X.extractSelogerNeufProgram(state).t2Lots.length, 0);
   assert.equal(X.extractSelogerNeufProgram({ props: {} }), null);
 });
+
+test('collecte par formule neuve : VEFA, TVA 5,5 % et BRS restent séparés, « neuf » les réunit', () => {
+  const types = ['ancien', 'neuf_vefa', 'neuf_tva55', 'neuf_brs'];
+  const kept = (mode) => types.filter((t) => X.matchesBuyTypeFilter(t, mode));
+  assert.deepEqual(kept('neuf_vefa'), ['neuf_vefa']);
+  assert.deepEqual(kept('neuf_tva55'), ['neuf_tva55']);
+  assert.deepEqual(kept('neuf_brs'), ['neuf_brs']);
+  assert.deepEqual(kept('neuf'), ['neuf_vefa', 'neuf_tva55', 'neuf_brs']);
+  assert.deepEqual(kept('ancien'), ['ancien']);
+  assert.deepEqual(kept('all'), types);
+  // Mode combiné de l'application v0.8.1 encore compris
+  assert.deepEqual(kept('brs_tva'), ['neuf_tva55', 'neuf_brs']);
+  for (const m of ['neuf', 'neuf_vefa', 'neuf_tva55', 'neuf_brs', 'brs_tva']) assert.equal(X.isNeufBuyType(m), true, m);
+  for (const m of ['ancien', 'all', '', null]) assert.equal(X.isNeufBuyType(m), false, String(m));
+});
+
+test('plafond de prix : chaque bien est comparé au plafond de SA formule', () => {
+  const caps = { neuf_vefa: 226780, neuf_tva55: 226598, neuf_brs: 211768 };
+  // Lien « tout le neuf » plafonné à 226 780 € : un BRS à 220 000 € dépasse le plafond BRS
+  assert.match(X.crawlPriceCapReason('neuf_brs', '220000', caps), /au-delà du plafond BRS/);
+  assert.equal(X.crawlPriceCapReason('neuf_brs', '211768', caps), null);
+  assert.equal(X.crawlPriceCapReason('neuf_vefa', '220000', caps), null);
+  assert.match(X.crawlPriceCapReason('neuf_vefa', '226781', caps), /Neuf VEFA/);
+  // Formule non éligible : plafond 0, bien écarté quel que soit son prix
+  assert.match(X.crawlPriceCapReason('neuf_tva55', '150000', { neuf_tva55: 0 }), /non éligible/);
+  // Ancien : clé ancien_primo
+  assert.match(X.crawlPriceCapReason('ancien', '190000', { ancien_primo: 180270 }), /plafond Ancien/);
+  // Pas de plafond transmis, formule absente ou prix inconnu : bien gardé (l'application l'évaluera)
+  assert.equal(X.crawlPriceCapReason('neuf_brs', '999999', null), null);
+  assert.equal(X.crawlPriceCapReason('neuf_brs', '999999', { neuf_vefa: 200000 }), null);
+  assert.equal(X.crawlPriceCapReason('neuf_brs', '', caps), null);
+  assert.equal(X.crawlPriceCapReason('neuf_brs', 'null', caps), null);
+});

@@ -1127,6 +1127,68 @@ html, body {
   padding-top: 14px;
   border-top: 1px solid var(--border-hairline);
 }
+.stat-box .stat-sub { margin-top: 2px; font-size: 11px; color: var(--ink-secondary); }
+.stat-box-blocked strong { color: var(--accent-crimson); }
+.pill.pill-group { border-color: var(--border-strong); }
+.pill.pill-ineligible { border-style: dashed; color: var(--ink-muted); }
+.pill.pill-ineligible::after { content: ' · non éligible'; font-weight: 500; }
+.pill.pill-ineligible.active { color: var(--ink-on-accent); }
+.search-formula-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+.search-formula-strip:empty { display: none; }
+.formula-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.formula-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  text-align: left;
+  font: inherit;
+  color: var(--ink-primary);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.formula-card:hover { border-color: var(--border-strong); }
+.formula-card:focus-visible { outline: 2px solid var(--accent-gpe); outline-offset: 2px; }
+.formula-card.in-mode { background: var(--bg-surface); border-color: var(--accent-primary); box-shadow: var(--shadow-sm); }
+.formula-card.is-ineligible { border-style: dashed; }
+.formula-card.is-ineligible .formula-card-row b { color: var(--ink-muted); }
+.formula-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.formula-card-head .tag { flex-shrink: 0; }
+.formula-card-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+.formula-card-row b { font-family: var(--font-mono); font-size: 13px; color: var(--ink-primary); white-space: nowrap; }
+.formula-card-note { font-size: 11px; line-height: 1.4; color: var(--ink-muted); overflow-wrap: anywhere; }
+.formula-card.is-ineligible .formula-card-note { color: var(--accent-crimson); }
+.formula-card-flag { font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-gpe); }
+.formula-strip-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-secondary); }
+.formula-strip-note.warn { color: var(--accent-amber); }
+.search-blocked-card { border-color: var(--accent-crimson); }
+.portal-kicker.blocked { background: var(--accent-crimson-bg); color: var(--accent-crimson); }
+.btn-portal:disabled { opacity: 0.45; cursor: not-allowed; }
 .search-hero-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1321,6 +1383,14 @@ html, body {
   font-size: 10.5px;
   white-space: nowrap;
 }
+/* Panneau de gare étroit : libellé du portail au-dessus de sa formule et de son plafond */
+.inspector-search-box .btn-portal {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+}
+.inspector-search-box .btn-portal small { white-space: normal; }
 .extension-tip-banner {
   display: flex;
   align-items: center;
@@ -1971,6 +2041,7 @@ html[data-theme="dark"] .leaflet-popup-tip {
   .split-2col, .finance-grid, .search-hero-grid, .station-search-grid { grid-template-columns: 1fr; }
   .search-controls-grid { grid-template-columns: 1fr; }
   .search-kpi-strip { grid-template-columns: repeat(2, 1fr); }
+  .formula-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .map-workspace, .listings-master-detail { grid-template-columns: 1fr; height: auto; }
   .leaflet-container-box { height: 460px; }
 }
@@ -2283,4 +2354,7 @@ html[data-theme="dark"] .leaflet-popup-tip {
 @media (max-width: 760px) {
   .vf-grid-3, .vf-grid-2, .vf-stats, .vf-levers, .vf-inline { grid-template-columns: minmax(0, 1fr); }
   .vf-stat-value { font-size: 19px; }
+}
+@media (max-width: 560px) {
+  .formula-grid { grid-template-columns: minmax(0, 1fr); }
 }

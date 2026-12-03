@@ -2941,19 +2941,62 @@
     }
   }
 
+  const CRAWL_FORMULA_LABELS = {
+    ancien: 'Ancien',
+    ancien_primo: 'Ancien',
+    neuf_vefa: 'Neuf VEFA',
+    neuf_tva55: 'Neuf TVA 5,5 %',
+    neuf_brs: 'BRS',
+  };
+
+  /** Type de collecte ciblant des biens neufs (tout le neuf ou une formule). */
+  function isNeufBuyType(buyType) {
+    const mode = String(buyType || '').toLowerCase();
+    return mode === 'neuf' || mode === 'brs_tva' || mode === 'neuf_vefa' || mode === 'neuf_tva55' || mode === 'neuf_brs';
+  }
+
   function matchesBuyTypeFilter(propertyType, buyType) {
     const mode = String(buyType || 'all').toLowerCase();
     const pt = String(propertyType || 'ancien').toLowerCase();
     if (!mode || mode === 'all') return true;
     if (mode === 'ancien') return pt === 'ancien';
     if (mode === 'neuf') return pt === 'neuf_vefa' || pt === 'neuf_tva55' || pt === 'neuf_brs';
+    // Une formule précise : seuls ses programmes (chaque formule a son enveloppe et son plafond de prix)
+    if (mode === 'neuf_vefa' || mode === 'neuf_tva55' || mode === 'neuf_brs') return pt === mode;
+    // Ancien mode combiné (application v0.8.1 et avant)
     if (mode === 'brs_tva') return pt === 'neuf_tva55' || pt === 'neuf_brs';
     return true;
+  }
+
+  /**
+   * Plafond de prix de la formule du bien (enveloppe LBP + marge de négociation, envoyé par l'application).
+   * Un lien de portail ne porte qu'un prix maximum (le plus haut plafond éligible) : chaque bien est ici comparé
+   * au plafond de SA formule. Renvoie le motif d'exclusion, ou null si le bien est gardé (pas de plafond pour sa
+   * formule, ou prix inconnu : l'application l'évaluera).
+   */
+  function crawlPriceCapReason(propertyType, price, priceCaps) {
+    if (!priceCaps || typeof priceCaps !== 'object') return null;
+    const pt = String(propertyType || 'ancien').toLowerCase();
+    const key = pt === 'ancien' ? 'ancien_primo' : pt;
+    const cap = priceCaps[key];
+    if (typeof cap !== 'number' || !Number.isFinite(cap) || cap < 0) return null;
+    const label = CRAWL_FORMULA_LABELS[key] || key;
+    if (cap === 0) return `${label} non éligible avec votre profil`;
+    const value = Number(String(price ?? '').replace(/[^\d.]/g, ''));
+    if (!Number.isFinite(value) || value <= 0) return null;
+    if (value > cap) {
+      const fmt = (n) => `${Math.round(n).toLocaleString('fr-FR').replace(/\u202f/g, '\u00a0')}\u00a0€`;
+      return `${fmt(value)} au-delà du plafond ${label} (${fmt(cap)})`;
+    }
+    return null;
   }
 
   if (typeof globalThis !== 'undefined' && globalThis.__MAXENCE_TEST_EXPORT__) {
     globalThis.__MAXENCE_TEST_EXPORT__ = {
       escHtml,
+      matchesBuyTypeFilter,
+      crawlPriceCapReason,
+      isNeufBuyType,
       isKnownPortalHost,
       canonicalizeListingUrl,
       extractLeboncoinFromNextData,
@@ -3237,7 +3280,7 @@
         ) {
           continue;
         }
-      } else if (filterMode === 'neuf' || filterMode === 'brs_tva') {
+      } else if (isNeufBuyType(filterMode)) {
         // Sur seloger.com standard, si une recherche est en mode neuf, on ignore les fiches explicitement anciennes
         if (lowUrl.includes('seloger.com') && !lowUrl.includes('selogerneuf.com') && /\/annonces\/achat\//.test(lowUrl)) {
           if (!/\b(?:neuf|vefa|programme|tva\s*5[.,]5|brs|livraison)\b/i.test(cardText)) {
@@ -3414,7 +3457,7 @@
     }
   }
 
-  async function captureDetailForCrawl(buyType = 'all') {
+  async function captureDetailForCrawl(buyType = 'all', priceCaps = null) {
     // Annuler tout scan passif automatique pour éviter un double envoi concurrent sur le même onglet
     clearTimeout(timer);
     clearTimeout(retryTimer);
@@ -3470,19 +3513,25 @@
         {
           ancien: 'Ancien uniquement',
           neuf: 'Neuf uniquement',
+          neuf_vefa: 'Neuf VEFA + PTZ uniquement',
+          neuf_tva55: 'Neuf TVA 5,5 % uniquement',
+          neuf_brs: 'BRS uniquement',
           brs_tva: 'TVA 5,5 % / BRS uniquement',
         }[String(buyType || '').toLowerCase()] || buyType;
-      const ptLabel =
-        {
-          ancien: 'Ancien',
-          neuf_vefa: 'Neuf VEFA',
-          neuf_tva55: 'Neuf TVA 5,5 %',
-          neuf_brs: 'BRS',
-        }[payload.property_type] || payload.property_type;
+      const ptLabel = CRAWL_FORMULA_LABELS[payload.property_type] || payload.property_type;
       return {
         captcha: false,
         captured: false,
         reason: `Filtré (${modeLabel} — bien ${ptLabel} ignoré)`,
+      };
+    }
+
+    const capReason = crawlPriceCapReason(payload.property_type, payload.price, priceCaps);
+    if (capReason) {
+      return {
+        captcha: false,
+        captured: false,
+        reason: `Filtré (${capReason})`,
       };
     }
 
@@ -3664,7 +3713,7 @@
     }
     if (msg?.type === 'CRAWL_CAPTURE_DETAIL') {
       if (msg.hud) renderCrawlHud(msg.hud);
-      captureDetailForCrawl(msg.buyType || 'all').then((res) => sendResponse(res));
+      captureDetailForCrawl(msg.buyType || 'all', msg.priceCaps || null).then((res) => sendResponse(res));
       return true;
     }
   });

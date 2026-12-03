@@ -1034,6 +1034,17 @@ pub struct StationOpportunity {
     pub accessible_ancien: bool,
     pub accessible_neuf: bool,
     pub accessible_brs: bool,
+    /// Neuf VEFA classique (TVA 20 %) seul : enveloppe « Neuf VEFA + PTZ » si elle est finançable.
+    /// `buyable_m2_neuf` reste la meilleure formule neuve (TVA 5,5 % comprise dans les secteurs repérés).
+    #[serde(default)]
+    pub buyable_m2_vefa: f64,
+    /// Neuf TVA 5,5 % seul : uniquement aux gares repérées ANRU / QPV et si le foyer est éligible.
+    #[serde(default)]
+    pub buyable_m2_tva55: Option<f64>,
+    #[serde(default)]
+    pub accessible_vefa: bool,
+    #[serde(default)]
+    pub accessible_tva55: bool,
     pub highlights: Vec<String>,
     pub cautions: Vec<String>,
 }

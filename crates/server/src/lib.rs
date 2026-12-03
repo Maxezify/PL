@@ -64,6 +64,9 @@ pub struct CrawlJob {
     pub url: String,
     #[serde(default)]
     pub buy_type: Option<String>,
+    /// Plafond de prix de chaque formule pendant la collecte (absent = pas de contrôle de prix, ex. lien collé).
+    #[serde(default)]
+    pub price_caps: Option<CrawlPriceCaps>,
     pub max_listings: usize,
     pub max_pages: usize,
     pub close_when_done: bool,
@@ -78,6 +81,71 @@ pub struct CrawlJob {
     pub current_action: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// Plafond de prix (€) par formule d'achat pour une collecte assistée : l'enveloppe LBP de la formule + la marge de
+/// négociation choisie dans l'onglet Recherche. Un lien de portail ne porte qu'un prix maximum ; l'extension compare
+/// chaque bien au plafond de SA formule. `0` = formule non éligible (ses biens sont écartés) ; absent = pas de contrôle.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlPriceCaps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ancien_primo: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neuf_vefa: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neuf_tva55: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neuf_brs: Option<f64>,
+}
+
+/// Plafond au-delà duquel une valeur est forcément une erreur de saisie (aucun T2 finançable n'en approche).
+const CRAWL_PRICE_CAP_MAX: f64 = 20_000_000.0;
+
+/// Valide les plafonds reçus (fini, ≥ 0, borné) et les arrondit à l'euro ; aucun plafond renseigné = pas de contrôle.
+fn validate_crawl_price_caps(
+    caps: Option<CrawlPriceCaps>,
+) -> Result<Option<CrawlPriceCaps>, String> {
+    let Some(caps) = caps else {
+        return Ok(None);
+    };
+    let check = |name: &str, v: Option<f64>| -> Result<Option<f64>, String> {
+        match v {
+            None => Ok(None),
+            Some(x) if x.is_finite() && (0.0..=CRAWL_PRICE_CAP_MAX).contains(&x) => {
+                Ok(Some(x.round()))
+            }
+            Some(x) => Err(format!(
+                "Plafond de prix invalide pour {} : {} (attendu entre 0 et {} €).",
+                name, x, CRAWL_PRICE_CAP_MAX
+            )),
+        }
+    };
+    let out = CrawlPriceCaps {
+        ancien_primo: check("ancien_primo", caps.ancien_primo)?,
+        neuf_vefa: check("neuf_vefa", caps.neuf_vefa)?,
+        neuf_tva55: check("neuf_tva55", caps.neuf_tva55)?,
+        neuf_brs: check("neuf_brs", caps.neuf_brs)?,
+    };
+    if out == CrawlPriceCaps::default() {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+/// Type de biens retenus par une collecte : une formule (VEFA, TVA 5,5 %, BRS), tout le neuf, l'ancien ou tout.
+fn normalize_crawl_buy_type(raw: Option<&str>) -> String {
+    match raw.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("ancien") => "ancien",
+        Some("neuf") => "neuf",
+        Some("neuf_vefa") | Some("vefa") => "neuf_vefa",
+        Some("neuf_tva55") | Some("tva55") => "neuf_tva55",
+        Some("neuf_brs") | Some("brs") => "neuf_brs",
+        // Ancien mode combiné « TVA 5,5 % / BRS » (v0.8.1 et avant), conservé pour une extension non mise à jour
+        Some("brs_tva") => "brs_tva",
+        _ => "all",
+    }
+    .to_string()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -6419,6 +6487,8 @@ struct CrawlStartRequest {
     portal: Option<String>,
     #[serde(default)]
     buy_type: Option<String>,
+    #[serde(default)]
+    price_caps: Option<CrawlPriceCaps>,
     max_listings: Option<usize>,
     max_pages: Option<usize>,
     close_when_done: Option<bool>,
@@ -6594,18 +6664,9 @@ async fn api_crawl_start(
         .portal
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Portail".to_string());
-    let buy_type = match req
-        .buy_type
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_lowercase)
-        .as_deref()
-    {
-        Some("ancien") => Some("ancien".to_string()),
-        Some("neuf") => Some("neuf".to_string()),
-        Some("brs_tva") | Some("tva55") | Some("brs") => Some("brs_tva".to_string()),
-        _ => Some("all".to_string()),
-    };
+    let buy_type = Some(normalize_crawl_buy_type(req.buy_type.as_deref()));
+    let price_caps = validate_crawl_price_caps(req.price_caps.clone())
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
     let job = {
         let mut jobs = state.crawl_jobs.write().await;
@@ -6637,6 +6698,7 @@ async fn api_crawl_start(
             portal: portal.clone(),
             url: clean_url,
             buy_type,
+            price_caps,
             max_listings,
             max_pages,
             close_when_done: req.close_when_done.unwrap_or(true),
@@ -7311,6 +7373,136 @@ mod tests {
             observed,
             expected
         );
+    }
+
+    #[test]
+    fn crawl_buy_type_keeps_each_new_build_formula_apart() {
+        assert_eq!(normalize_crawl_buy_type(Some("neuf_vefa")), "neuf_vefa");
+        assert_eq!(normalize_crawl_buy_type(Some(" VEFA ")), "neuf_vefa");
+        assert_eq!(normalize_crawl_buy_type(Some("neuf_tva55")), "neuf_tva55");
+        assert_eq!(normalize_crawl_buy_type(Some("tva55")), "neuf_tva55");
+        assert_eq!(normalize_crawl_buy_type(Some("neuf_brs")), "neuf_brs");
+        assert_eq!(normalize_crawl_buy_type(Some("brs")), "neuf_brs");
+        assert_eq!(normalize_crawl_buy_type(Some("neuf")), "neuf");
+        assert_eq!(normalize_crawl_buy_type(Some("ancien")), "ancien");
+        assert_eq!(normalize_crawl_buy_type(Some("brs_tva")), "brs_tva");
+        assert_eq!(normalize_crawl_buy_type(Some("inconnu")), "all");
+        assert_eq!(normalize_crawl_buy_type(None), "all");
+    }
+
+    #[test]
+    fn crawl_price_caps_are_validated_and_rounded() {
+        assert_eq!(validate_crawl_price_caps(None), Ok(None));
+        assert_eq!(
+            validate_crawl_price_caps(Some(CrawlPriceCaps::default())),
+            Ok(None)
+        );
+        let caps = validate_crawl_price_caps(Some(CrawlPriceCaps {
+            neuf_vefa: Some(226_780.6),
+            neuf_brs: Some(0.0),
+            ..CrawlPriceCaps::default()
+        }))
+        .expect("valide")
+        .expect("présent");
+        assert_eq!(caps.neuf_vefa, Some(226_781.0));
+        assert_eq!(caps.neuf_brs, Some(0.0));
+        assert_eq!(caps.ancien_primo, None);
+        for bad in [-1.0, f64::NAN, f64::INFINITY, 25_000_000.0] {
+            let res = validate_crawl_price_caps(Some(CrawlPriceCaps {
+                neuf_tva55: Some(bad),
+                ..CrawlPriceCaps::default()
+            }));
+            assert!(res.is_err(), "{} accepté", bad);
+        }
+        // Clé inconnue (ancien mode combiné) refusée plutôt qu'ignorée en silence
+        let parsed: Result<CrawlPriceCaps, _> = serde_json::from_str(r#"{"brs_tva": 200000}"#);
+        assert!(parsed.is_err());
+        let parsed: CrawlPriceCaps = serde_json::from_str(
+            r#"{"neuf_vefa": 226780, "neuf_tva55": 226598, "neuf_brs": 211768}"#,
+        )
+        .expect("json");
+        assert_eq!(parsed.neuf_brs, Some(211_768.0));
+        // Sérialisation vers l'extension : seules les formules transmises apparaissent
+        let json = serde_json::to_value(CrawlPriceCaps {
+            neuf_brs: Some(0.0),
+            ..CrawlPriceCaps::default()
+        })
+        .expect("json");
+        assert_eq!(json, serde_json::json!({ "neuf_brs": 0.0 }));
+    }
+
+    #[test]
+    fn station_surfaces_are_computed_formula_by_formula() {
+        use maxence_immo_domain::EnvelopeKind;
+        use rust_decimal::prelude::ToPrimitive;
+        let profile = BorrowerProfile::default();
+        let baremes = Baremes2026::default();
+        let envelopes = compute_all_envelopes(&profile, &baremes);
+        let budget = |k: EnvelopeKind| {
+            envelopes
+                .iter()
+                .find(|e| e.kind == k && e.eligible)
+                .map(|e| e.max_purchase_price.to_f64().unwrap_or(0.0))
+        };
+        let vefa = budget(EnvelopeKind::NeufVefa).expect("VEFA finançable");
+        let tva55 = budget(EnvelopeKind::NeufTva55);
+        let ops = rank_stations_for_profile(&default_east_paris_stations(), &envelopes, &profile);
+        let min_m2 = profile.min_surface_m2.max(28.0);
+        for op in &ops {
+            let m2 = op
+                .station
+                .median_t2_price_per_m2
+                .to_f64()
+                .unwrap()
+                .max(1500.0);
+            let vefa_m2 = m2 * maxence_immo_scoring::NEUF_PREMIUM_OVER_ANCIEN;
+            let expected_vefa = (vefa / vefa_m2 * 10.0).round() / 10.0;
+            assert!(
+                (op.buyable_m2_vefa - expected_vefa).abs() < 1e-9,
+                "{}",
+                op.station.id
+            );
+            assert_eq!(
+                op.accessible_vefa,
+                op.buyable_m2_vefa >= min_m2,
+                "{}",
+                op.station.id
+            );
+            // La meilleure formule neuve (score) n'est jamais en dessous de la VEFA seule
+            assert!(
+                op.buyable_m2_neuf + 1e-9 >= op.buyable_m2_vefa,
+                "{}",
+                op.station.id
+            );
+            if op.station.has_anru_tva55_or_brs {
+                let expected = tva55.map(|b| {
+                    (b / (vefa_m2 * maxence_immo_scoring::TVA_55_OVER_TVA_20) * 10.0).round() / 10.0
+                });
+                assert_eq!(op.buyable_m2_tva55, expected, "{}", op.station.id);
+            } else {
+                assert_eq!(op.buyable_m2_tva55, None, "{}", op.station.id);
+                assert!(!op.accessible_tva55, "{}", op.station.id);
+            }
+        }
+
+        // Foyer au-dessus des plafonds de ressources : plus aucune surface TVA 5,5 % ni BRS, la VEFA reste
+        let rich = BorrowerProfile {
+            rfr_n_minus_2: Some(Decimal::from(150_000)),
+            ..BorrowerProfile::default()
+        };
+        let envelopes = compute_all_envelopes(&rich, &baremes);
+        assert!(envelopes
+            .iter()
+            .filter(|e| matches!(e.kind, EnvelopeKind::NeufTva55 | EnvelopeKind::NeufBrs))
+            .all(|e| !e.eligible));
+        let ops = rank_stations_for_profile(&default_east_paris_stations(), &envelopes, &rich);
+        assert!(ops
+            .iter()
+            .all(|o| o.buyable_m2_tva55.is_none() && !o.accessible_tva55));
+        assert!(ops
+            .iter()
+            .all(|o| o.buyable_m2_brs.is_none() && !o.accessible_brs));
+        assert!(ops.iter().any(|o| o.buyable_m2_vefa > 0.0));
     }
 
     #[test]

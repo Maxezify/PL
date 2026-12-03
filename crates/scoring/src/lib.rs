@@ -479,6 +479,12 @@ pub fn rank_stations_for_profile(
         .find(|e| e.kind == EnvelopeKind::NeufVefa)
         .map(|e| e.max_purchase_price.to_f64().unwrap_or(0.0))
         .unwrap_or(0.0);
+    // VEFA seule (recherche « Neuf VEFA + PTZ ») : 0 si l'enveloppe n'est pas finançable (ex. TAEG au-delà de l'usure).
+    let budget_vefa_only = envelopes
+        .iter()
+        .find(|e| e.kind == EnvelopeKind::NeufVefa && e.eligible)
+        .map(|e| e.max_purchase_price.to_f64().unwrap_or(0.0))
+        .unwrap_or(0.0);
     let budget_tva55 = envelopes
         .iter()
         .find(|e| e.kind == EnvelopeKind::NeufTva55 && e.eligible)
@@ -519,9 +525,20 @@ pub fn rank_stations_for_profile(
             None
         };
 
+        // Formules neuves prises une à une (recherche par formule) : VEFA au prix TVA 20 %, TVA 5,5 % au même prix HT.
+        let vefa_m2_price = m2_price * NEUF_PREMIUM_OVER_ANCIEN;
+        let buyable_vefa = (budget_vefa_only / vefa_m2_price * 10.0).round() / 10.0;
+        let buyable_tva55 = if st.has_anru_tva55_or_brs {
+            budget_tva55.map(|b| (b / (vefa_m2_price * TVA_55_OVER_TVA_20) * 10.0).round() / 10.0)
+        } else {
+            None
+        };
+
         let acc_ancien = buyable_ancien >= min_m2;
         let acc_neuf = buyable_neuf >= min_m2;
         let acc_brs = buyable_brs.is_some_and(|m| m >= min_m2);
+        let acc_vefa = buyable_vefa >= min_m2;
+        let acc_tva55 = buyable_tva55.is_some_and(|m| m >= min_m2);
 
         let best_m2 = buyable_ancien
             .max(buyable_neuf)
@@ -637,10 +654,17 @@ pub fn rank_stations_for_profile(
                 fr_num(buyable_ancien, 0)
             ));
         }
-        if acc_neuf {
+        // Une ligne par formule neuve : la VEFA (TVA 20 %) et la TVA 5,5 % ont chacune leur enveloppe
+        if acc_vefa {
             highlights.push(format!(
-                "~{} m² achetables dans le neuf + PTZ",
-                fr_num(buyable_neuf, 0)
+                "~{} m² achetables en neuf VEFA + PTZ",
+                fr_num(buyable_vefa, 0)
+            ));
+        }
+        if let Some(m_tva) = buyable_tva55.filter(|_| acc_tva55) {
+            highlights.push(format!(
+                "~{} m² achetables en neuf TVA 5,5 %",
+                fr_num(m_tva, 0)
             ));
         }
         if let Some(m_brs) = buyable_brs.filter(|&m| m >= min_m2) {
@@ -681,6 +705,10 @@ pub fn rank_stations_for_profile(
             accessible_ancien: acc_ancien,
             accessible_neuf: acc_neuf,
             accessible_brs: acc_brs,
+            buyable_m2_vefa: buyable_vefa,
+            buyable_m2_tva55: buyable_tva55,
+            accessible_vefa: acc_vefa,
+            accessible_tva55: acc_tva55,
             highlights,
             cautions,
         });

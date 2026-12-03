@@ -1,0 +1,49 @@
+{
+  "_source": "GET /api/bootstrap (profil par défaut, barèmes 2026), champs utiles à la recherche",
+  "envelopes": [
+    {
+      "kind": "ancien_primo",
+      "title": "Ancien (Primo-accédant)",
+      "eligible": true,
+      "ineligibility_reason": null,
+      "max_purchase_price": 171685.75,
+      "notary_fees": 13463.7,
+      "ptz_amount": 0.0,
+      "ptz_tranche": null,
+      "estimated_brs_fee": 0.0
+    },
+    {
+      "kind": "neuf_vefa",
+      "title": "Neuf VEFA + PTZ",
+      "eligible": true,
+      "ineligibility_reason": null,
+      "max_purchase_price": 215981.71,
+      "notary_fees": 5250.4,
+      "ptz_amount": 60000.0,
+      "ptz_tranche": 3,
+      "estimated_brs_fee": 0.0
+    },
+    {
+      "kind": "neuf_tva55",
+      "title": "Neuf TVA 5,5 % (ANRU / GPE)",
+      "eligible": true,
+      "ineligibility_reason": null,
+      "max_purchase_price": 215807.85,
+      "notary_fees": 5424.26,
+      "ptz_amount": 60000.0,
+      "ptz_tranche": 3,
+      "estimated_brs_fee": 0.0
+    },
+    {
+      "kind": "neuf_brs",
+      "title": "Bail Réel Solidaire (BRS)",
+      "eligible": true,
+      "ineligibility_reason": null,
+      "max_purchase_price": 201683.63,
+      "notary_fees": 5178.98,
+      "ptz_amount": 60000.0,
+      "ptz_tranche": 3,
+      "estimated_brs_fee": 76.0
+    }
+  ]
+}
