@@ -576,6 +576,7 @@ fn run(inputs: &Inputs, settings: &VefaSettings, tl: Timeline, sc: Scenario) -> 
 fn synthetic_listing(price: Decimal, surface_m2: f64, property_type: PropertyType) -> Listing {
     let now = Utc::now();
     Listing {
+        lots: Vec::new(),
         id: "simulation-vefa".to_string(),
         fingerprint: "simulation-vefa".to_string(),
         title: "Simulation VEFA".to_string(),

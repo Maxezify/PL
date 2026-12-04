@@ -1185,6 +1185,73 @@ html, body {
 .formula-card.is-ineligible .formula-card-note { color: var(--accent-crimson); }
 .formula-card-flag { font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-gpe); }
 .formula-strip-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-secondary); }
+
+/* ---------- Onglet Annonces : formule de chaque bien, plafond, lots T2 ---------- */
+.listings-formula-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: -4px 0 12px;
+}
+.check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.check-inline input { width: 15px; height: 15px; accent-color: var(--accent-primary); margin: 0; }
+.listings-formula-summary { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.listings-formula-summary:empty { display: none; }
+.lf-cap { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-secondary); white-space: nowrap; }
+.lf-count { font-size: 12.5px; color: var(--ink-secondary); }
+.lf-count b { font-family: var(--font-mono); font-size: 20px; line-height: 1.1; color: var(--ink-primary); margin-right: 2px; }
+.lf-sub { font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.lf-sub b { font-family: var(--font-mono); color: var(--ink-primary); }
+.lf-warn { color: var(--accent-amber); }
+.formula-card.is-ineligible .lf-sub { color: var(--accent-crimson); }
+.formula-cap-line {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lots-section h3 { margin-bottom: 6px; }
+.lots-cap { margin: 0 0 8px; font-size: 12.5px; color: var(--ink-secondary); }
+.lots-table-wrap { overflow-x: auto; border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); }
+.lots-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.lots-table th,
+.lots-table td { padding: 7px 9px; border-bottom: 1px solid var(--border-hairline); text-align: left; vertical-align: top; }
+.lots-table th { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--ink-muted); background: var(--bg-canvas); }
+.lots-table tbody tr:last-child td { border-bottom: none; }
+.lots-table .num { text-align: right; font-family: var(--font-mono); white-space: nowrap; }
+.lots-table .tag { white-space: nowrap; }
+.lots-fin,
+.lots-sub { margin-top: 3px; font-size: 11px; color: var(--ink-secondary); white-space: nowrap; }
+.lots-fin,
+.lots-table .num .lots-sub { font-family: var(--font-mono); }
+.lots-table td:first-child .lots-sub { font-family: inherit; }
+.lots-table tr.is-listing-lot td { background: var(--bg-canvas); }
+.lots-pin {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent-gpe);
+  background: var(--accent-gpe-bg);
+}
+.lots-note { margin: 6px 0 0; font-size: 11.5px; color: var(--ink-muted); }
 .formula-strip-note.warn { color: var(--accent-amber); }
 .search-blocked-card { border-color: var(--accent-crimson); }
 .portal-kicker.blocked { background: var(--accent-crimson-bg); color: var(--accent-crimson); }

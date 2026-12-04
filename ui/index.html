@@ -305,7 +305,7 @@
 
         <div class="extension-tip-banner">
           <div>
-            <strong>Collecte assistée (Extension Web Chrome v0.3.2) :</strong> en mode <strong>Collecte auto</strong>, tous vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches chirurgicales par gare et carte) ouvrent une <strong>fenêtre dédiée Chrome</strong>, capturent <strong>toutes les annonces disponibles</strong> page après page (avec pause auto en cas de CAPTCHA), puis ferment la fenêtre à la fin.
+            <strong>Collecte assistée (extension Chrome) :</strong> en mode <strong>Collecte auto</strong>, vos boutons <em>Rechercher / Ouvrir sur…</em> (multi-communes, recherches par gare et carte) ouvrent une <strong>fenêtre Chrome dédiée</strong> et capturent, page après page, <strong>les seuls résultats de votre recherche</strong> : le bloc « programmes à proximité » et les annonces <em>sponsorisées</em> sont ignorés, et chaque bien est comparé au <strong>plafond de sa formule</strong> (BRS, VEFA, TVA 5,5 %, ancien), puis revérifié par l’application. Pause automatique en cas de CAPTCHA, fermeture de la fenêtre à la fin.
           </div>
           <button class="btn btn-secondary btn-sm" data-jump="extension">Extension Chrome</button>
         </div>
@@ -343,7 +343,10 @@
                 <button class="pill" data-preset="m8">Métro 8 (Sud-Est)</button>
                 <button class="pill" data-preset="m9">Métro 9 (Montreuil)</button>
                 <button class="pill" data-preset="m1">Métro 1 (Vincennes / St-Mandé)</button>
+                <button class="pill" data-preset="m14">Métro 14 (Sud, Orly)</button>
+                <button class="pill" data-preset="rer_cd">RER C / RER D</button>
                 <button class="pill" data-preset="m15_sud">GPE M15 Sud (2027)</button>
+                <button class="pill" data-preset="m15_est">GPE M15 Est</button>
                 <button class="pill" data-preset="custom">Personnalisée</button>
               </div>
             </div>
@@ -429,6 +432,22 @@
             <button class="pill" data-status="ecarte">Écartées</button>
           </div>
         </div>
+
+        <div class="listings-formula-bar">
+          <div class="filter-group" id="listings-formula-filters" role="group" aria-label="Formule d'achat">
+            <button class="pill active" data-formula="all">Toutes formules</button>
+            <button class="pill" data-formula="brs">BRS</button>
+            <button class="pill" data-formula="hors_brs">Hors BRS</button>
+            <button class="pill" data-formula="neuf_vefa">Neuf VEFA</button>
+            <button class="pill" data-formula="neuf_tva55">Neuf TVA 5,5 %</button>
+            <button class="pill" data-formula="ancien">Ancien</button>
+          </div>
+          <label class="check-inline" for="listings-under-cap">
+            <input type="checkbox" id="listings-under-cap" />
+            <span>Sous mon plafond uniquement</span>
+          </label>
+        </div>
+        <div class="listings-formula-summary" id="listings-formula-summary" aria-live="polite"></div>
 
         <div class="listings-master-detail">
           <div class="listings-list" id="listings-list"></div>
@@ -1048,6 +1067,7 @@
   <script src="/banks.js"></script>
   <script src="/vefa.js"></script>
   <script src="/search.js"></script>
+  <script src="/listings.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

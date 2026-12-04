@@ -1227,6 +1227,7 @@ mod tests {
     ) -> Listing {
         let now = Utc::now();
         Listing {
+            lots: Vec::new(),
             id: "id-1".to_string(),
             fingerprint: compute_dedup_fingerprint("93160", surface_m2, Some(2), dpe),
             title: "T2 40 m² Noisy-le-Grand".to_string(),
@@ -1320,6 +1321,8 @@ mod tests {
         addr: Option<&str>,
     ) -> IngestListingPayload {
         IngestListingPayload {
+            lots: Vec::new(),
+            crawl_job_id: None,
             title: "T2 Noisy-le-Grand".to_string(),
             url: Some("https://www.seloger.com/annonce/achat/93160/BBB".to_string()),
             source_portal: portal.to_string(),

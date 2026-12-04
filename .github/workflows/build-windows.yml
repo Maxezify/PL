@@ -26,8 +26,8 @@ jobs:
           (cd src-tauri && cargo fmt -- --check)
       - name: Lancer les tests du workspace
         run: cargo test --workspace
-      - name: Tests JavaScript (collecte, signature, feuille de route, comparateur de banques, bibliothèques)
-        run: node --test extension/tests/crawl.test.mjs scripts/tests/sign-update.test.mjs scripts/tests/roadmap.test.mjs scripts/tests/vendor.test.mjs scripts/tests/banks.test.mjs
+      - name: Tests JavaScript (collecte, recherche, annonces, VEFA, signature, feuille de route, banques, bibliothèques)
+        run: node --test extension/tests/*.test.mjs scripts/tests/*.test.mjs
 
   build-windows:
     name: Compiler Maxence-Immo.exe (Windows x64)

@@ -163,8 +163,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((err) => sendResponse({ ok: false, reason: err.message || String(err) }));
     return true;
   }
+  if (msg?.type === 'GET_TAB_CONTEXT') {
+    sendResponse({ crawl: isCrawlWindowTab(sender?.tab) });
+    return;
+  }
   if (msg?.type === 'INGEST_LISTING') {
-    handleIngest(msg.payload)
+    const inCrawlWindow = isCrawlWindowTab(sender?.tab);
+    // Fenêtre de collecte : la capture automatique (interrupteur ON) enregistrerait la fiche AVANT les contrôles de
+    // la collecte (formule, plafond de prix). Seule la collecte, ou une capture forcée par l'utilisateur, y enregistre.
+    if (inCrawlWindow && !msg.crawlCapture && !msg.manual) {
+      sendResponse({
+        ok: false,
+        skipped: true,
+        error: 'Capture automatique coupée dans la fenêtre de collecte : la collecte contrôle elle-même chaque fiche.',
+      });
+      return;
+    }
+    const payload = { ...(msg.payload || {}) };
+    delete payload.crawl_job_id;
+    if (msg.crawlCapture) {
+      if (!inCrawlWindow) {
+        sendResponse({ ok: false, error: 'Collecte terminée ou fenêtre fermée : fiche non enregistrée.' });
+        return;
+      }
+      // L'application refait le contrôle formule + plafond avec SA classification finale du bien
+      payload.crawl_job_id = activeCrawl.job.id;
+    }
+    handleIngest(payload)
       .then((res) => sendResponse({ ok: true, data: res }))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
@@ -205,6 +230,8 @@ async function getAuthHeaders(extra = {}, explicitToken = null) {
   }
   const headers = {
     'X-Maxence-Client': 'chrome-extension',
+    // Version réellement chargée dans Chrome (l'application refuse une collecte à une extension trop ancienne)
+    'X-Maxence-Extension-Version': chrome.runtime.getManifest().version,
     ...extra,
   };
   if (token) {
@@ -262,6 +289,18 @@ async function handleIngest(payload) {
 }
 
 /* ==================== MOTEUR DE COLLECTE ASSISTÉE (FENÊTRE DÉDIÉE) ==================== */
+/** Onglet de la fenêtre dédiée d'une collecte en cours. */
+function isCrawlWindowTab(tab) {
+  return Boolean(
+    activeCrawl &&
+      !activeCrawl.finished &&
+      !activeCrawl.windowClosed &&
+      tab &&
+      typeof tab.windowId === 'number' &&
+      tab.windowId === activeCrawl.windowId
+  );
+}
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -429,7 +468,10 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
   }
   const headers = await getAuthHeaders({}, cleanPassed);
   const resp = await fetch(`${base}/api/crawl/${encodeURIComponent(jobId)}`, { headers });
-  if (!resp.ok) throw new Error(`Collecte introuvable (HTTP ${resp.status})`);
+  if (!resp.ok) {
+    const txt = (await resp.text().catch(() => '')).trim();
+    throw new Error(txt || `Collecte introuvable (HTTP ${resp.status})`);
+  }
   const detail = await resp.json();
 
   const resolvedToken = (detail.local_token || cleanPassed || '').trim();
@@ -474,6 +516,8 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
     job: detail.job,
     knownUrls: new Set(detail.known_urls || []),
     visitedUrls: new Set(),
+    // Fiches de la recherche déjà retenues (toutes pages) : borne « N programmes » annoncée par le portail
+    searchCardUrls: new Set(),
     stopRequested: false,
     windowClosed: false,
     finished: false,
@@ -542,6 +586,21 @@ async function waitForPageCardsChange(tabId, prevFirstCardUrl, timeoutMs = 6000)
   return { changed: false, captcha: false };
 }
 
+/** Résumé des cartes écartées car hors recherche (bloc « à proximité », sponsorisées), ou '' s'il n'y en a pas. */
+function describeOutOfSearch(scanRes) {
+  const parts = [];
+  const nearby = Number(scanRes?.filteredOutNearby) || 0;
+  const sponsored = Number(scanRes?.filteredOutSponsored) || 0;
+  if (nearby > 0) {
+    const heading = String(scanRes?.outOfSearchHeading || '').trim();
+    parts.push(
+      `${nearby} hors de votre recherche ignorée${nearby > 1 ? 's' : ''}${heading ? ` (« ${heading.slice(0, 60)} »)` : ''}`
+    );
+  }
+  if (sponsored > 0) parts.push(`${sponsored} sponsorisée${sponsored > 1 ? 's' : ''} ignorée${sponsored > 1 ? 's' : ''}`);
+  return parts.join(' · ');
+}
+
 async function runCrawlLoop(ctx) {
   const unlimitedListings = !ctx.job.max_listings || ctx.job.max_listings <= 0;
   const unlimitedPages = !ctx.job.max_pages || ctx.job.max_pages <= 0;
@@ -595,8 +654,42 @@ async function runCrawlLoop(ctx) {
 
     if (ctx.stopRequested || ctx.windowClosed || !scanRes) break;
 
-    const cards = scanRes.cards || [];
+    let cards = scanRes.cards || [];
     const filteredOut = scanRes.filteredOutRooms || 0;
+    const outOfSearchNote = describeOutOfSearch(scanRes);
+    // « 4 programmes » annoncés par le portail : jamais plus de fiches de la recherche que ce nombre (toutes pages)
+    const expected = Number(scanRes.expectedResults);
+    if (Number.isInteger(expected) && expected >= 0) {
+      let room = Math.max(0, expected - ctx.searchCardUrls.size);
+      let extra = 0;
+      cards = cards.filter((c) => {
+        if (ctx.searchCardUrls.has(c.url)) return true; // déjà comptée (page rechargée) : ignorée plus loin
+        if (room > 0) {
+          room -= 1;
+          return true;
+        }
+        extra += 1;
+        return false;
+      });
+      if (extra > 0) {
+        await reportCrawlStatus(ctx, {
+          current_action: `Page ${page} : le portail annonce ${expected} programme${expected > 1 ? 's' : ''} — ${extra} carte${extra > 1 ? 's' : ''} en trop ignorée${extra > 1 ? 's' : ''}.`,
+        });
+      }
+    }
+    for (const c of cards) ctx.searchCardUrls.add(c.url);
+    if (outOfSearchNote) {
+      await reportCrawlStatus(ctx, {
+        current_action: `Page ${page} : ${cards.length} résultat${cards.length > 1 ? 's' : ''} de votre recherche · ${outOfSearchNote}.`,
+      });
+    }
+    if (!cards.length && outOfSearchNote) {
+      // Plus aucun résultat de la recherche : seuls restent des programmes « à proximité » ou sponsorisés
+      await reportCrawlStatus(ctx, {
+        current_action: `Fin des résultats de votre recherche (page ${page}) · ${outOfSearchNote}.`,
+      });
+      break;
+    }
     if (!cards.length) {
       if (filteredOut > 0 && scanRes.hasNextPage && page < pageCap) {
         // Page sans aucun T2 (toutes les cartes sont d'autres typologies) : on passe directement à la suivante

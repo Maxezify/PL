@@ -10,12 +10,24 @@
       const tokenEl = document.querySelector('[data-maxence-local-token]');
       const localToken = tokenEl?.getAttribute('data-maxence-local-token') || '';
       if (jobId) {
-        chrome.runtime.sendMessage({
-          type: 'START_CRAWL_JOB',
-          jobId,
-          endpoint: window.location.origin,
-          localToken,
-        });
+        chrome.runtime.sendMessage(
+          {
+            type: 'START_CRAWL_JOB',
+            jobId,
+            endpoint: window.location.origin,
+            localToken,
+          },
+          (resp) => {
+            void chrome.runtime.lastError;
+            // Refus de l'application (ex. extension à recharger) : le motif remplace le message d'attente
+            if (resp && resp.ok === false && resp.error) {
+              const msgEl = document.getElementById('status-msg');
+              if (msgEl) msgEl.textContent = resp.error;
+              const fb = document.getElementById('fallback-box');
+              if (fb) fb.style.display = 'block';
+            }
+          }
+        );
       }
     }
     return;
@@ -1041,6 +1053,7 @@
           return a.price - b.price;
         });
         const best = t2Lots[0];
+        out.neuf_t2_lots = t2Lots.filter((l) => l.surface_m2 != null);
         out.price = best.price;
         if (best.surface_m2 != null) out.surface_m2 = best.surface_m2;
         out.rooms = 2;
@@ -2429,6 +2442,9 @@
       /\n\s*vous\s+aimerez\s+aussi\b/i,
       /\n\s*voir\s+aussi\b/i,
       /\n\s*recherches\s+associ[ée]es\b/i,
+      // SeLoger Neuf : « 20 programmes à proximité » (d'autres programmes, avec leurs propres badges BRS / TVA 5,5 %)
+      /\n\s*(?:\d[\d   ]*\s*)?(?:autres\s+)?(?:programmes?|annonces?|biens?|logements?)(?:\s+neufs?)?\s+[àa]\s+proximit[ée]\s*\n/i,
+      /\n\s*ces\s+(?:programmes|annonces|biens|logements)\s+se\s+(?:trouvent|situent)\s+[àa]\s+proximit[ée]\b/i,
     ];
     let cutAt = text.length;
     for (const re of cutMarkers) {
@@ -2724,7 +2740,39 @@
       annual_energy_cost_max: energyBill.max,
       description: storedDescription,
       image_url: structured.image_url || document.querySelector('meta[property="og:image"]')?.content || null,
+      // Tous les lots T2 du programme (SeLoger Neuf) : prix, surface, étage ; l'annonce garde le moins cher
+      lots: isSelogerNeuf ? buildNeufLotsPayload(structured.neuf_program?.t2Lots || structured.neuf_t2_lots) : [],
     };
+  }
+
+  /**
+   * Lots T2 envoyés à l'application : chacun avec son prix, sa surface et son étage (60 au plus, du moins cher au plus
+   * cher). L'application évalue le financement de chaque lot avec l'enveloppe de la formule du programme.
+   */
+  function buildNeufLotsPayload(lots) {
+    if (!Array.isArray(lots)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const l of lots) {
+      const price = Math.round(Number(l?.price));
+      const surface = Number(l?.surface_m2);
+      if (!Number.isFinite(price) || price < 30000 || price > 5000000) continue;
+      if (!Number.isFinite(surface) || surface < 9 || surface > 250) continue;
+      const reference = l?.id != null && String(l.id).trim() ? String(l.id).trim().slice(0, 64) : null;
+      const key = reference || `${price}|${surface}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const rooms = Number(l?.rooms);
+      out.push({
+        reference,
+        rooms: Number.isInteger(rooms) && rooms >= 1 && rooms <= 8 ? rooms : 2,
+        price: String(price),
+        surface_m2: Math.round(surface * 100) / 100,
+        floor: l?.floor != null && String(l.floor).trim() ? String(l.floor).trim().slice(0, 40) : null,
+      });
+    }
+    out.sort((a, b) => Number(a.price) - Number(b.price) || a.surface_m2 - b.surface_m2);
+    return out.slice(0, 60);
   }
 
   /**
@@ -2890,8 +2938,41 @@
   let hrefPollInterval = null;
   let lastEnabledSyncTs = 0;
 
+  // Onglet de la fenêtre dédiée d'une collecte assistée : la capture automatique y est coupée. Sinon elle enregistrerait
+  // la fiche ~1 s après son ouverture, AVANT les contrôles de la collecte (formule, plafond de prix).
+  // null = réponse du service worker en attente (on attend plutôt que de capturer sans filtre).
+  let crawlTabState = null;
+  let crawlTabStateReady = null;
+  function refreshCrawlTabState() {
+    crawlTabState = null;
+    crawlTabStateReady = new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'GET_TAB_CONTEXT' }, (resp) => {
+          void chrome.runtime.lastError;
+          crawlTabState = Boolean(resp && resp.crawl);
+          resolve(crawlTabState);
+        });
+      } catch (_) {
+        crawlTabState = false;
+        resolve(false);
+      }
+    });
+    return crawlTabStateReady;
+  }
+
+  /** Capture automatique permise ? Jamais dans la fenêtre de collecte ; une capture forcée par l'utilisateur passe. */
+  function shouldRunPassiveScan(force, isEnabled, inCrawlTab) {
+    if (force) return true;
+    return Boolean(isEnabled) && inCrawlTab === false;
+  }
+
   function scanAndCapture(force = false) {
     if (!enabled && !force) return;
+    if (!force && crawlTabState === null) {
+      (crawlTabStateReady || refreshCrawlTabState()).then(() => scanAndCapture(false));
+      return;
+    }
+    if (!shouldRunPassiveScan(force, enabled, crawlTabState)) return;
     const payload = extractListingFromPage(force);
     if (!payload) {
       if (force) showFloatingBadge(null, 'Aucune annonce individuelle détectée sur cette page.');
@@ -2902,8 +2983,13 @@
     lastCapturedKey = key;
     lastCapturedHasAddress = Boolean(payload.raw_address);
 
-    chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
+    chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload, manual: Boolean(force) }, (resp) => {
       if (chrome.runtime.lastError) {
+        lastCapturedKey = null;
+        return;
+      }
+      if (resp?.skipped) {
+        // Fenêtre de collecte : la collecte enregistre elle-même la fiche après ses contrôles
         lastCapturedKey = null;
         return;
       }
@@ -2948,6 +3034,27 @@
     neuf_tva55: 'Neuf TVA 5,5 %',
     neuf_brs: 'BRS',
   };
+
+  // Constantes de lecture des pages de résultats (déclarées AVANT la sortie du mode test : sinon zone morte temporelle)
+  // Titre (texte COMPLET d'un élément court) d'un bloc ajouté sous les vrais résultats et qui ne répond pas à la
+  // recherche. SeLoger Neuf : « 20 programmes à proximité » puis « Ces programmes se trouvent à proximité de votre
+  // recherche ». Motifs ancrés au début ET à la fin : « Logements à proximité de la gare » (texte d'une carte) ne compte pas.
+  const OUT_OF_SEARCH_HEADING_RES = [
+    /^(?:\d[\d   ]*\s*)?(?:autres\s+)?(?:programmes?|annonces?|biens?|logements?|r[ée]sidences?)(?:\s+neu(?:f|fs|ve|ves))?\s+(?:[àa]\s+proximit[ée]|aux\s+alentours|dans\s+les\s+environs|similaires?)\s*[.:!]?$/i,
+    /^(?:ces\s+(?:programmes|annonces|biens|logements)\s+se\s+(?:trouvent|situent)\s+)?[àa]\s+proximit[ée]\s+de\s+votre\s+recherche\s*[.:!]?$/i,
+    /^(?:(?:\d+\s+)?(?:autres\s+)?(?:annonces?|programmes?|biens?|logements?)\s+)?(?:situ[ée]e?s?\s+)?(?:en\s+dehors|hors)\s+de\s+(?:votre|la)\s+(?:zone(?:\s+de\s+recherche)?|recherche|p[ée]rim[èe]tre)\s*[.:!]?$/i,
+    /^ces\s+(?:annonces|programmes|biens|logements)\s+(?:peuvent|pourraient)\s+vous\s+(?:int[ée]resser|plaire)\s*[.:!]?$/i,
+    /^vous\s+(?:aimerez|aimeriez|pourriez\s+aimer)\s+aussi\s*[.:!]?$/i,
+  ];
+  const OUT_OF_SEARCH_HINT_RE = /proximit|similaire|alentours|environs|dehors|hors\s+de|pourraient|peuvent\s+vous|aimer/i;
+
+  // Libellé d'une carte payante : « Sponsorisé », « Annonce sponsorisée », « Publicité » (texte complet, court)
+  const SPONSOR_LABEL_RE =
+    /^[^a-zà-ÿ0-9]{0,3}(?:sponsoris[ée]e?s?|(?:annonces?|programmes?|contenus?|offres?|biens?)\s+sponsoris[ée]e?s?|publicit[ée]s?|annonces?\s+publicitaires?)\s*$/i;
+  const SPONSOR_SECTION_RE = /^[^a-zà-ÿ0-9]{0,3}(?:annonces|programmes|contenus|offres|biens)\s+sponsoris[ée]e?s\s*$/i;
+
+  // « 4 programmes » (en-tête des résultats SeLoger Neuf, à côté de « 10 lots ») : nombre réel de résultats
+  const ANNOUNCED_PROGRAMS_RE = /^(\d{1,5})\s+programmes?(?:\s+neufs?)?(?:\s*[·•,|-]?\s*\d{1,6}\s+lots?)?$/i;
 
   /** Type de collecte ciblant des biens neufs (tout le neuf ou une formule). */
   function isNeufBuyType(buyType) {
@@ -3026,6 +3133,12 @@
       buildCaptureKey,
       isIndividualListingHref,
       extractSearchResultCards,
+      analyzeSearchPageScope,
+      isOutOfSearchHeadingText,
+      isSponsorLabelText,
+      parseAnnouncedProgramsText,
+      shouldRunPassiveScan,
+      buildNeufLotsPayload,
       extractSelogerNeufProgram,
       readSelogerNeufSearchState,
       cardRoomsHint,
@@ -3047,6 +3160,9 @@
     },
     { passive: true }
   );
+
+  // Rôle de l'onglet (fenêtre de collecte ou navigation libre), demandé avant toute capture automatique
+  refreshCrawlTabState();
 
   // Écoute des changements d'état ON/OFF et des déclenchements manuels depuis le popup
   chrome.storage.local.get(['enabled'], (res) => {
@@ -3244,6 +3360,161 @@
     return Math.min(...counts);
   }
 
+  /* ---------- Cartes hors recherche : bloc « N programmes à proximité », annonces similaires, cartes sponsorisées ---------- */
+
+  function normalizeUiText(raw) {
+    return String(raw || '')
+      .replace(/[\s  ]+/g, ' ')
+      .trim();
+  }
+
+
+  /** Vrai si ce texte (complet) est le titre d'un bloc de résultats hors recherche. */
+  function isOutOfSearchHeadingText(raw) {
+    const t = normalizeUiText(raw);
+    if (!t || t.length > 140) return false;
+    return OUT_OF_SEARCH_HEADING_RES.some((re) => re.test(t));
+  }
+
+
+  function isSponsorLabelText(raw) {
+    const t = normalizeUiText(raw);
+    return Boolean(t) && t.length <= 40 && SPONSOR_LABEL_RE.test(t);
+  }
+
+
+  function parseAnnouncedProgramsText(raw) {
+    const m = normalizeUiText(raw).match(ANNOUNCED_PROGRAMS_RE);
+    return m ? parseInt(m[1], 10) : null;
+  }
+
+  /** `b` est placé après `a` dans le document (ou à l'intérieur de `a`). */
+  function isAfterNode(a, b) {
+    if (!a || !b || a === b || typeof a.compareDocumentPosition !== 'function') return false;
+    return (a.compareDocumentPosition(b) & 4) !== 0; // Node.DOCUMENT_POSITION_FOLLOWING
+  }
+
+  function listingAnchorsWithin(el) {
+    const out = [];
+    if (!el) return out;
+    if (typeof el.matches === 'function' && el.matches('a[href]') && isIndividualListingHref(el.href)) out.push(el);
+    if (typeof el.querySelectorAll === 'function') {
+      for (const a of el.querySelectorAll('a[href]')) {
+        if (isIndividualListingHref(a.href)) out.push(a);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Plus petit bloc contenant `el` et au moins une fiche : renvoie ses ancres de fiches et le nombre de fiches
+   * distinctes (1 = `el` appartient à une carte ; plus = `el` est dans une liste ou une section).
+   */
+  function nearestListingBlock(el, maxUp = 12) {
+    let cur = el;
+    for (let up = 0; cur && up < maxUp; up += 1, cur = cur.parentElement) {
+      const anchors = listingAnchorsWithin(cur);
+      if (anchors.length) {
+        return { el: cur, anchors, distinct: new Set(anchors.map((a) => canonicalizeListingUrl(a.href))).size };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Analyse la page de résultats (une seule passe sur les textes) :
+   * - `boundary` : premier titre de bloc hors recherche, dans l'ordre du document (hors navigation, formulaires et
+   *   cartes) ; toutes les fiches qui le suivent sont écartées ;
+   * - `sponsoredAnchors` : ancres des cartes portant un libellé « Sponsorisé » (ou un attribut sponsor) ; une carte
+   *   = le plus petit bloc qui contient le libellé et UNE seule fiche. Un titre de section « Programmes sponsorisés »
+   *   écarte sa section, jamais la page entière ;
+   * - `announcedResults` : nombre affiché « N programmes » avant ce bloc (SeLoger Neuf).
+   */
+  function analyzeSearchPageScope() {
+    const out = { boundary: null, boundaryText: '', sponsoredAnchors: new Set(), announcedResults: null };
+    const body = document.body;
+    if (!body || typeof document.createTreeWalker !== 'function') return out;
+    const SKIP_SCOPE =
+      'nav, form, button, select, option, label, [role="navigation"], [role="search"], [role="dialog"], [aria-modal="true"]';
+    const markers = [];
+    let announcedEl = null;
+    let announcedText = '';
+    const walker = document.createTreeWalker(body, 4 /* NodeFilter.SHOW_TEXT */);
+    let visited = 0;
+    for (let node = walker.nextNode(); node && visited < 60000; node = walker.nextNode()) {
+      visited += 1;
+      const data = node.data;
+      if (!data || data.length > 200 || !/[a-zà-ÿ]/i.test(data)) continue;
+      const parent = node.parentElement;
+      if (!parent || parent.closest('script, style, noscript, template')) continue;
+      if (isSponsorLabelText(data)) {
+        markers.push({ el: parent, section: SPONSOR_SECTION_RE.test(normalizeUiText(data)) });
+        continue;
+      }
+      if (!announcedEl && /programme/i.test(data) && !parent.closest(SKIP_SCOPE)) {
+        // « 4 programmes » peut être découpé (« 4 » + « programmes » + « 10 lots ») : 2 niveaux au plus
+        let found = null;
+        let foundText = '';
+        if (parseAnnouncedProgramsText(data) != null) {
+          found = parent;
+          foundText = data;
+        } else {
+          for (let el = parent, up = 0; el && up < 2; up += 1, el = el.parentElement) {
+            const t = el.textContent || '';
+            if (t.length <= 60 && parseAnnouncedProgramsText(t) != null) {
+              found = el;
+              foundText = t;
+              break;
+            }
+          }
+        }
+        if (found) {
+          const blk = nearestListingBlock(found, 6);
+          if (!blk || blk.distinct > 1) {
+            announcedEl = found;
+            announcedText = foundText;
+            continue;
+          }
+        }
+      }
+      if (out.boundary || !OUT_OF_SEARCH_HINT_RE.test(data) || parent.closest(SKIP_SCOPE)) continue;
+      // Le titre peut être découpé en plusieurs nœuds (« 20 » + « programmes à proximité ») : 3 niveaux au plus
+      let el = parent;
+      for (let up = 0; el && up < 3; up += 1, el = el.parentElement) {
+        const txt = normalizeUiText(el.textContent);
+        if (txt.length > 140) break;
+        if (isOutOfSearchHeadingText(txt)) {
+          // Un texte identique À L'INTÉRIEUR d'une carte n'est pas un titre de section
+          const blk = nearestListingBlock(el, 6);
+          if (!blk || blk.distinct > 1) {
+            out.boundary = el;
+            out.boundaryText = txt;
+          }
+          break;
+        }
+      }
+    }
+    for (const el of document.querySelectorAll(
+      '[data-testid*="sponsor" i], [data-qa-id*="sponsor" i], [class*="sponsor" i], [aria-label*="sponsoris" i], [title*="sponsoris" i]'
+    )) {
+      markers.push({ el, section: false });
+    }
+    if (markers.length) {
+      const pageListings = new Set(listingAnchorsWithin(body).map((a) => canonicalizeListingUrl(a.href))).size;
+      for (const m of markers) {
+        const blk = nearestListingBlock(m.el);
+        if (!blk) continue;
+        if (blk.distinct === 1 || (m.section && blk.distinct < pageListings)) {
+          for (const a of blk.anchors) out.sponsoredAnchors.add(a);
+        }
+      }
+    }
+    if (announcedEl && !(out.boundary && isAfterNode(out.boundary, announcedEl))) {
+      out.announcedResults = parseAnnouncedProgramsText(announcedText || '');
+    }
+    return out;
+  }
+
   function extractSearchResultCards(currentPage = 1, buyType = 'all', targetRooms = 2) {
     let filteredOutRooms = 0;
     const isSelogerNeufPage = /selogerneuf\.com$/i.test(window.location.hostname);
@@ -3256,15 +3527,29 @@
     const seen = new Set();
     const cards = [];
     const filterMode = String(buyType || 'all').toLowerCase();
+    // Bloc « N programmes à proximité » (hors de la recherche) et cartes « Sponsorisé »
+    const scope = analyzeSearchPageScope();
+    const outOfSearchUrls = new Set();
+    const sponsoredUrls = new Set();
 
     let firstCardUrl = null;
     for (const a of anchors) {
       if (!isIndividualListingHref(a.href)) continue;
       const canon = canonicalizeListingUrl(a.href);
-      if (seen.has(canon)) continue;
-      seen.add(canon);
       // Première fiche AVANT tout filtrage : sert de signature de page (même calcul que CRAWL_GET_PAGE_SIGNATURE)
       if (!firstCardUrl) firstCardUrl = canon;
+      if (seen.has(canon)) continue;
+      // Tout ce qui suit le titre « N programmes à proximité » / « annonces similaires » ne répond pas à la recherche
+      if (scope.boundary && isAfterNode(scope.boundary, a)) {
+        outOfSearchUrls.add(canon);
+        continue;
+      }
+      // Carte payante (« Sponsorisé ») : affichée quels que soient les critères de la recherche
+      if (scope.sponsoredAnchors.has(a)) {
+        sponsoredUrls.add(canon);
+        continue;
+      }
+      seen.add(canon);
 
       const container =
         a.closest('article, [data-testid*="card" i], [data-qa-id="aditem_container"], [class*="ClassifiedCard" i], [class*="Card" i], li') || a;
@@ -3316,12 +3601,24 @@
       cards.push({ idx, url: canon, priceText });
     }
 
+    // Cartes écartées car hors recherche (comptées une seule fois, et jamais si la même fiche figure aussi parmi les résultats)
+    const filteredOutNearby = [...outOfSearchUrls].filter((u) => !seen.has(u)).length;
+    const filteredOutSponsored = [...sponsoredUrls].filter((u) => !seen.has(u) && !outOfSearchUrls.has(u)).length;
+    const scopeSummary = {
+      filteredOutNearby,
+      filteredOutSponsored,
+      outOfSearchHeading: scope.boundaryText || null,
+      // « 4 programmes » affiché en tête des résultats SeLoger Neuf (null si absent)
+      announcedResults: isSelogerNeufPage ? scope.announcedResults : null,
+    };
+
     // SeLoger Neuf : pagination exacte issue de l'état de la page (pas de clic hasardeux)
     if (/selogerneuf\.com$/i.test(window.location.hostname)) {
       const st = readSelogerNeufSearchState();
       if (st) {
         const has = st.currentPage < st.totalPages;
         return {
+          ...scopeSummary,
           captcha: false,
           cards,
           firstCardUrl,
@@ -3330,6 +3627,8 @@
           nextPageHref: has ? buildNextPageUrl(window.location.href, st.currentPage + 1) : null,
           totalPages: st.totalPages,
           totalResults: st.total,
+          // Nombre de programmes de la recherche : titre « N programmes » de la page, sinon l'état de la page
+          expectedResults: scopeSummary.announcedResults ?? (Number.isFinite(st.total) && st.total > 0 ? st.total : null),
         };
       }
     }
@@ -3341,12 +3640,14 @@
       (hasHigherPage ? buildNextPageUrl(window.location.href, (parseInt(currentPage, 10) || 1) + 1) : null);
 
     return {
+      ...scopeSummary,
       captcha: false,
       cards,
       firstCardUrl,
       filteredOutRooms,
       hasNextPage: hasHigherPage,
       nextPageHref,
+      expectedResults: isSelogerNeufPage ? scopeSummary.announcedResults : null,
     };
   }
 
@@ -3539,7 +3840,7 @@
     lastCapturedHasAddress = Boolean(payload.raw_address);
 
     return new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload }, (resp) => {
+      chrome.runtime.sendMessage({ type: 'INGEST_LISTING', payload, crawlCapture: true }, (resp) => {
         if (chrome.runtime.lastError || !resp?.ok) {
           lastCapturedKey = null;
           resolve({
@@ -3724,6 +4025,7 @@
     if (window.location.href !== lastObservedHref) {
       lastObservedHref = window.location.href;
       lastCapturedKey = null;
+      refreshCrawlTabState();
       if (enabled) scheduleScan();
     }
   }

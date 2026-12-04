@@ -188,3 +188,94 @@ test('plafond de prix : chaque bien est comparé au plafond de SA formule', () =
   assert.equal(X.crawlPriceCapReason('neuf_brs', '', caps), null);
   assert.equal(X.crawlPriceCapReason('neuf_brs', 'null', caps), null);
 });
+
+test('titres de blocs hors recherche : SeLoger Neuf « 20 programmes à proximité » et variantes', () => {
+  for (const t of [
+    '20 programmes à proximité',
+    '20 programmes à proximité',
+    '1 programme à proximité',
+    'Programmes à proximité',
+    'Ces programmes se trouvent à proximité de votre recherche',
+    'Annonces similaires',
+    'Programmes similaires',
+    'Autres programmes neufs à proximité',
+    'Annonces en dehors de votre zone de recherche',
+    'Ces annonces pourraient vous intéresser',
+    'Vous aimerez aussi',
+  ]) {
+    assert.equal(X.isOutOfSearchHeadingText(t), true, t);
+  }
+  for (const t of [
+    'Logements à proximité de la gare',
+    'Commerces à proximité',
+    'Résidence à proximité immédiate du RER A',
+    '4 programmes',
+    'Inclure les programmes à proximité',
+    '',
+    `20 programmes à proximité ${'x'.repeat(200)}`,
+  ]) {
+    assert.equal(X.isOutOfSearchHeadingText(t), false, t);
+  }
+});
+
+test('libellés sponsorisés et nombre de programmes annoncé', () => {
+  for (const t of ['Sponsorisé', ' Sponsorisée ', 'Annonce sponsorisée', 'Programmes sponsorisés', 'Publicité', 'ⓘ Sponsorisé']) {
+    assert.equal(X.isSponsorLabelText(t), true, t);
+  }
+  for (const t of ['OFFRE SPÉCIALE', 'Déjà vu', 'Programme sponsorisé par la ville de Bondy, livraison 2028', 'Partenaire', '']) {
+    assert.equal(X.isSponsorLabelText(t), false, t);
+  }
+  assert.equal(X.parseAnnouncedProgramsText('4 programmes'), 4);
+  assert.equal(X.parseAnnouncedProgramsText('4 programmes 10 lots'), 4);
+  assert.equal(X.parseAnnouncedProgramsText('4 programmes10 lots'), 4);
+  assert.equal(X.parseAnnouncedProgramsText('1 programme neuf'), 1);
+  assert.equal(X.parseAnnouncedProgramsText('20 programmes à proximité'), null);
+  assert.equal(X.parseAnnouncedProgramsText('Programme neuf : achat immobilier neuf 2 pièces'), null);
+});
+
+test('capture automatique coupée dans la fenêtre de collecte (sauf capture forcée)', () => {
+  // Fenêtre de collecte : la fiche n'est enregistrée que par la collecte, après ses contrôles
+  assert.equal(X.shouldRunPassiveScan(false, true, true), false);
+  // Rôle de l'onglet encore inconnu : on n'enregistre pas sans filtre
+  assert.equal(X.shouldRunPassiveScan(false, true, null), false);
+  assert.equal(X.shouldRunPassiveScan(false, true, false), true);
+  assert.equal(X.shouldRunPassiveScan(false, false, false), false);
+  // Capture forcée par l'utilisateur depuis le popup
+  assert.equal(X.shouldRunPassiveScan(true, false, true), true);
+});
+
+test('lots T2 envoyés à l’application : tous, valides, sans doublon, du moins cher au plus cher', () => {
+  const lots = X.buildNeufLotsPayload([
+    { id: 'B12', rooms: 2, price: 198000, surface_m2: 44.1, floor: '2' },
+    { id: 'A03', rooms: 2, price: 176900, surface_m2: 43.9 },
+    { id: 'A03', rooms: 2, price: 176900, surface_m2: 43.9 },
+    { id: null, rooms: 2, price: 182500.4, surface_m2: 42.555 },
+    { id: 'X', rooms: 2, price: 12000, surface_m2: 40 },
+    { id: 'Y', rooms: 2, price: 190000, surface_m2: null },
+  ]);
+  // Tableaux du bac à sable vm : comparés après copie dans ce contexte
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(lots.map((l) => [l.reference, l.price, l.surface_m2, l.floor]))),
+    [
+      ['A03', '176900', 43.9, null],
+      [null, '182500', 42.56, null],
+      ['B12', '198000', 44.1, '2'],
+    ]
+  );
+  assert.equal(X.buildNeufLotsPayload(null).length, 0);
+});
+
+test('fiche SeLoger Neuf : le texte des programmes « à proximité » n’entre pas dans la classification', () => {
+  const page = [
+    'Résidence Les Tilleuls',
+    'Appartement 2 pièces 43 m² à partir de 205 000 €',
+    'Description du programme : 24 logements neufs, TVA 20 %.',
+    'x'.repeat(120),
+    '20 programmes à proximité',
+    'Cote Parc · BRS · Bail réel solidaire · 155 900 €',
+  ].join('\n');
+  const kept = X.stripSimilarAdsSections(page);
+  assert.ok(kept.includes('Description du programme'));
+  assert.ok(!/bail réel solidaire|\bBRS\b/i.test(kept));
+  assert.equal(X.detectPropertyType(kept, 'Résidence Les Tilleuls', 'https://www.selogerneuf.com/program/1/', {}, null), 'neuf_vefa');
+});

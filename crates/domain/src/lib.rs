@@ -1218,6 +1218,43 @@ pub struct Listing {
     pub score: ListingScore,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Lots du programme qui répondent à la recherche (T2), du moins cher au plus cher, chacun évalué avec
+    /// l'enveloppe de la formule du bien. Le prix et la surface de l'annonce sont ceux du lot le moins cher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lots: Vec<ListingLot>,
+}
+
+/// Lot d'un programme neuf (SeLoger Neuf) : un appartement précis, avec son propre prix et sa propre surface.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ListingLot {
+    /// Référence du lot sur le portail, si elle est publiée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub rooms: Option<u8>,
+    pub price: Decimal,
+    pub surface_m2: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<String>,
+    /// Évaluation par l'application (jamais reprise de la charge utile de l'extension).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub financing: Option<LotFinancingSummary>,
+}
+
+/// Financement d'un lot : même moteur que l'annonce, au prix et à la surface du lot.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LotFinancingSummary {
+    pub envelope_kind: EnvelopeKind,
+    pub financeable: bool,
+    pub budget_ok: bool,
+    pub total_project_cost: Decimal,
+    pub monthly_credit_with_insurance: Decimal,
+    pub total_monthly_housing_cost: Decimal,
+    pub debt_ratio_pct: Decimal,
+    pub reste_a_vivre: Decimal,
+    /// Charges, taxe foncière et redevance BRS de l'annonce rapportées à la surface du lot (valeurs du lot le moins cher).
+    #[serde(default)]
+    pub charges_prorated: bool,
 }
 
 /// Charge utile envoyée par l'extension Web Chrome ou le formulaire manuel.
@@ -1271,6 +1308,13 @@ pub struct IngestListingPayload {
     pub annual_energy_cost_max: Option<Decimal>,
     pub description: Option<String>,
     pub image_url: Option<String>,
+    /// Lots du programme répondant à la recherche (SeLoger Neuf). Le prix de l'annonce est celui du moins cher.
+    #[serde(default)]
+    pub lots: Vec<ListingLot>,
+    /// Collecte assistée qui a ouvert la fiche (ajouté par l'extension) : l'application vérifie alors la formule et le
+    /// plafond de prix de la collecte avec sa propre classification avant d'enregistrer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_job_id: Option<String>,
 }
 
 /// Pièce justificative de la checklist La Banque Postale.

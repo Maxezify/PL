@@ -150,10 +150,16 @@ test('contrat interface / serveur / extension : chaque mode a sa pastille et son
   assert.deepEqual(pills.sort(), Object.keys(S.SEARCH_MODES).sort());
   assert.ok(html.indexOf('/search.js') > 0 && html.indexOf('/search.js') < html.indexOf('/app.js'), 'search.js chargé avant app.js');
 
-  // Le serveur garde chaque type tel quel (sinon il retomberait sur « all »)
+  // Le serveur reconnaît chaque type tel quel (un type inconnu y est refusé)
   const server = readFileSync(new URL('../../crates/server/src/lib.rs', import.meta.url), 'utf8');
+  const normStart = server.indexOf('fn normalize_crawl_buy_type(');
+  const normalizer = server.slice(normStart, server.indexOf('\n}\n', normStart));
   for (const { buyType } of Object.values(S.SEARCH_MODES)) {
-    assert.ok(server.includes(`Some("${buyType}") => "${buyType}"`) || server.includes(`Some("${buyType}") |`) || buyType === 'all', buyType);
+    assert.ok(
+      new RegExp(`(^|[|\\s])"${buyType}"\\s*(=>|\\|)`, 'm').test(normalizer) &&
+        normalizer.includes(`=> "${buyType}"`),
+      buyType
+    );
   }
   // Les clés de plafonds sont exactement celles de CrawlPriceCaps (deny_unknown_fields côté serveur)
   const capsStruct = server.slice(server.indexOf('pub struct CrawlPriceCaps {'), server.indexOf('}', server.indexOf('pub struct CrawlPriceCaps {')));
@@ -175,5 +181,16 @@ test('contrat interface / serveur / extension : chaque mode a sa pastille et son
   for (const [mode, def] of Object.entries(S.SEARCH_MODES)) {
     const kept = types.filter((t) => X.matchesBuyTypeFilter(t, def.buyType)).map((t) => (t === 'ancien' ? 'ancien_primo' : t));
     assert.deepEqual(kept, def.kinds, mode);
+  }
+});
+
+test('chaque préréglage de gares de l’onglet Rechercher a sa sélection (dont M14, RER C / D, M15 Est)', () => {
+  const html = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../../ui/app.js', import.meta.url), 'utf8');
+  const presets = [...html.matchAll(/data-preset="([a-z_0-9]+)"/g)].map((m) => m[1]);
+  for (const key of ['m14', 'rer_cd', 'm15_est']) assert.ok(presets.includes(key), `préréglage ${key} absent`);
+  // 'top_budget' est la sélection par défaut ; tous les autres doivent être traités explicitement
+  for (const key of presets.filter((k) => k !== 'top_budget')) {
+    assert.ok(app.includes(`state.searchPreset === '${key}'`), `préréglage ${key} sans sélection de gares`);
   }
 });

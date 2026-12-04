@@ -14,11 +14,12 @@ use chrono::{Datelike, Utc};
 use maxence_immo_domain::{
     fr_dec, fr_num, vefa_month_index, vefa_month_label, BackupBundle, BankComparison,
     BankOffersBook, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
-    FinancingEnvelope, IngestListingPayload, Listing, ListingStatus, PriceHistoryEntry,
+    FinancingEnvelope, IngestListingPayload, Listing, ListingLot, ListingStatus, PriceHistoryEntry,
     RoadmapProgress, ScoringWeights, Station, StationOpportunity, VefaSettings, VefaSimulation,
 };
 use maxence_immo_finance::{
-    compute_all_envelopes, compute_property_plan, dossier::render_feasibility_dossier_html,
+    compute_all_envelopes, compute_lot_financing, compute_property_plan,
+    dossier::render_feasibility_dossier_html,
 };
 use maxence_immo_geo::{
     build_http_client, fetch_ign_pedestrian_isochrone, is_cached_isochrone_valid_for_station,
@@ -134,18 +135,27 @@ fn validate_crawl_price_caps(
 }
 
 /// Type de biens retenus par une collecte : une formule (VEFA, TVA 5,5 %, BRS), tout le neuf, l'ancien ou tout.
-fn normalize_crawl_buy_type(raw: Option<&str>) -> String {
-    match raw.map(|s| s.trim().to_lowercase()).as_deref() {
-        Some("ancien") => "ancien",
-        Some("neuf") => "neuf",
-        Some("neuf_vefa") | Some("vefa") => "neuf_vefa",
-        Some("neuf_tva55") | Some("tva55") => "neuf_tva55",
-        Some("neuf_brs") | Some("brs") => "neuf_brs",
-        // Ancien mode combiné « TVA 5,5 % / BRS » (v0.8.1 et avant), conservé pour une extension non mise à jour
-        Some("brs_tva") => "brs_tva",
-        _ => "all",
-    }
-    .to_string()
+/// Type de collecte demandé. Absent ou vide = toutes les formules ; une valeur inconnue est refusée plutôt
+/// qu'élargie à « toutes les formules » (une collecte ne doit jamais capturer plus large que demandé).
+fn normalize_crawl_buy_type(raw: Option<&str>) -> Result<String, String> {
+    let key = raw.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+    let normalized = match key.as_str() {
+        "" | "all" => "all",
+        "ancien" => "ancien",
+        "neuf" => "neuf",
+        "neuf_vefa" | "vefa" => "neuf_vefa",
+        "neuf_tva55" | "tva55" => "neuf_tva55",
+        "neuf_brs" | "brs" => "neuf_brs",
+        // Ancien mode combiné « TVA 5,5 % / BRS » (v0.8.1 et avant) : plus étroit que « all », toujours accepté
+        "brs_tva" => "brs_tva",
+        _ => {
+            return Err(format!(
+                "Type de collecte inconnu : « {} » (attendu : all, ancien, neuf, neuf_vefa, neuf_tva55 ou neuf_brs).",
+                raw.unwrap_or_default().trim()
+            ))
+        }
+    };
+    Ok(normalized.to_string())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -293,9 +303,7 @@ impl AppState {
                     );
                 }
             }
-            let plan = compute_property_plan(&profile, &baremes, listing);
-            listing.score = score_listing(listing, Some(&plan), &profile, &weights);
-            listing.financing = Some(plan);
+            evaluate_listing_finance(listing, &profile, &baremes, &weights);
             listing.updated_at = now;
         }
         self.storage.upsert_listings_batch(&listings)?;
@@ -409,6 +417,7 @@ pub fn build_router(state: AppState) -> Router {
             header::AUTHORIZATION,
             header::HeaderName::from_static("x-local-token"),
             header::HeaderName::from_static("x-maxence-client"),
+            header::HeaderName::from_static("x-maxence-extension-version"),
         ]);
 
     Router::new()
@@ -1577,6 +1586,198 @@ fn contains_ascii_word(haystack: &str, word: &str) -> bool {
         start = abs + wlen;
     }
     false
+}
+
+/// Évalue une annonce avec le profil courant : plan de financement, score, puis chacun de ses lots (prix et surface
+/// propres, même moteur).
+fn evaluate_listing_finance(
+    listing: &mut Listing,
+    profile: &BorrowerProfile,
+    baremes: &Baremes2026,
+    weights: &ScoringWeights,
+) {
+    let plan = compute_property_plan(profile, baremes, listing);
+    listing.score = score_listing(listing, Some(&plan), profile, weights);
+    listing.financing = Some(plan);
+    let lot_plans: Vec<_> = listing
+        .lots
+        .iter()
+        .map(|lot| compute_lot_financing(profile, baremes, listing, lot))
+        .collect();
+    for (lot, summary) in listing.lots.iter_mut().zip(lot_plans) {
+        lot.financing = Some(summary);
+    }
+}
+
+/// Nombre maximal de lots gardés par annonce (un programme en publie rarement plus d'une vingtaine en T2).
+const MAX_LISTING_LOTS: usize = 60;
+
+/// Lots reçus de l'extension : prix et surface plausibles, sans doublon, du moins cher au plus cher. L'évaluation de
+/// financement éventuellement reçue est ignorée : seule l'application la calcule.
+fn sanitize_listing_lots(lots: &[ListingLot]) -> Vec<ListingLot> {
+    let min_price = Decimal::from(30_000);
+    let max_price = Decimal::from(5_000_000);
+    let mut out: Vec<ListingLot> = Vec::new();
+    for lot in lots {
+        if lot.price < min_price || lot.price > max_price {
+            continue;
+        }
+        if !lot.surface_m2.is_finite() || !(9.0..=250.0).contains(&lot.surface_m2) {
+            continue;
+        }
+        let clean = |v: &Option<String>, max: usize| -> Option<String> {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= max)
+                .map(ToString::to_string)
+        };
+        let reference = clean(&lot.reference, 64);
+        let price = lot.price.round_dp(2);
+        let surface_m2 = (lot.surface_m2 * 100.0).round() / 100.0;
+        let duplicate = out.iter().any(|o| match (&o.reference, &reference) {
+            (Some(a), Some(b)) => a == b,
+            _ => o.price == price && (o.surface_m2 - surface_m2).abs() < 0.005,
+        });
+        if duplicate {
+            continue;
+        }
+        out.push(ListingLot {
+            reference,
+            rooms: lot.rooms.filter(|r| (1..=8).contains(r)),
+            price,
+            surface_m2,
+            floor: clean(&lot.floor, 40),
+            financing: None,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.price.cmp(&b.price).then(
+            a.surface_m2
+                .partial_cmp(&b.surface_m2)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
+    out.truncate(MAX_LISTING_LOTS);
+    out
+}
+
+fn property_type_short_label(pt: maxence_immo_domain::PropertyType) -> &'static str {
+    use maxence_immo_domain::PropertyType;
+    match pt {
+        PropertyType::Ancien => "Ancien",
+        PropertyType::NeufVefa => "Neuf VEFA",
+        PropertyType::NeufTva55 => "Neuf TVA 5,5 %",
+        PropertyType::NeufBrs => "BRS",
+    }
+}
+
+fn crawl_buy_type_label(buy_type: &str) -> &'static str {
+    match buy_type {
+        "ancien" => "Ancien uniquement",
+        "neuf" => "Tout le neuf",
+        "neuf_vefa" => "Neuf VEFA + PTZ uniquement",
+        "neuf_tva55" => "Neuf TVA 5,5 % uniquement",
+        "neuf_brs" => "BRS uniquement",
+        "brs_tva" => "TVA 5,5 % / BRS uniquement",
+        _ => "Tous",
+    }
+}
+
+/// Une collecte de ce type garde-t-elle un bien de cette formule ?
+fn crawl_buy_type_accepts(buy_type: &str, pt: maxence_immo_domain::PropertyType) -> bool {
+    use maxence_immo_domain::PropertyType;
+    match buy_type {
+        "ancien" => pt == PropertyType::Ancien,
+        "neuf" => pt != PropertyType::Ancien,
+        "neuf_vefa" => pt == PropertyType::NeufVefa,
+        "neuf_tva55" => pt == PropertyType::NeufTva55,
+        "neuf_brs" => pt == PropertyType::NeufBrs,
+        "brs_tva" => matches!(pt, PropertyType::NeufTva55 | PropertyType::NeufBrs),
+        _ => true,
+    }
+}
+
+/// Contrôle final d'une fiche ouverte par une collecte assistée, avec la classification FINALE de l'application
+/// (l'extension a déjà filtré avec la sienne). Renvoie le motif du refus, ou `None` si la fiche est gardée.
+fn crawl_capture_rejection(
+    job: &CrawlJob,
+    pt: maxence_immo_domain::PropertyType,
+    price: Decimal,
+) -> Option<String> {
+    use maxence_immo_domain::PropertyType;
+    let buy_type = job.buy_type.as_deref().unwrap_or("all");
+    if !crawl_buy_type_accepts(buy_type, pt) {
+        return Some(format!(
+            "Filtré par l'application : bien classé {} (collecte « {} »).",
+            property_type_short_label(pt),
+            crawl_buy_type_label(buy_type)
+        ));
+    }
+    let caps = job.price_caps.as_ref()?;
+    let cap = match pt {
+        PropertyType::Ancien => caps.ancien_primo,
+        PropertyType::NeufVefa => caps.neuf_vefa,
+        PropertyType::NeufTva55 => caps.neuf_tva55,
+        PropertyType::NeufBrs => caps.neuf_brs,
+    }?;
+    if cap <= 0.0 {
+        return Some(format!(
+            "Filtré par l'application : formule {} non éligible avec votre profil.",
+            property_type_short_label(pt)
+        ));
+    }
+    let value = rust_decimal::prelude::ToPrimitive::to_f64(&price).unwrap_or(0.0);
+    if value > 0.0 && value > cap {
+        return Some(format!(
+            "Filtré par l'application : {} € au-delà du plafond {} ({} €).",
+            fr_num(value, 0),
+            property_type_short_label(pt),
+            fr_num(cap, 0)
+        ));
+    }
+    None
+}
+
+/// Version minimale de l'extension pour lancer une collecte assistée. Avant la 0.8.3 :
+/// - la capture automatique enregistrait chaque fiche ouverte par la collecte avant le contrôle de formule ;
+/// - les blocs « N programmes à proximité » et les cartes « Sponsorisé » étaient parcourus comme des résultats.
+const MIN_CRAWL_EXTENSION_VERSION: (u32, u32, u32) = (0, 8, 3);
+
+fn parse_version_triplet(raw: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = raw.trim().trim_start_matches('v').split('.');
+    let mut next = |required: bool| -> Option<u32> {
+        match parts.next() {
+            Some(p) => {
+                let digits: String = p
+                    .trim()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                digits.parse().ok()
+            }
+            None if required => None,
+            None => Some(0),
+        }
+    };
+    Some((next(true)?, next(false)?, next(false)?))
+}
+
+/// Motif du refus d'une collecte pour la version d'extension déclarée (`None` = version suffisante).
+fn crawl_extension_version_refusal(declared: Option<&str>) -> Option<String> {
+    let min = MIN_CRAWL_EXTENSION_VERSION;
+    let min_txt = format!("{}.{}.{}", min.0, min.1, min.2);
+    let reload = "Ouvrez chrome://extensions, cliquez sur ↻ (Recharger) sous « Maxence-Immo », puis relancez la recherche.";
+    match declared.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Some(format!(
+            "Collecte refusée : l'extension Chrome chargée est antérieure à la {min_txt}. Elle enregistre les fiches sans contrôler la formule (BRS, TVA 5,5 %, VEFA) ni le plafond de prix. {reload}"
+        )),
+        Some(v) => match parse_version_triplet(v) {
+            Some(ver) if ver >= min => None,
+            _ => Some(format!(
+                "Collecte refusée : l'extension Chrome chargée est en version {v}, la collecte demande la {min_txt} ou plus récente (contrôle de la formule, programmes « à proximité » et sponsorisés écartés). {reload}"
+            )),
+        },
+    }
 }
 
 /// Déduit ou affine le type d'opération (`NeufBrs`, `NeufTva55`, `NeufVefa`, `Ancien`)
@@ -3034,6 +3235,30 @@ async fn api_ingest_listing(
         payload.property_condition = None;
     }
 
+    // Fiche ouverte par une collecte assistée : contrôle final de la formule et du plafond de prix avec la
+    // classification FINALE de l'application (l'extension a filtré avec la sienne, qui peut différer).
+    if let Some(job_id) = payload
+        .crawl_job_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let job = {
+            let jobs = state.crawl_jobs.read().await;
+            jobs.get(job_id).cloned()
+        };
+        let Some(job) = job else {
+            return Err((
+                StatusCode::CONFLICT,
+                "Collecte inconnue (application redémarrée ?) : fiche non enregistrée.".to_string(),
+            ));
+        };
+        if let Some(reason) = crawl_capture_rejection(&job, payload.property_type, payload.price) {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+        }
+    }
+    let clean_lots = sanitize_listing_lots(&payload.lots);
+
     let mut tax_is_estimated = false;
     if payload.annual_property_tax.is_none() && !is_manual && !payload.postal_code.trim().is_empty()
     {
@@ -3109,6 +3334,10 @@ async fn api_ingest_listing(
             maxence_immo_domain::AddressConfidence::Exact
                 | maxence_immo_domain::AddressConfidence::AdemeResolved
         );
+        // Lots du programme : la dernière capture fait foi (lots vendus retirés, prix mis à jour)
+        if !clean_lots.is_empty() {
+            prev.lots = clean_lots.clone();
+        }
         if property_type_specificity(payload.property_type)
             > property_type_specificity(prev.property_type)
         {
@@ -3257,6 +3486,8 @@ async fn api_ingest_listing(
 
         // Recalcule l'empreinte et la validation T2 (1 chambre) à partir des champs fusionnés
         let merged_synth = IngestListingPayload {
+            lots: Vec::new(),
+            crawl_job_id: None,
             title: prev.title.clone(),
             url: prev.url.clone(),
             source_portal: prev.source_portal.clone(),
@@ -3341,6 +3572,7 @@ async fn api_ingest_listing(
         .await;
 
         let new_listing = Listing {
+            lots: clean_lots.clone(),
             id: Uuid::new_v4().to_string(),
             fingerprint,
             title: payload.title.clone(),
@@ -3423,9 +3655,7 @@ async fn api_ingest_listing(
         }
     }
 
-    let plan = compute_property_plan(&profile, &baremes, &listing);
-    listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
-    listing.financing = Some(plan);
+    evaluate_listing_finance(&mut listing, &profile, &baremes, &weights);
 
     state
         .storage
@@ -3636,6 +3866,8 @@ async fn api_reclassify_all_listings(
 
         // Recalcule la validation "1 chambre minimum" (permet de valider les 2 chambres / T3 existants)
         let synth_for_eval = IngestListingPayload {
+            lots: Vec::new(),
+            crawl_job_id: None,
             title: listing.title.clone(),
             url: listing.url.clone(),
             source_portal: listing.source_portal.clone(),
@@ -3746,9 +3978,7 @@ async fn api_reclassify_all_listings(
                     );
                 }
             }
-            let plan = compute_property_plan(&profile, &baremes, &listing);
-            listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
-            listing.financing = Some(plan);
+            evaluate_listing_finance(&mut listing, &profile, &baremes, &weights);
             listing.updated_at = Utc::now();
             updated_listings.push(listing);
         }
@@ -3888,9 +4118,7 @@ async fn api_patch_listing(
     if let Some(med) = listing.dvf_local_median_m2 {
         listing.dvf_diff_pct = compute_dvf_diff_pct(listing.price, listing.surface_m2, med);
     }
-    let plan = compute_property_plan(&profile, &baremes, &listing);
-    listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
-    listing.financing = Some(plan);
+    evaluate_listing_finance(&mut listing, &profile, &baremes, &weights);
     listing.updated_at = Utc::now();
 
     state
@@ -3947,6 +4175,8 @@ async fn api_resolve_listing_address(
     }
 
     let synth = IngestListingPayload {
+        lots: Vec::new(),
+        crawl_job_id: None,
         title: listing.title.clone(),
         url: listing.url.clone(),
         source_portal: listing.source_portal.clone(),
@@ -4002,9 +4232,7 @@ async fn api_resolve_listing_address(
         }
     }
 
-    let plan = compute_property_plan(&profile, &baremes, &listing);
-    listing.score = score_listing(&listing, Some(&plan), &profile, &weights);
-    listing.financing = Some(plan);
+    evaluate_listing_finance(&mut listing, &profile, &baremes, &weights);
     listing.updated_at = Utc::now();
 
     state
@@ -4400,6 +4628,13 @@ pub fn validate_portal_url_with_port(raw: &str, local_port: u16) -> Result<Strin
     if parsed.scheme() != "https" {
         return Err("Seul le protocole HTTPS est autorisé.".to_string());
     }
+    // Ni identifiants (`https://user:mdp@…`) ni port explicite : un lien de portail n'en porte jamais
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("L'URL ne doit pas contenir d'identifiants.".to_string());
+    }
+    if parsed.port().is_some() {
+        return Err("L'URL ne doit pas préciser de port.".to_string());
+    }
 
     if host == "github.com" {
         let path_lower = parsed.path().to_ascii_lowercase();
@@ -4420,6 +4655,23 @@ pub fn validate_portal_url_with_port(raw: &str, local_port: u16) -> Result<Strin
 /// Raccourci de validation stricte pour les portails externes HTTPS (sans dossier local).
 pub fn validate_portal_url(raw: &str) -> Result<String, String> {
     validate_portal_url_with_port(raw, 0)
+}
+
+/// URL de départ d'une collecte : un portail immobilier où l'extension lit les pages (pas une page
+/// d'information officielle ni GitHub, où la collecte attendrait une page de résultats qui n'existe pas).
+pub fn validate_crawl_url(raw: &str) -> Result<String, String> {
+    let clean = validate_portal_url(raw)?;
+    let host = reqwest::Url::parse(&clean)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    if !ALLOWED_PORTAL_HOSTS.contains(&host.as_str()) {
+        return Err(format!(
+            "La collecte ne s'applique qu'aux portails immobiliers (SeLoger, SeLoger Neuf, Leboncoin, Bien'ici…) : {} n'en est pas un.",
+            host
+        ));
+    }
+    Ok(clean)
 }
 
 async fn api_open_external(
@@ -6653,18 +6905,22 @@ async fn api_crawl_start(
     State(state): State<AppState>,
     Json(req): Json<CrawlStartRequest>,
 ) -> Result<Json<CrawlStartResponse>, (StatusCode, String)> {
-    let clean_url = validate_portal_url(&req.url).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    let clean_url = validate_crawl_url(&req.url).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
     let job_id = Uuid::new_v4().to_string();
     // 0 = illimité (capture toutes les annonces possibles sur chaque page)
     let max_listings = req.max_listings.unwrap_or(0);
-    // 0 = toutes les pages disponibles (garde-fou anti-boucle à 50 pages dans l'extension)
+    // 0 = toutes les pages disponibles (l'extension s'arrête d'elle-même à 200 pages) ; une limite explicite est
+    // bornée à 50 pages
     let max_pages = req.max_pages.unwrap_or(0).min(50);
     let portal = req
         .portal
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Portail".to_string());
-    let buy_type = Some(normalize_crawl_buy_type(req.buy_type.as_deref()));
+    let buy_type = Some(
+        normalize_crawl_buy_type(req.buy_type.as_deref())
+            .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?,
+    );
     let price_caps = validate_crawl_price_caps(req.price_caps.clone())
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
@@ -6756,12 +7012,35 @@ async fn api_crawl_active(State(state): State<AppState>) -> Json<Option<CrawlJob
 async fn api_crawl_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<CrawlJobDetailResponse>, (StatusCode, String)> {
     let job = {
         let jobs = state.crawl_jobs.read().await;
         jobs.get(&id).cloned()
     }
     .ok_or_else(|| (StatusCode::NOT_FOUND, "Collecte introuvable.".to_string()))?;
+
+    // Seule l'extension lit une collecte : une extension trop ancienne la ferait sans contrôle de formule
+    let declared = headers
+        .get("x-maxence-extension-version")
+        .and_then(|v| v.to_str().ok());
+    if let Some(reason) = crawl_extension_version_refusal(declared) {
+        let updated = {
+            let mut jobs = state.crawl_jobs.write().await;
+            jobs.get_mut(&id).map(|j| {
+                if is_crawl_active_status(&j.status) {
+                    j.status = "error".to_string();
+                    j.current_action = reason.clone();
+                    j.updated_at = Utc::now().to_rfc3339();
+                }
+                j.clone()
+            })
+        };
+        if let Some(j) = updated {
+            state.emit_event("crawl_status", serde_json::to_value(&j).unwrap_or_default());
+        }
+        return Err((StatusCode::UPGRADE_REQUIRED, reason));
+    }
 
     let local_token = state.local_token.clone();
     let known_urls: Vec<String> = state
@@ -6943,6 +7222,26 @@ mod tests {
         assert!(validate_portal_url("javascript:alert(1)").is_err());
         assert!(validate_portal_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_portal_url("https://www.seloger.com/test\nwhoami").is_err());
+        // Identifiants ou port explicite : jamais dans un lien de portail
+        assert!(validate_portal_url("https://user:pw@www.selogerneuf.com/recherche").is_err());
+        assert!(validate_portal_url("https://user@www.seloger.com/").is_err());
+        assert!(validate_portal_url("https://www.seloger.com@evil.example.com/").is_err());
+        assert!(validate_portal_url("https://www.seloger.com:8443/").is_err());
+        // Le port HTTPS par défaut est normalisé (pas un port explicite)
+        assert!(validate_portal_url("https://www.seloger.com:443/").is_ok());
+    }
+
+    #[test]
+    fn crawls_start_only_from_real_estate_portals() {
+        assert!(validate_crawl_url("https://www.selogerneuf.com/recherche/?nb_pieces=2").is_ok());
+        assert!(validate_crawl_url("https://www.leboncoin.fr/recherche?category=9").is_ok());
+        // Liens autorisés à l'ouverture, mais où aucune collecte n'a de sens
+        assert!(validate_portal_url("https://github.com/Maxezify/PL/releases").is_ok());
+        assert!(validate_crawl_url("https://github.com/Maxezify/PL/releases").is_err());
+        let info = OFFICIAL_INFO_HOSTS[0];
+        assert!(validate_portal_url(&format!("https://{info}/")).is_ok());
+        assert!(validate_crawl_url(&format!("https://{info}/")).is_err());
+        assert!(validate_crawl_url("https://user:pw@www.selogerneuf.com/recherche").is_err());
     }
 
     #[test]
@@ -7377,17 +7676,371 @@ mod tests {
 
     #[test]
     fn crawl_buy_type_keeps_each_new_build_formula_apart() {
-        assert_eq!(normalize_crawl_buy_type(Some("neuf_vefa")), "neuf_vefa");
-        assert_eq!(normalize_crawl_buy_type(Some(" VEFA ")), "neuf_vefa");
-        assert_eq!(normalize_crawl_buy_type(Some("neuf_tva55")), "neuf_tva55");
-        assert_eq!(normalize_crawl_buy_type(Some("tva55")), "neuf_tva55");
-        assert_eq!(normalize_crawl_buy_type(Some("neuf_brs")), "neuf_brs");
-        assert_eq!(normalize_crawl_buy_type(Some("brs")), "neuf_brs");
-        assert_eq!(normalize_crawl_buy_type(Some("neuf")), "neuf");
-        assert_eq!(normalize_crawl_buy_type(Some("ancien")), "ancien");
-        assert_eq!(normalize_crawl_buy_type(Some("brs_tva")), "brs_tva");
-        assert_eq!(normalize_crawl_buy_type(Some("inconnu")), "all");
-        assert_eq!(normalize_crawl_buy_type(None), "all");
+        assert_eq!(
+            normalize_crawl_buy_type(Some("neuf_vefa")).as_deref(),
+            Ok("neuf_vefa")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some(" VEFA ")).as_deref(),
+            Ok("neuf_vefa")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("neuf_tva55")).as_deref(),
+            Ok("neuf_tva55")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("tva55")).as_deref(),
+            Ok("neuf_tva55")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("neuf_brs")).as_deref(),
+            Ok("neuf_brs")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("brs")).as_deref(),
+            Ok("neuf_brs")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("neuf")).as_deref(),
+            Ok("neuf")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("ancien")).as_deref(),
+            Ok("ancien")
+        );
+        assert_eq!(
+            normalize_crawl_buy_type(Some("brs_tva")).as_deref(),
+            Ok("brs_tva")
+        );
+        assert!(normalize_crawl_buy_type(Some("inconnu")).is_err());
+        assert!(normalize_crawl_buy_type(Some("BRS seulement")).is_err());
+        assert_eq!(normalize_crawl_buy_type(None).as_deref(), Ok("all"));
+        assert_eq!(normalize_crawl_buy_type(Some("  ")).as_deref(), Ok("all"));
+        assert_eq!(normalize_crawl_buy_type(Some("ALL")).as_deref(), Ok("all"));
+    }
+
+    fn dd(v: &str) -> Decimal {
+        v.parse().expect("décimal")
+    }
+
+    fn brs_crawl_job(id: &str) -> CrawlJob {
+        let now = Utc::now().to_rfc3339();
+        CrawlJob {
+            id: id.to_string(),
+            portal: "SeLoger Neuf".to_string(),
+            url: "https://www.selogerneuf.com/recherche?localities=1".to_string(),
+            buy_type: Some("neuf_brs".to_string()),
+            price_caps: Some(CrawlPriceCaps {
+                neuf_vefa: Some(226_781.0),
+                neuf_tva55: Some(226_598.0),
+                neuf_brs: Some(211_768.0),
+                ..CrawlPriceCaps::default()
+            }),
+            max_listings: 0,
+            max_pages: 0,
+            close_when_done: true,
+            skip_known: true,
+            status: "pending".to_string(),
+            captured_count: 0,
+            merged_count: 0,
+            skipped_count: 0,
+            pages_done: 0,
+            current_page: 1,
+            current_action: String::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn crawl_capture_is_rechecked_with_the_final_formula_and_its_cap() {
+        use maxence_immo_domain::PropertyType;
+        let job = brs_crawl_job("j");
+        // Collecte « BRS uniquement » : TVA 5,5 %, VEFA et ancien refusés, quel que soit leur prix
+        for pt in [
+            PropertyType::NeufTva55,
+            PropertyType::NeufVefa,
+            PropertyType::Ancien,
+        ] {
+            let reason = crawl_capture_rejection(&job, pt, dd("150000")).expect("refusé");
+            assert!(reason.contains("BRS uniquement"), "{}", reason);
+            assert!(reason.contains(property_type_short_label(pt)), "{}", reason);
+        }
+        assert_eq!(
+            crawl_capture_rejection(&job, PropertyType::NeufBrs, dd("211768")),
+            None
+        );
+        let over =
+            crawl_capture_rejection(&job, PropertyType::NeufBrs, dd("211769")).expect("refusé");
+        assert!(over.contains("plafond BRS"), "{}", over);
+        // Prix inconnu : gardé (l'onglet Annonces l'évaluera)
+        assert_eq!(
+            crawl_capture_rejection(&job, PropertyType::NeufBrs, Decimal::ZERO),
+            None
+        );
+        // « Tout le neuf » : chaque formule à son plafond ; formule non éligible (plafond 0) refusée
+        let mut neuf = brs_crawl_job("n");
+        neuf.buy_type = Some("neuf".to_string());
+        neuf.price_caps.as_mut().unwrap().neuf_tva55 = Some(0.0);
+        assert_eq!(
+            crawl_capture_rejection(&neuf, PropertyType::NeufVefa, dd("226781")),
+            None
+        );
+        assert!(
+            crawl_capture_rejection(&neuf, PropertyType::NeufTva55, dd("150000"))
+                .unwrap()
+                .contains("non éligible")
+        );
+        assert!(crawl_capture_rejection(&neuf, PropertyType::Ancien, dd("150000")).is_some());
+        // Lien collé (sans plafond) en « Tous » : tout est gardé
+        let mut all = brs_crawl_job("a");
+        all.buy_type = Some("all".to_string());
+        all.price_caps = None;
+        for pt in [
+            PropertyType::Ancien,
+            PropertyType::NeufVefa,
+            PropertyType::NeufTva55,
+            PropertyType::NeufBrs,
+        ] {
+            assert_eq!(crawl_capture_rejection(&all, pt, dd("990000")), None);
+        }
+        // Chaque type de collecte normalisé est compris
+        for (bt, pt, ok) in [
+            ("ancien", PropertyType::Ancien, true),
+            ("ancien", PropertyType::NeufVefa, false),
+            ("neuf_vefa", PropertyType::NeufVefa, true),
+            ("neuf_vefa", PropertyType::NeufBrs, false),
+            ("neuf_tva55", PropertyType::NeufTva55, true),
+            ("brs_tva", PropertyType::NeufTva55, true),
+            ("brs_tva", PropertyType::NeufVefa, false),
+        ] {
+            assert_eq!(crawl_buy_type_accepts(bt, pt), ok, "{} {:?}", bt, pt);
+        }
+    }
+
+    #[test]
+    fn crawl_requires_extension_0_8_3_or_newer() {
+        assert!(crawl_extension_version_refusal(None).is_some());
+        assert!(crawl_extension_version_refusal(Some("  ")).is_some());
+        for old in ["0.8.2", "0.8.1", "0.7.9", "0.8", "abc"] {
+            let r = crawl_extension_version_refusal(Some(old)).expect(old);
+            assert!(r.contains("chrome://extensions"), "{}", r);
+        }
+        for ok in ["0.8.3", "0.8.10", "0.9.0", "1.0.0", "v0.8.3"] {
+            assert_eq!(crawl_extension_version_refusal(Some(ok)), None, "{}", ok);
+        }
+        // La version minimale ne dépasse jamais celle de l'extension embarquée
+        let embedded =
+            parse_version_triplet(&embedded_extension_version()).expect("version embarquée");
+        assert!(embedded >= MIN_CRAWL_EXTENSION_VERSION);
+    }
+
+    #[test]
+    fn listing_lots_are_cleaned_deduplicated_and_sorted() {
+        let lot = |reference: Option<&str>, price: Decimal, surface: f64| ListingLot {
+            reference: reference.map(ToString::to_string),
+            rooms: Some(2),
+            price,
+            surface_m2: surface,
+            floor: Some("  ".to_string()),
+            financing: Some(maxence_immo_domain::LotFinancingSummary {
+                envelope_kind: maxence_immo_domain::EnvelopeKind::NeufBrs,
+                financeable: true,
+                budget_ok: true,
+                total_project_cost: Decimal::ZERO,
+                monthly_credit_with_insurance: Decimal::ZERO,
+                total_monthly_housing_cost: Decimal::ZERO,
+                debt_ratio_pct: Decimal::ZERO,
+                reste_a_vivre: Decimal::ZERO,
+                charges_prorated: false,
+            }),
+        };
+        let clean = sanitize_listing_lots(&[
+            lot(Some("B12"), dd("198000"), 44.1),
+            lot(Some("A03"), dd("176900"), 43.9),
+            lot(Some("A03"), dd("176900"), 43.9),
+            lot(None, dd("182500.456"), 42.555),
+            lot(None, dd("182500.456"), 42.555),
+            lot(Some("X"), dd("12000"), 40.0),
+            lot(Some("Y"), dd("190000"), f64::NAN),
+            lot(Some("Z"), dd("190000"), 400.0),
+        ]);
+        let got: Vec<(Option<&str>, Decimal, f64)> = clean
+            .iter()
+            .map(|l| (l.reference.as_deref(), l.price, l.surface_m2))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Some("A03"), dd("176900"), 43.9),
+                (None, dd("182500.46"), 42.56),
+                (Some("B12"), dd("198000"), 44.1),
+            ]
+        );
+        // Évaluation reçue ignorée, étage vide retiré
+        assert!(clean
+            .iter()
+            .all(|l| l.financing.is_none() && l.floor.is_none()));
+        let many: Vec<ListingLot> = (0..100)
+            .map(|i| lot(None, Decimal::from(150_000 + i * 1_000), 40.0))
+            .collect();
+        assert_eq!(sanitize_listing_lots(&many).len(), MAX_LISTING_LOTS);
+    }
+
+    #[tokio::test]
+    async fn crawl_endpoints_refuse_old_extensions_and_off_formula_captures() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let crawl_jobs = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token.clone(),
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: crawl_jobs.clone(),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        crawl_jobs
+            .write()
+            .await
+            .insert("job-brs".to_string(), brs_crawl_job("job-brs"));
+        let app = build_router(state);
+        let ext_req = |method: Method, uri: &str, body: Option<String>, version: Option<&str>| {
+            let mut b = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "127.0.0.1:8787")
+                .header("x-maxence-client", "chrome-extension")
+                .header("x-local-token", token.as_str())
+                .header("content-type", "application/json");
+            if let Some(v) = version {
+                b = b.header("x-maxence-extension-version", v);
+            }
+            b.body(body.map(Body::from).unwrap_or_else(Body::empty))
+                .unwrap()
+        };
+        let text = |res: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&bytes).to_string()
+        };
+
+        // 1. Extension 0.8.2 (ou sans version) : collecte refusée, motif écrit dans la collecte pour l'application
+        for version in [Some("0.8.2"), None] {
+            let res = app
+                .clone()
+                .oneshot(ext_req(Method::GET, "/api/crawl/job-brs", None, version))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UPGRADE_REQUIRED);
+            assert!(text(res).await.contains("chrome://extensions"));
+            let job = crawl_jobs.read().await.get("job-brs").cloned().unwrap();
+            assert_eq!(job.status, "error");
+            assert!(job.current_action.contains("Collecte refusée"));
+            crawl_jobs.write().await.get_mut("job-brs").unwrap().status = "pending".to_string();
+        }
+        // 2. Extension 0.8.3 : collecte servie
+        let res = app
+            .clone()
+            .oneshot(ext_req(
+                Method::GET,
+                "/api/crawl/job-brs",
+                None,
+                Some("0.8.3"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 3. Fiche TVA 5,5 % pendant une collecte « BRS uniquement » : refusée AVANT tout enregistrement
+        let ingest = |pt: &str, price: u32, desc: &str, job: &str| {
+            serde_json::json!({
+                "title": "Programme test — T2 43 m² · Bondy",
+                "url": format!("https://www.selogerneuf.com/program/{}/", price),
+                "source_portal": "SeLoger Neuf",
+                "property_type": pt,
+                "price": price.to_string(),
+                "surface_m2": 43.0,
+                "rooms": 2,
+                "bedrooms": 1,
+                "commune": "Bondy",
+                "postal_code": "93140",
+                "description": desc,
+                "crawl_job_id": job,
+            })
+            .to_string()
+        };
+        let res = app
+            .clone()
+            .oneshot(ext_req(
+                Method::POST,
+                "/api/listings/ingest",
+                Some(ingest(
+                    "neuf_tva55",
+                    179_900,
+                    "Programme neuf éligible TVA 5,5 % (QPV).",
+                    "job-brs",
+                )),
+                Some("0.8.3"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let msg = text(res).await;
+        assert!(
+            msg.contains("Neuf TVA 5,5 %") && msg.contains("BRS uniquement"),
+            "{}",
+            msg
+        );
+        // 4. L'extension croyait à de la VEFA, l'application trouve une redevance BRS : formule BRS, mais 220 000 €
+        //    dépasse le plafond BRS (211 768 €) -> refusée
+        let res = app
+            .clone()
+            .oneshot(ext_req(
+                Method::POST,
+                "/api/listings/ingest",
+                Some(ingest(
+                    "neuf_vefa",
+                    220_000,
+                    "Logement neuf. Redevance foncière : 90 €/mois.",
+                    "job-brs",
+                )),
+                Some("0.8.3"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text(res).await.contains("plafond BRS"));
+        // 5. Collecte inconnue : refusée
+        let res = app
+            .clone()
+            .oneshot(ext_req(
+                Method::POST,
+                "/api/listings/ingest",
+                Some(ingest(
+                    "neuf_brs",
+                    170_000,
+                    "Bail réel solidaire.",
+                    "job-inconnu",
+                )),
+                Some("0.8.3"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        // Rien n'a été enregistré
+        assert_eq!(storage.list_listings().unwrap().len(), 0);
     }
 
     #[test]

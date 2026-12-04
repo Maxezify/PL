@@ -60,6 +60,9 @@
     selectedStationId: null,
     listingsFilter: 'all',
     listingsSearch: '',
+    // Onglet Annonces : formule (all | brs | hors_brs | neuf_vefa | neuf_tva55 | ancien) et « sous mon plafond »
+    listingsFormula: 'all',
+    listingsUnderCap: false,
     selectedListingId: null,
     lastDetailRenderKey: null,
     selectedEnvelopeKind: 'neuf_vefa',
@@ -1901,6 +1904,8 @@
 
   /* Plafonds de prix par formule : logique pure dans ui/search.js (testée par scripts/tests/search.test.mjs). */
   const { SEARCH_FORMULAS, SEARCH_MODES, NEUF_KINDS, isNeufSearchMode } = window.MaxenceSearch;
+  const { LISTING_FORMULA_FILTERS, assessListing, isUnderCeiling, matchesFormulaFilter, summarizeByFormula, describeLots } =
+    window.MaxenceListings;
 
   function computeSearchBudget(mode, negoPct) {
     return window.MaxenceSearch.computeSearchBudget(state.data ? state.data.envelopes : [], mode, negoPct);
@@ -1935,6 +1940,15 @@
     }
     if (state.searchPreset === 'm15_sud') {
       return allOps.filter((o) => o.station.lines.includes('M15 Sud')).slice(0, 8);
+    }
+    if (state.searchPreset === 'm15_est') {
+      return allOps.filter((o) => o.station.lines.includes('M15 Est'));
+    }
+    if (state.searchPreset === 'm14') {
+      return allOps.filter((o) => o.station.lines.includes('M14'));
+    }
+    if (state.searchPreset === 'rer_cd') {
+      return allOps.filter((o) => o.station.lines.some((l) => l === 'RER C' || l === 'RER D'));
     }
     if (state.searchPreset === 'custom') {
       if (!state.searchCustomStationIds.length) {
@@ -2510,7 +2524,7 @@
     $('#search-station-cards').innerHTML = ops
       .map((op) => {
         const st = op.station;
-        const hasTva55 = st.has_anru_tva55_or_brs && st.department !== '75';
+        const hasTva55 = Boolean(st.has_anru_tva55_or_brs);
         return `
           <article class="station-search-card">
             <div class="station-search-head">
@@ -2639,11 +2653,159 @@
     return `<span class="tag tag-neutral">${compact ? esc(txt) : `État : ${esc(txt)}`}</span>`;
   }
 
+  /* ---------- Onglet Annonces : formule de chaque bien et plafond de cette formule (ui/listings.js) ---------- */
+  const LISTING_FILTER_FOR_KIND = { neuf_brs: 'brs', neuf_vefa: 'neuf_vefa', neuf_tva55: 'neuf_tva55', ancien_primo: 'ancien' };
+  const LISTING_LEVEL_META = {
+    under_envelope: { cls: 'tag-ok', label: 'Sous l’enveloppe', lot: 'Sous l’enveloppe' },
+    nego: { cls: 'tag-warn', label: 'Après négociation', lot: 'Après négo.' },
+    over: { cls: 'tag-danger', label: 'Au-delà du plafond', lot: 'Au-delà' },
+    ineligible: { cls: 'tag-danger', label: 'Formule non éligible', lot: 'Non éligible' },
+    unknown: { cls: 'tag-neutral', label: 'Prix inconnu', lot: '—' },
+  };
+
+  /** Plafonds de chaque formule : ceux de l'onglet Rechercher (enveloppe LBP + marge de négociation). */
+  function listingsBudget() {
+    return computeSearchBudget('all', state.searchNegoPct);
+  }
+
+  function listingCapTitle(a, budget) {
+    if (!a.eligible) return `${a.label} : ${a.reason || 'non éligible avec votre profil'}`;
+    return `Plafond ${a.short} : ${fmtEur(a.ceiling)} (enveloppe LBP ${fmtEur(a.base)} + ${budget.negoPct} % de négociation)`;
+  }
+
+  function listingCapTag(a, budget) {
+    const meta = LISTING_LEVEL_META[a.level] || LISTING_LEVEL_META.unknown;
+    return `<span class="tag ${meta.cls}" title="${esc(listingCapTitle(a, budget))}">${esc(meta.label)}</span>`;
+  }
+
+  function setListingsFormula(key) {
+    state.listingsFormula = LISTING_FORMULA_FILTERS[key] ? key : 'all';
+    $$('#listings-formula-filters .pill').forEach((x) =>
+      x.classList.toggle('active', x.dataset.formula === state.listingsFormula)
+    );
+    renderListings();
+  }
+
+  /** Bandeau « par formule » : BRS d'abord, puis VEFA, TVA 5,5 %, ancien. Biens écartés exclus des comptes. */
+  function renderListingsFormulaSummary(budget) {
+    const box = $('#listings-formula-summary');
+    if (!box) return;
+    const sum = summarizeByFormula(state.data.listings, budget);
+    const cards = sum.order
+      .map((kind) => {
+        const f = sum.formulas[kind];
+        const filterKey = LISTING_FILTER_FOR_KIND[kind];
+        const active = state.listingsFormula === filterKey;
+        if (!f.eligible) {
+          return `
+            <button type="button" class="formula-card lf-card is-ineligible ${active ? 'in-mode' : ''}" data-formula-card="${filterKey}" aria-pressed="${active}">
+              <div class="formula-card-head"><strong>${esc(f.short)}</strong><span class="tag tag-danger">Non éligible</span></div>
+              <div class="lf-count"><b>${f.total}</b> annonce${f.total > 1 ? 's' : ''}</div>
+              <div class="lf-sub">${esc(f.reason || 'Formule non finançable avec votre profil.')}</div>
+            </button>`;
+        }
+        const cheapest = f.cheapestUnderCeiling
+          ? `Dès <b>${fmtEur(f.cheapestUnderCeiling.price)}</b>`
+          : f.total
+            ? 'Aucune offre sous le plafond'
+            : 'Aucune annonce capturée';
+        return `
+          <button type="button" class="formula-card lf-card ${active ? 'in-mode' : ''}" data-formula-card="${filterKey}" aria-pressed="${active}">
+            <div class="formula-card-head"><strong>${esc(f.short)}</strong><span class="lf-cap" title="Enveloppe LBP ${esc(fmtEur(f.base))} + ${budget.negoPct} % de négociation">Plafond ${fmtEur(f.ceiling)}</span></div>
+            <div class="lf-count"><b>${f.underCeiling}</b> / ${f.total} sous le plafond</div>
+            <div class="lf-sub">${f.underEnvelope} sous l’enveloppe (${fmtEur(f.base)}) · ${f.financeable} finançable${f.financeable > 1 ? 's' : ''} (plan LBP)${
+              f.lotsUnderCeiling ? ` · ${f.lotsUnderCeiling} lot${f.lotsUnderCeiling > 1 ? 's' : ''} T2 sous le plafond` : ''
+            }</div>
+            <div class="lf-sub">${cheapest}${f.caveat ? ` · <span class="lf-warn">À confirmer : ${esc(f.caveat)}</span>` : ''}</div>
+          </button>`;
+      })
+      .join('');
+    const excludedN = state.data.listings.filter((l) => sum.excludedStatuses.includes(l.status)).length;
+    box.innerHTML = `
+      <div class="formula-grid">${cards}</div>
+      <p class="formula-strip-note">
+        <b>BRS</b> : ${sum.brs.underCeiling} / ${sum.brs.total} sous le plafond · <b>Hors BRS</b> : ${sum.horsBrs.underCeiling} / ${sum.horsBrs.total}.
+        Chaque bien est comparé au plafond de sa formule : enveloppe La Banque Postale + ${budget.negoPct} % de négociation (réglage de l’onglet « Rechercher »). Un programme compte dès qu’un de ses lots T2 passe sous le plafond.${
+          excludedN ? ` ${excludedN} annonce${excludedN > 1 ? 's' : ''} écartée${excludedN > 1 ? 's' : ''} non comptée${excludedN > 1 ? 's' : ''}.` : ''
+        }
+      </p>`;
+    box.querySelectorAll('[data-formula-card]').forEach((el) =>
+      el.addEventListener('click', () => {
+        const key = el.dataset.formulaCard;
+        setListingsFormula(state.listingsFormula === key ? 'all' : key);
+      })
+    );
+  }
+
+  /** Lots T2 d'un programme : prix, surface, €/m², position face au plafond et plan de financement de chaque lot. */
+  function renderListingLotsSection(l, budget) {
+    const a = assessListing(l, budget);
+    const capLine = a.eligible
+      ? `Plafond ${esc(a.label)} : <strong>${fmtEur(a.ceiling)}</strong> (enveloppe LBP ${fmtEur(a.base)} + ${budget.negoPct} % de négociation)`
+      : `<strong>${esc(a.label)}</strong> : ${esc(a.reason || 'formule non éligible avec votre profil.')}`;
+    const lots = describeLots(l, budget);
+    if (!lots.length) {
+      return `<div class="formula-cap-line">${capLine} → ${listingCapTag(a, budget)}</div>`;
+    }
+    const listingPrice = Number(l.price);
+    const prorated = lots.some((x) => x.financing && x.financing.charges_prorated);
+    const rows = lots
+      .map((x, i) => {
+        const meta = LISTING_LEVEL_META[x.level] || LISTING_LEVEL_META.unknown;
+        const fin = x.financing;
+        const finCell = !fin
+          ? '—'
+          : `${
+              fin.financeable
+                ? '<span class="tag tag-ok">Finançable</span>'
+                : `<span class="tag tag-danger" title="${esc(fin.budget_ok ? 'Taux d’endettement, reste à vivre ou usure hors normes' : 'Coût total au-delà de votre capacité d’achat')}">Non finançable</span>`
+            }<div class="lots-fin">${fmtEur(fin.monthly_credit_with_insurance)}/mois · ${fmtPct(fin.debt_ratio_pct)}</div>`;
+        const isListingLot = x.price === listingPrice;
+        const sub = [x.surface_m2 != null ? fmtM2(x.surface_m2) : null, x.floor ? `ét. ${esc(x.floor)}` : null]
+          .filter(Boolean)
+          .join(' · ');
+        return `
+          <tr class="${isListingLot ? 'is-listing-lot' : ''}">
+            <td><b>${x.reference ? `Lot ${esc(x.reference)}` : `Lot ${i + 1}`}</b>${
+              isListingLot ? ' <span class="lots-pin" title="Prix et surface affichés pour l’annonce">annonce</span>' : ''
+            }${sub ? `<div class="lots-sub">${sub}</div>` : ''}</td>
+            <td class="num"><strong>${fmtEur(x.price)}</strong>${
+              x.price_per_m2 != null ? `<div class="lots-sub">${fmtEur(x.price_per_m2)}/m²</div>` : ''
+            }</td>
+            <td><span class="tag ${meta.cls}">${esc(meta.lot)}</span></td>
+            <td>${finCell}</td>
+          </tr>`;
+      })
+      .join('');
+    return `
+      <div class="detail-section lots-section">
+        <h3>Lots T2 du programme (${lots.length})</h3>
+        <p class="lots-cap">${capLine} · <b>${a.offersUnderCeiling}</b> lot${a.offersUnderCeiling > 1 ? 's' : ''} sous le plafond, <b>${a.financeableLots}</b> finançable${a.financeableLots > 1 ? 's' : ''} d’après le plan LBP complet.</p>
+        <div class="lots-table-wrap">
+          <table class="lots-table">
+            <thead><tr><th>Lot · surface · étage</th><th class="num">Prix · €/m²</th><th>Plafond</th><th title="Crédit + assurance par mois · taux d’endettement HCSF">Plan LBP</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <p class="lots-note">Chaque lot est évalué avec la formule et le profil de l’annonce, à son propre prix.${
+          prorated ? ' Charges, taxe foncière et redevance BRS de l’annonce rapportées à la surface de chaque lot.' : ''
+        } L’annonce affiche le lot le moins cher.</p>
+      </div>`;
+  }
+
   function renderListings({ preserveForms = false } = {}) {
     if (!state.data) return;
+    const budget = listingsBudget();
+    renderListingsFormulaSummary(budget);
     let items = state.data.listings;
     if (state.listingsFilter !== 'all') {
       items = items.filter((l) => l.status === state.listingsFilter);
+    }
+    if (state.listingsFormula !== 'all') {
+      items = items.filter((l) => matchesFormulaFilter(l, state.listingsFormula));
+    }
+    if (state.listingsUnderCap) {
+      items = items.filter((l) => isUnderCeiling(assessListing(l, budget)));
     }
     if (state.listingsSearch.trim()) {
       const q = state.listingsSearch.trim().toLowerCase();
@@ -2655,7 +2817,25 @@
     const listEl = $('#listings-list');
     if (!items.length) {
       state.lastDetailRenderKey = null;
-      listEl.innerHTML = `
+      const filtered =
+        state.data.listings.length > 0 &&
+        (state.listingsFormula !== 'all' || state.listingsUnderCap || state.listingsFilter !== 'all' || state.listingsSearch.trim());
+      listEl.innerHTML = filtered
+        ? `
+        <div class="panel empty-state">
+          <h3>Aucune annonce pour ces filtres</h3>
+          <p>${esc(
+            [
+              state.listingsFormula !== 'all' ? `Formule : ${LISTING_FORMULA_FILTERS[state.listingsFormula]?.label || state.listingsFormula}` : '',
+              state.listingsUnderCap ? 'sous votre plafond uniquement' : '',
+              state.listingsFilter !== 'all' ? `statut : ${state.listingsFilter}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          )}. Élargissez les filtres ou lancez une recherche depuis l'onglet « Rechercher ».</p>
+        </div>
+      `
+        : `
         <div class="panel empty-state">
           <h3>Aucune annonce dans cette vue</h3>
           <p>Capturez des biens via l'extension Web Chrome ou cliquez sur <strong>« Importer un exemple »</strong>.</p>
@@ -2687,6 +2867,10 @@
           l.property_condition && conditionPenaltyLevel(l.property_condition) > 0
             ? conditionBadge(l.property_condition, { compact: true })
             : '';
+        const capInfo = assessListing(l, budget);
+        const lotsTag = capInfo.hasLots
+          ? `<span class="tag tag-info" title="Lots T2 capturés sur la fiche du programme">${capInfo.offers} lot${capInfo.offers > 1 ? 's' : ''} T2 · ${capInfo.offersUnderCeiling} sous plafond</span>`
+          : '';
         return `
           <div class="listing-item ${selected ? 'selected' : ''}" data-select-listing="${esc(l.id)}">
             <div style="display:flex;gap:11px;align-items:center;">
@@ -2701,6 +2885,8 @@
                 <div class="row-meta" style="margin-top:4px;">
                   ${confidenceBadge(l.geo.confidence)}
                   <span class="tag tag-neutral">${esc(propertyTypeLabel(l.property_type))}</span>
+                  ${listingCapTag(capInfo, budget)}
+                  ${lotsTag}
                   ${l.delivery_date ? `<span class="tag tag-info">Liv. ${esc(l.delivery_date)}</span>` : ''}
                   ${condMalusTag}
                   ${priceDrop ? `<span class="tag tag-ok">Baisse de prix</span>` : ''}
@@ -2722,7 +2908,7 @@
 
     const active = items.find((l) => l.id === state.selectedListingId);
     if (active) {
-      const detailKey = `${active.id}|${active.updated_at || ''}|${active.price}|${active.status}|${active.property_condition || ''}|${active.delivery_date || ''}|${(active.eligibility_tags || []).join(',')}`;
+      const detailKey = `${active.id}|${active.updated_at || ''}|${active.price}|${active.status}|${active.property_condition || ''}|${active.delivery_date || ''}|${(active.eligibility_tags || []).join(',')}|${(active.lots || []).length}|${budget.negoPct}|${budget.formulas[assessListing(active, budget).kind].ceiling}`;
       if (preserveForms && (isEditingForm('#patch-listing-form') || isEditingForm('#resolve-address-form'))) {
         return;
       }
@@ -2823,6 +3009,8 @@
           <button class="btn btn-danger btn-sm" id="btn-del-listing">Supprimer</button>
         </div>
       </div>
+
+      ${renderListingLotsSection(l, listingsBudget())}
 
       ${
         needsAddressConfirm
@@ -4029,6 +4217,13 @@
         renderListings();
       })
     );
+    $$('#listings-formula-filters .pill').forEach((p) =>
+      p.addEventListener('click', () => setListingsFormula(p.dataset.formula))
+    );
+    $('#listings-under-cap').addEventListener('change', (e) => {
+      state.listingsUnderCap = Boolean(e.target.checked);
+      renderListings();
+    });
     $('#listings-search').addEventListener('input', (e) => {
       state.listingsSearch = e.target.value;
       clearTimeout(state.listingsSearchTimer);

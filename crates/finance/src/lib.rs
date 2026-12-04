@@ -6,8 +6,8 @@ pub mod vefa;
 
 use maxence_immo_domain::{
     fr_num, AgeBracket, Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope,
-    GuaranteeType, Listing, LoanLineSummary, PaymentStep, PropertyFinancingPlan, PropertyType,
-    YearlyAmortizationPoint,
+    GuaranteeType, Listing, ListingLot, LoanLineSummary, LotFinancingSummary, PaymentStep,
+    PropertyFinancingPlan, PropertyType, YearlyAmortizationPoint,
 };
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -2057,6 +2057,55 @@ pub fn compute_all_envelopes(
     ]
 }
 
+/// Financement d'un lot d'un programme : même moteur que l'annonce, au prix et à la surface du lot.
+///
+/// Les charges de copropriété, la taxe foncière et la redevance BRS publiées pour l'annonce (celles du lot le moins
+/// cher) sont rapportées à la surface du lot ; absentes, le moteur les estime comme pour l'annonce.
+pub fn compute_lot_financing(
+    profile: &BorrowerProfile,
+    baremes: &Baremes2026,
+    listing: &Listing,
+    lot: &ListingLot,
+) -> LotFinancingSummary {
+    let mut synth = listing.clone();
+    synth.lots = Vec::new();
+    let ratio = if listing.surface_m2 > 0.0 && lot.surface_m2 > 0.0 {
+        lot.surface_m2 / listing.surface_m2
+    } else {
+        1.0
+    };
+    let same_surface = (ratio - 1.0).abs() < 1e-9;
+    let ratio_dec = Decimal::from_f64_retain(ratio).unwrap_or(Decimal::ONE);
+    let prorate = |v: Option<Decimal>| -> Option<Decimal> {
+        if same_surface {
+            v
+        } else {
+            v.map(|x| round2(x * ratio_dec))
+        }
+    };
+    let charges_prorated = !same_surface
+        && (listing.monthly_copro_charges.is_some()
+            || listing.annual_property_tax.is_some()
+            || listing.monthly_brs_fee.is_some());
+    synth.price = lot.price;
+    synth.surface_m2 = lot.surface_m2;
+    synth.monthly_copro_charges = prorate(listing.monthly_copro_charges);
+    synth.annual_property_tax = prorate(listing.annual_property_tax);
+    synth.monthly_brs_fee = prorate(listing.monthly_brs_fee);
+    let plan = compute_property_plan(profile, baremes, &synth);
+    LotFinancingSummary {
+        envelope_kind: plan.envelope_kind,
+        financeable: plan.financeable,
+        budget_ok: plan.budget_ok,
+        total_project_cost: plan.total_project_cost,
+        monthly_credit_with_insurance: plan.monthly_credit_with_insurance,
+        total_monthly_housing_cost: plan.total_monthly_housing_cost,
+        debt_ratio_pct: plan.debt_ratio_pct,
+        reste_a_vivre: plan.reste_a_vivre,
+        charges_prorated,
+    }
+}
+
 /// Calcule le plan de financement La Banque Postale dédié à un bien spécifique.
 pub fn compute_property_plan(
     profile: &BorrowerProfile,
@@ -2627,6 +2676,7 @@ mod tests {
 
         let now = Utc::now();
         let mut listing = Listing {
+            lots: Vec::new(),
             id: "brs-1".to_string(),
             fingerprint: "fp".to_string(),
             title: "T3 BRS 55 m²".to_string(),
@@ -2871,6 +2921,7 @@ mod tests {
 
         let now = Utc::now();
         let listing = Listing {
+            lots: Vec::new(),
             id: "cash-1".to_string(),
             fingerprint: "fp".to_string(),
             title: "T2 Comptant".to_string(),
@@ -2985,6 +3036,7 @@ mod tests {
         use maxence_immo_domain::{AddressConfidence, GeoResolution, ListingScore, ListingStatus};
         let now = Utc::now();
         Listing {
+            lots: Vec::new(),
             id: "test".to_string(),
             fingerprint: "fp".to_string(),
             title: "Test".to_string(),
@@ -3613,5 +3665,113 @@ mod tests {
         assert_eq!(g.upfront, dec!(2660.00));
         // Restitution prudente : 65 % du FMG (2 010 €) = 1 306,50 €
         assert_eq!(g.estimated_refund, dec!(1306.50));
+    }
+
+    #[test]
+    fn each_lot_of_a_programme_is_financed_at_its_own_price_and_surface() {
+        let profile = BorrowerProfile::default();
+        let baremes = Baremes2026::default();
+        let mut listing = test_listing(dec!(176900), 43.9, PropertyType::NeufBrs);
+        listing.monthly_brs_fee = Some(dec!(87.80));
+        let cheapest = ListingLot {
+            reference: Some("A03".to_string()),
+            rooms: Some(2),
+            price: dec!(176900),
+            surface_m2: 43.9,
+            floor: None,
+            financing: None,
+        };
+        let bigger = ListingLot {
+            reference: Some("B12".to_string()),
+            rooms: Some(2),
+            price: dec!(198000),
+            surface_m2: 52.68,
+            floor: Some("2".to_string()),
+            financing: None,
+        };
+        // Lot identique à l'annonce : exactement le plan de l'annonce, sans prorata
+        let plan = compute_property_plan(&profile, &baremes, &listing);
+        let same = compute_lot_financing(&profile, &baremes, &listing, &cheapest);
+        assert_eq!(same.envelope_kind, EnvelopeKind::NeufBrs);
+        assert_eq!(same.financeable, plan.financeable);
+        assert_eq!(same.total_project_cost, plan.total_project_cost);
+        assert_eq!(
+            same.monthly_credit_with_insurance,
+            plan.monthly_credit_with_insurance
+        );
+        assert!(!same.charges_prorated);
+        // Lot plus cher et plus grand : coût et mensualité plus élevés, redevance BRS rapportée à sa surface (× 1,2)
+        let big = compute_lot_financing(&profile, &baremes, &listing, &bigger);
+        assert!(big.charges_prorated);
+        assert!(big.total_project_cost > same.total_project_cost);
+        assert!(big.monthly_credit_with_insurance > same.monthly_credit_with_insurance);
+        let mut manual = listing.clone();
+        manual.price = dec!(198000);
+        manual.surface_m2 = 52.68;
+        manual.monthly_brs_fee = Some(round2(
+            dec!(87.80) * Decimal::from_f64_retain(52.68 / 43.9).unwrap(),
+        ));
+        let expected = compute_property_plan(&profile, &baremes, &manual);
+        assert_eq!(
+            big.total_monthly_housing_cost,
+            expected.total_monthly_housing_cost
+        );
+        assert_eq!(big.debt_ratio_pct, expected.debt_ratio_pct);
+        assert_eq!(big.financeable, expected.financeable);
+        assert_eq!(big.budget_ok, expected.budget_ok);
+    }
+
+    /// Les tests JavaScript de la recherche et des annonces (scripts/tests/search.test.mjs, listings.test.mjs)
+    /// travaillent sur une copie figée des enveloppes du profil par défaut. Cette copie doit rester celle que le
+    /// moteur calcule réellement, sinon les plafonds testés côté interface ne seraient plus ceux de l'application.
+    #[test]
+    fn js_search_fixture_matches_the_engine_envelopes() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/search-envelopes.json"
+        ))
+        .expect("fixture JSON valide");
+        let expected = fixture["envelopes"].as_array().expect("tableau envelopes");
+        let actual = serde_json::to_value(compute_all_envelopes(
+            &BorrowerProfile::default(),
+            &Baremes2026::default(),
+        ))
+        .expect("enveloppes sérialisables");
+        let actual = actual.as_array().expect("tableau d'enveloppes");
+        assert_eq!(actual.len(), expected.len(), "nombre de formules");
+        let num = |v: &serde_json::Value| -> f64 {
+            match v {
+                serde_json::Value::Number(n) => n.as_f64().unwrap(),
+                serde_json::Value::String(s) => s.parse().unwrap(),
+                other => panic!("valeur numérique attendue, reçu {other}"),
+            }
+        };
+        for exp in expected {
+            let kind = exp["kind"].as_str().unwrap();
+            let got = actual
+                .iter()
+                .find(|e| e["kind"] == exp["kind"])
+                .unwrap_or_else(|| panic!("formule {kind} absente du moteur"));
+            assert_eq!(got["eligible"], exp["eligible"], "{kind} : eligible");
+            assert_eq!(
+                got["ineligibility_reason"], exp["ineligibility_reason"],
+                "{kind} : ineligibility_reason"
+            );
+            assert_eq!(
+                got["ptz_tranche"], exp["ptz_tranche"],
+                "{kind} : ptz_tranche"
+            );
+            for field in [
+                "max_purchase_price",
+                "notary_fees",
+                "ptz_amount",
+                "estimated_brs_fee",
+            ] {
+                let (g, e) = (num(&got[field]), num(&exp[field]));
+                assert!(
+                    (g - e).abs() < 0.005,
+                    "{kind} : {field} = {g} dans le moteur, {e} dans la fixture JS — régénérer scripts/tests/fixtures/search-envelopes.json"
+                );
+            }
+        }
     }
 }

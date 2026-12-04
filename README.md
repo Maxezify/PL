@@ -47,10 +47,11 @@ Application de bureau Windows native (Rust + Tauri v2) et extension Web Chrome (
 # Lancer tous les tests unitaires Rust (finance, géo, stockage/backup)
 cargo test --workspace
 
-# Tests de la collecte de l'extension Chrome (liens, pagination, filtre T2, fiches SeLoger Neuf)
-node --test extension/tests/crawl.test.mjs
+# Tests de la collecte de l'extension Chrome (liens, pagination, filtre T2, fiches SeLoger Neuf, blocs « à proximité »
+# et annonces sponsorisées ; les tests navigateur demandent Playwright et sont ignorés sans lui)
+node --test extension/tests/*.test.mjs
 
-# Tests de l'interface (feuille de route, comparateur de banques, simulateur VEFA…)
+# Tests de l'interface (plafonds par formule, classement des annonces, feuille de route, banques, simulateur VEFA…)
 node --test scripts/tests/*.test.mjs
 
 # Lancer le serveur local en mode standalone (http://127.0.0.1:8787)
@@ -63,6 +64,7 @@ Le rapport d'audit du 30/11/2026 et le suivi des corrections (v0.4.0) sont dans 
 Le simulateur d'achat sur plan (VEFA) et les gares RER C / RER D (v0.8.0) sont audités dans [`docs/AUDIT-2026-12-03-vefa-gares.md`](docs/AUDIT-2026-12-03-vefa-gares.md) : règles appliquées et leurs sources, calculs refaits à la main, points restant à vérifier.
 Le contre-audit du simulateur VEFA (v0.8.1) est dans [`docs/AUDIT-2026-12-03-vefa-contre-audit.md`](docs/AUDIT-2026-12-03-vefa-contre-audit.md) : défauts corrigés, règles confirmées, points auparavant bloqués et ce qui reste à vérifier.
 La recherche par formule (v0.8.2) est décrite dans [`docs/RECHERCHE-2026-12-03-plafonds-par-formule.md`](docs/RECHERCHE-2026-12-03-plafonds-par-formule.md) : plafond de prix propre à l'ancien, à la VEFA + PTZ, à la TVA 5,5 % et au BRS, bouton « Tout le neuf », contrôle de chaque bien pendant la collecte.
+L'audit de la recherche et de la collecte (v0.8.3) est dans [`docs/RECHERCHE-2026-12-04-audit-collecte-annonces.md`](docs/RECHERCHE-2026-12-04-audit-collecte-annonces.md) : causes des captures hors formule et leurs corrections, blocs « à proximité » et annonces sponsorisées ignorés, classement BRS / hors BRS des annonces sous le plafond de chaque formule, lots T2 d'un programme.
 Les frais de garantie Crédit Logement sont des **estimations** paramétrables dans l'onglet *Sauvegarde & Barèmes* : remplacez-les par les montants de votre offre de prêt.
 
 ## Signature des mises à jour
