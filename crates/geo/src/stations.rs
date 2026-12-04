@@ -1,5 +1,5 @@
 use crate::dvf_stats::dvf_stats_for_station;
-use maxence_immo_domain::{CoordWgs84, FloodRiskLevel, Station, StationHorizon};
+use maxence_immo_domain::{CoordWgs84, FloodRiskLevel, PortalLocality, Station, StationHorizon};
 use rust_decimal::Decimal;
 
 struct RawStation {
@@ -1163,6 +1163,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
                 commune: r.commune.to_string(),
                 commune_slug: commune_slug.to_string(),
                 seloger_location_ids: seloger_ids.iter().map(|s| s.to_string()).collect(),
+                logic_immo_localities: logic_immo_localities_for(seloger_ids),
                 department: r.dept.to_string(),
                 postal_code: r.cp.to_string(),
                 coord: CoordWgs84 {
@@ -1213,6 +1214,73 @@ fn vigilance_note_for_station(station_id: &str) -> &'static str {
 
 /// Identifiants officiels SeLoger (plateforme AVIV AD08FR / AD09FR) et slugs Bien'ici / SeLoger Neuf
 /// vérifiés pour chacune des 63 gares de l'Est & du Sud parisien.
+/// Identifiants de localité Logic-Immo Neuf (`neuf.logic-immo.com/recherche?localites=<id>`) des communes couvertes par
+/// la recherche, indexés par le code AVIV de la commune (le même que SeLoger : AD08FR…). Relevés un par un sur le site
+/// le 4 décembre 2026 (la recherche Logic-Immo propose la commune, l'adresse de la page de résultats donne l'identifiant).
+/// Saint-Maur-des-Fossés, commune à deux codes postaux, a un identifiant de niveau 99. Paris n'est pas couvert :
+/// les arrondissements des portes de Paris restent cherchés sur SeLoger Neuf.
+pub const LOGIC_IMMO_LOCALITIES: &[(&str, &str, &str)] = &[
+    // Val-de-Marne (94)
+    ("AD08FR36676", "Alfortville", "436_2"),
+    ("AD08FR36678", "Boissy-Saint-Léger", "3940_2"),
+    ("AD08FR36680", "Bry-sur-Marne", "5068_2"),
+    ("AD08FR36682", "Champigny-sur-Marne", "6493_2"),
+    ("AD08FR36683", "Charenton-le-Pont", "6686_2"),
+    ("AD08FR36685", "Chevilly-Larue", "7387_2"),
+    ("AD08FR36686", "Choisy-le-Roi", "7497_2"),
+    ("AD08FR36687", "Créteil", "8802_2"),
+    ("AD08FR36688", "Fontenay-sous-Bois", "11413_2"),
+    ("AD08FR36690", "Gentilly", "12229_2"),
+    ("AD08FR36692", "Ivry-sur-Seine", "14052_2"),
+    ("AD08FR36693", "Joinville-le-Pont", "14203_2"),
+    ("AD08FR36691", "L'Haÿ-les-Roses", "17982_2"),
+    ("AD08FR36694", "Le Kremlin-Bicêtre", "16866_2"),
+    ("AD08FR36704", "Le Perreux-sur-Marne", "17058_2"),
+    ("AD08FR36696", "Maisons-Alfort", "19093_2"),
+    ("AD08FR36699", "Nogent-sur-Marne", "22616_2"),
+    ("AD08FR36708", "Saint-Mandé", "28901_2"),
+    ("AD08FR36709", "Saint-Maur-des-Fossés", "348_99"),
+    ("AD08FR36712", "Sucy-en-Brie", "32342_2"),
+    ("AD08FR36713", "Thiais", "32775_2"),
+    ("AD08FR36716", "Villejuif", "35046_2"),
+    ("AD08FR36719", "Villiers-sur-Marne", "35401_2"),
+    ("AD08FR36720", "Vincennes", "35460_2"),
+    ("AD08FR36721", "Vitry-sur-Seine", "35588_2"),
+    // Seine-Saint-Denis (93)
+    ("AD08FR36651", "Les Lilas", "17679_2"),
+    ("AD08FR36654", "Montreuil", "21595_2"),
+    ("AD08FR36655", "Neuilly-Plaisance", "22392_2"),
+    ("AD08FR36657", "Noisy-le-Grand", "22653_2"),
+    ("AD08FR36658", "Noisy-le-Sec", "22655_2"),
+    ("AD08FR36664", "Romainville", "26175_2"),
+    ("AD08FR36665", "Rosny-sous-Bois", "26316_2"),
+    // Seine-et-Marne (77)
+    ("AD08FR31903", "Bussy-Saint-Georges", "5251_2"),
+    ("AD08FR31926", "Champs-sur-Marne", "6531_2"),
+    ("AD08FR31952", "Chessy", "7350_2"),
+    ("AD08FR32096", "Lognes", "18356_2"),
+    ("AD08FR32174", "Noisiel", "22651_2"),
+    ("AD08FR32281", "Serris", "31751_2"),
+    ("AD08FR32300", "Torcy", "33052_2"),
+];
+
+/// Localités Logic-Immo Neuf des communes d'une gare, dans l'ordre de ses codes AVIV (arrondissements de Paris
+/// ignorés).
+fn logic_immo_localities_for(seloger_ids: &[&str]) -> Vec<PortalLocality> {
+    let mut out: Vec<PortalLocality> = Vec::new();
+    for code in seloger_ids {
+        if let Some((_, commune, id)) = LOGIC_IMMO_LOCALITIES.iter().find(|(c, _, _)| c == code) {
+            if !out.iter().any(|o| o.id == *id) {
+                out.push(PortalLocality {
+                    id: id.to_string(),
+                    commune: commune.to_string(),
+                });
+            }
+        }
+    }
+    out
+}
+
 fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'static str]) {
     match station_id {
         // Pôles d'interconnexion RER A + GPE
@@ -1513,5 +1581,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn logic_immo_localities_cover_every_suburban_commune_of_the_search() {
+        // Format relevé sur le site : <nombre>_<niveau> (2 = commune ; 99 pour Saint-Maur-des-Fossés)
+        for (code, commune, id) in LOGIC_IMMO_LOCALITIES {
+            let (num, level) = id.split_once('_').expect("format <id>_<niveau>");
+            assert!(
+                !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()),
+                "{} : {}",
+                commune,
+                id
+            );
+            assert!(level == "2" || level == "99", "{} : {}", commune, id);
+            assert!(code.starts_with("AD08FR"), "{} : {}", commune, code);
+        }
+        // Pas de doublon (ni code AVIV, ni identifiant Logic-Immo)
+        let mut codes: Vec<&str> = LOGIC_IMMO_LOCALITIES.iter().map(|(c, _, _)| *c).collect();
+        let mut ids: Vec<&str> = LOGIC_IMMO_LOCALITIES.iter().map(|(_, _, i)| *i).collect();
+        codes.sort();
+        codes.dedup();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(codes.len(), LOGIC_IMMO_LOCALITIES.len());
+        assert_eq!(ids.len(), LOGIC_IMMO_LOCALITIES.len());
+        // Villiers-sur-Marne : identifiant confirmé indépendamment (35401_2)
+        assert!(LOGIC_IMMO_LOCALITIES.contains(&("AD08FR36719", "Villiers-sur-Marne", "35401_2")));
+
+        let stations = default_east_paris_stations();
+        // Chaque commune hors Paris d'une gare a son identifiant Logic-Immo, et chaque identifiant sert à une gare.
+        for st in &stations {
+            for code in st
+                .seloger_location_ids
+                .iter()
+                .filter(|c| c.starts_with("AD08"))
+            {
+                assert!(
+                    LOGIC_IMMO_LOCALITIES.iter().any(|(c, _, _)| c == code),
+                    "{} : commune {} sans identifiant Logic-Immo",
+                    st.id,
+                    code
+                );
+            }
+            assert!(
+                !st.logic_immo_localities.is_empty(),
+                "{} sans localité Logic-Immo",
+                st.id
+            );
+        }
+        for (code, commune, _) in LOGIC_IMMO_LOCALITIES {
+            assert!(
+                stations
+                    .iter()
+                    .any(|s| s.seloger_location_ids.iter().any(|c| c == code)),
+                "{} n'est la commune d'aucune gare",
+                commune
+            );
+        }
+        // Exemples : pôle Villiers – Champigny – Bry (3 communes, dans l'ordre), porte de Vincennes (Saint-Mandé seul)
+        let by_id = |id: &str| stations.iter().find(|s| s.id == id).expect("gare");
+        let ids = |id: &str| -> Vec<String> {
+            by_id(id)
+                .logic_immo_localities
+                .iter()
+                .map(|l| format!("{}={}", l.commune, l.id))
+                .collect()
+        };
+        assert_eq!(
+            ids("villiers-champigny-bry"),
+            vec![
+                "Villiers-sur-Marne=35401_2",
+                "Champigny-sur-Marne=6493_2",
+                "Bry-sur-Marne=5068_2"
+            ]
+        );
+        assert_eq!(ids("porte-de-vincennes"), vec!["Saint-Mandé=28901_2"]);
+        assert_eq!(
+            ids("le-parc-de-saint-maur"),
+            vec!["Saint-Maur-des-Fossés=348_99"]
+        );
     }
 }

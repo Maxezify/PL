@@ -1798,7 +1798,7 @@
       <div class="section-label">Note PPRI / Inondation</div>
       <p style="font-size:12.5px;color:var(--ink-secondary);margin:0 0 12px;">${esc(st.flood_note)}</p>
 
-      ${renderInspectorSearchBox()}
+      ${renderInspectorSearchBox(st)}
 
       <button class="btn btn-secondary btn-sm" id="btn-back-stations">← Retour à la liste des gares</button>
     `;
@@ -1824,7 +1824,6 @@
     const ictx = inspectorSearchContext();
     const inspUrls = {
       seloger: [buildSelogerUrl([op], ictx.ancienPrice, inspMinM2), `SeLoger Ancien (${st.name})`, 'ancien'],
-      leboncoin: [buildLeboncoinUrl([op], ictx.mixedPrice, inspMinM2, ictx.mode), `Leboncoin 1 km (${st.name})`, ictx.budget.buyType],
       bienici: [buildBieniciUrl(st, ictx.mixedPrice, inspMinM2, ictx.mode), `Bien'ici (${st.name})`, ictx.budget.buyType],
       selogerneuf: [
         buildSelogerNeufUrl([op], ictx.neufPrice, inspMinM2),
@@ -1838,6 +1837,13 @@
         if (entry) launchSearchUrl(entry[0], entry[1], entry[2]);
       });
     });
+    // Logic-Immo Neuf : une recherche par commune de la gare, ouverte dans le navigateur (pas de collecte assistée)
+    $$('[data-inspector-logic]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const url = buildLogicImmoNeufUrl(btn.dataset.inspectorLogic, ictx.neufPrice);
+        if (url) openPortalUrl(url, `Logic-Immo Neuf (${btn.dataset.inspectorLogicCommune || ''})`);
+      })
+    );
 
     if (prevOp) {
       $('#btn-prev-station').addEventListener('click', () => {
@@ -1861,7 +1867,7 @@
     });
   }
 
-  /* ==================== VUE 2B : RECHERCHES PORTAILS (SELOGER, LEBONCOIN, BIEN'ICI) ==================== */
+  /* ==================== VUE 2B : RECHERCHES PORTAILS (SELOGER, SELOGER NEUF, LOGIC-IMMO NEUF, BIEN'ICI) ==================== */
   /** Plafonds des liens de l'inspecteur de gare, d'après la formule choisie dans l'onglet Recherche. */
   function inspectorSearchContext() {
     const budget = computeSearchBudget(state.searchMode, state.searchNegoPct);
@@ -1881,12 +1887,12 @@
     };
   }
 
-  function renderInspectorSearchBox() {
+  function renderInspectorSearchBox(st) {
     const c = inspectorSearchContext();
     const icon = state.searchLaunchMode === 'auto' ? ' ⚡' : ' ↗';
     const minM2 = Math.round(state.data.profile.min_surface_m2);
     const dis = (price) => (price > 0 ? '' : ' disabled');
-    const typeLbc = c.mode === 'ancien' ? 'Ancien · 1 km' : c.isNeuf ? 'Neuf · 1 km' : '1 km GPS';
+    const logicLocs = window.MaxenceSearch.logicImmoLocalitiesOf(st ? [st] : []);
     const typeBienici = c.mode === 'ancien' ? 'Ancien' : c.isNeuf ? 'Neuf' : 'T2';
     return `
       <div class="inspector-search-box">
@@ -1894,7 +1900,12 @@
         ${c.budget.blocked ? `<p class="formula-strip-note warn" style="margin:0 0 8px;">${esc(c.budget.blockedReason)}</p>` : ''}
         <div class="portal-btn-grid">
           <button class="btn-portal primary" data-inspector-portal="seloger"${dis(c.ancienPrice)}><span>SeLoger (Ancien)</span><small>${searchCeilingTag(c.ancienPrice)}${icon}</small></button>
-          <button class="btn-portal" data-inspector-portal="leboncoin"${dis(c.mixedPrice)}><span>Leboncoin</span><small>${typeLbc} · ${searchCeilingTag(c.mixedPrice)}${icon}</small></button>
+          ${logicLocs
+            .map(
+              (loc) =>
+                `<button class="btn-portal" data-inspector-logic="${esc(loc.id)}" data-inspector-logic-commune="${esc(loc.commune)}"${dis(c.neufPrice)} title="Logic-Immo Neuf : programmes neufs de ${esc(loc.commune)} (ouverture dans le navigateur)"><span>Logic-Immo Neuf</span><small>${esc(loc.commune)} · ${searchCeilingTag(c.neufPrice)} ↗</small></button>`
+            )
+            .join('')}
           <button class="btn-portal" data-inspector-portal="bienici"${dis(c.mixedPrice)}><span>Bien'ici</span><small>${typeBienici} · ${searchCeilingTag(c.mixedPrice)}${icon}</small></button>
           <button class="btn-portal" data-inspector-portal="selogerneuf"${dis(c.neufPrice)}><span>SeLoger Neuf</span><small>T2 · ${esc(c.neufShort)} · ${searchCeilingTag(c.neufPrice)}${icon}</small></button>
         </div>
@@ -2023,43 +2034,9 @@
       .replace(/^-+|-+$/g, '');
   }
 
-  function resolveLeboncoinCity(st) {
-    const parts = String(st.commune || '')
-      .split('/')
-      .map((p) => p.trim())
-      .filter(Boolean);
-    const targetSlug = slugifyFrench(st.commune_slug || '');
-    let chosen = parts[0] || '';
-    if (parts.length > 1 && targetSlug) {
-      const exact = parts.find((p) => slugifyFrench(p) === targetSlug);
-      if (exact) chosen = exact;
-    }
-    if (/^paris\s+\d+/i.test(chosen) || String(st.postal_code || '').startsWith('750')) {
-      return 'Paris';
-    }
-    return chosen;
-  }
-
-  function buildLeboncoinUrl(ops, maxPrice, minM2, mode = 'all') {
-    const tokens = [];
-    const seen = new Set();
-    for (const o of ops.slice(0, 8)) {
-      const st = o.station;
-      const primaryCity = resolveLeboncoinCity(st);
-      const token = `${encodeURIComponent(primaryCity)}_${st.postal_code}__${Number(st.coord.lat).toFixed(4)}_${Number(st.coord.lon).toFixed(4)}_1000_1000`;
-      if (!seen.has(token)) {
-        seen.add(token);
-        tokens.push(token);
-      }
-    }
-    let url = `https://www.leboncoin.fr/recherche?category=9&real_estate_type=2&locations=${tokens.join(',')}&price=min-${Math.round(maxPrice)}&rooms=2-max&square=${Math.round(minM2)}-max`;
-    if (mode === 'ancien') {
-      url += '&immo_sell_type=old';
-    } else if (isNeufSearchMode(mode)) {
-      url += '&immo_sell_type=new';
-    }
-    return url;
-  }
+  // Liens Logic-Immo Neuf : construits par ui/search.js (testé par scripts/tests/search.test.mjs)
+  const { buildLogicImmoNeufUrl } = window.MaxenceSearch;
+  const logicImmoLocalitiesOf = (ops) => window.MaxenceSearch.logicImmoLocalitiesOf(ops.map((o) => o.station));
 
   function buildBieniciUrl(st, maxPrice, minM2, mode) {
     let url = `https://www.bienici.com/recherche/achat/${st.commune_slug}-${st.postal_code}/appartement/2-pieces-et-plus?prix-max=${Math.round(maxPrice)}&surface-min=${Math.round(minM2)}&tri=publication-desc`;
@@ -2168,7 +2145,7 @@
     const nego = budget.negoPct;
     const ancienF = budget.formulas.ancien_primo;
     // Prix maximum de chaque lien : un portail ancien prend le plafond Ancien, un portail neuf le plafond neuf de la
-    // recherche, un portail mixte (Leboncoin, Bien'ici) le plus haut plafond éligible de la recherche.
+    // recherche, un portail mixte (Bien'ici) le plus haut plafond éligible de la recherche.
     const ancienPrice = budget.ancienMaxPrice;
     const neufPrice = budget.neufMaxPrice;
     const mixedPrice = budget.maxPrice;
@@ -2200,7 +2177,7 @@
     const allNeufUrl = buildSelogerNeufUrl(ops, neufPrice, minM2);
 
     const selogerAncienUrl = buildSelogerUrl(ops, ancienPrice, minM2);
-    const lbcUrl = buildLeboncoinUrl(ops, mixedPrice, minM2, mode);
+    const logicLocalities = logicImmoLocalitiesOf(ops);
     const alertRecipe = buildSelogerAlertSummary(ops, budget, minM2, selogerAncienUrl);
 
     // 1. Bandeau KPI : plafond de la recherche choisie (jamais celui d'une autre formule)
@@ -2320,7 +2297,7 @@
       crawlOptsBox.style.opacity = isAutoCrawl ? '1' : '0.45';
     }
 
-    // 3. Cartes Hero : SeLoger (Ancien) ou SeLoger Neuf (formule choisie) + Leboncoin filtré
+    // 3. Cartes Hero : SeLoger (Ancien) ou SeLoger Neuf (formule choisie) + Logic-Immo Neuf (communes des gares)
     if (blocked) {
       const alternatives = Object.values(budget.formulas).filter((f) => f.eligible);
       $('#search-hero-grid').innerHTML = `
@@ -2349,13 +2326,6 @@
         btn.addEventListener('click', () => selectSearchMode(btn.dataset.formulaMode))
       );
     } else {
-      const lbcTypeTag = isAncienMode
-        ? 'Ancien uniquement (immo_sell_type=old)'
-        : isGroupNeuf
-          ? 'Tout le neuf (immo_sell_type=new)'
-          : isNeufMode
-            ? `Neuf ${SEARCH_FORMULAS[mode].short} uniquement (neuf à la source, formule triée à la collecte)`
-            : 'Ancien + Neuf';
       // Carte SeLoger Neuf en tête pour les recherches neuves (et pour « Tous » si l'ancien n'est pas finançable)
       const heroNeuf = isNeufMode || (mode === 'all' && !ancienF.eligible);
       const neufGroupLike = !NEUF_KINDS.includes(mode);
@@ -2445,36 +2415,52 @@
           </article>
         `;
 
+      const logicImmoCardHtml = `
+          <article class="search-hero-card">
+            <div class="search-hero-top">
+              <div>
+                <span class="portal-kicker logicimmo">Programmes Neufs · Logic-Immo Neuf</span>
+                <h2>Logic-Immo Neuf — ${esc(neufTitle)} (${logicLocalities.length} commune${logicLocalities.length > 1 ? 's' : ''})</h2>
+              </div>
+              <span class="tag tag-info">Un lien par commune</span>
+            </div>
+
+            <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
+              Programmes neufs (appartements et maisons, tri « sélection ») des communes de vos gares, au prix maximum de la recherche (<strong>${fmtEur(neufPrice)}</strong>). Logic-Immo n'a pas de filtre par formule ni de filtre T2 vérifié : ouvrez chaque commune, puis capturez les programmes avec l'extension ; l'application garde les lots T2, applique le plafond de <strong>leur</strong> formule et réunit un programme déjà vu sur SeLoger Neuf avec sa fiche.
+            </p>
+
+            <div class="search-criteria-tags">
+              <span class="tag tag-ok">${esc(neufFilterTag)}</span>
+              <span class="tag tag-neutral">≤ ${fmtEur(neufPrice)}</span>
+              <span class="tag tag-neutral">Lot ciblé : T2 (2 pièces)</span>
+              ${(() => {
+                const uncovered = ops.filter((o) => !logicImmoLocalitiesOf([o]).length).length;
+                return uncovered
+                  ? `<span class="tag tag-warn">${uncovered} gare${uncovered > 1 ? 's' : ''} sans commune Logic-Immo</span>`
+                  : '';
+              })()}
+            </div>
+
+            <div class="search-actions-row" style="flex-wrap:wrap;">
+              ${
+                logicLocalities.length
+                  ? logicLocalities
+                      .map(
+                        (loc) =>
+                          `<button type="button" class="btn btn-secondary btn-sm" data-logic-immo-locality="${esc(loc.id)}" data-logic-immo-commune="${esc(loc.commune)}" title="${esc(buildLogicImmoNeufUrl(loc.id, neufPrice))}">${esc(loc.commune)} ↗</button>`
+                      )
+                      .join('')
+                  : '<span style="font-size:12px;color:var(--ink-muted);">Aucune commune Logic-Immo dans les gares choisies.</span>'
+              }
+            </div>
+            <p style="margin:0;font-size:11.5px;color:var(--ink-muted);">Collecte assistée non disponible pour ce portail dans cette version : les liens s'ouvrent dans votre navigateur, même en mode collecte.</p>
+          </article>
+        `;
+
       $('#search-hero-grid').innerHTML = `
         ${showAncien || heroNeuf ? firstHeroCardHtml : ''}
 
-        <article class="search-hero-card lbc-card">
-          <div class="search-hero-top">
-            <div>
-              <span class="portal-kicker leboncoin">Précision GPS · Rayon 1 km autour des gares</span>
-              <h2>Leboncoin multi-gares (≤ ${walkLimit} min)</h2>
-            </div>
-            <span class="tag tag-warn">Cercle 1 km GPS</span>
-          </div>
-
-          <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
-            Trace un <strong>rayon exact de 1 km autour des coordonnées GPS</strong> de chaque gare sélectionnée et applique automatiquement le filtre <strong>${esc(lbcTypeTag)}</strong> côté Leboncoin ET dans l'extension.
-          </p>
-
-          <div class="search-criteria-tags">
-            <span class="tag tag-ok">${esc(lbcTypeTag)}</span>
-            <span class="tag tag-neutral">≤ ${fmtEur(mixedPrice)}</span>
-            <span class="tag tag-neutral">≥ ${minM2} m² · 2 pièces+</span>
-            <span class="tag tag-info">${Math.min(ops.length, 8)} zones GPS 1 km</span>
-          </div>
-
-          <div class="url-preview-box" title="${esc(lbcUrl)}">${esc(lbcUrl)}</div>
-
-          <div class="search-actions-row">
-            <button type="button" class="btn btn-primary" id="btn-open-lbc-hero">${isAutoCrawl ? 'Collecter sur Leboncoin ⚡' : 'Ouvrir sur Leboncoin ↗'}</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-lbc-url">Copier l'URL</button>
-          </div>
-        </article>
+        ${showNeuf ? logicImmoCardHtml : ''}
       `;
 
       if (heroNeuf) {
@@ -2500,10 +2486,12 @@
           copyToClipboard(alertRecipe, 'Fiche alerte SeLoger Ancien copiée !')
         );
       }
-      $('#btn-open-lbc-hero')?.addEventListener('click', () =>
-        launchSearchUrl(lbcUrl, `Leboncoin (${isAncienMode ? 'Ancien' : isNeufMode ? neufFormulaShort(mode) : '1 km GPS'})`, budget.buyType)
+      $$('[data-logic-immo-locality]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          const url = buildLogicImmoNeufUrl(btn.dataset.logicImmoLocality, neufPrice);
+          if (url) openPortalUrl(url, `Logic-Immo Neuf (${btn.dataset.logicImmoCommune || ''})`);
+        })
       );
-      $('#btn-copy-lbc-url')?.addEventListener('click', () => copyToClipboard(lbcUrl, 'Lien Leboncoin copié !'));
     }
 
     // 4. Cartes chirurgicales par gare sélectionnée (SeLoger Ancien vs SeLoger Neuf bien séparés)
@@ -2566,9 +2554,17 @@
                      </button>`
                   : ''
               }
-              <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="leboncoin"${dis}>
-                <span>Leboncoin</span><small>${isAncienMode ? 'Ancien · 1 km' : isNeufMode ? 'Neuf · 1 km' : '1 km GPS'} · ${searchCeilingTag(mixedPrice)}${actionIcon}</small>
-              </button>
+              ${(() => {
+                const locs = showNeuf ? logicImmoLocalitiesOf([op]) : [];
+                if (!locs.length) return '';
+                const others = locs.slice(1).map((loc) => loc.commune);
+                const tip = `Logic-Immo Neuf : programmes neufs de ${locs[0].commune} (ouverture dans le navigateur)${
+                  others.length ? `. Autres communes de la gare (${others.join(', ')}) : carte Logic-Immo Neuf ou fiche de la gare.` : ''
+                }`;
+                return `<button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="logicimmo"${dis} title="${esc(tip)}">
+                       <span>Logic-Immo Neuf</span><small>${esc(locs[0].commune)}${others.length ? ` +${others.length}` : ''} · ${searchCeilingTag(neufPrice)} ↗</small>
+                     </button>`;
+              })()}
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="bienici"${dis}>
                 <span>Bien'ici</span><small>${isNeufMode ? 'Neuf' : isAncienMode ? 'Ancien' : 'T2'} · ${searchCeilingTag(mixedPrice)}${actionIcon}</small>
               </button>
@@ -2586,8 +2582,10 @@
         const portal = btn.dataset.cardPortal;
         if (portal === 'seloger') {
           launchSearchUrl(buildSelogerUrl([op], ancienPrice, minM2), `SeLoger Ancien (${st.name})`, 'ancien');
-        } else if (portal === 'leboncoin') {
-          launchSearchUrl(buildLeboncoinUrl([op], mixedPrice, minM2, mode), `Leboncoin 1 km (${st.name})`, budget.buyType);
+        } else if (portal === 'logicimmo') {
+          const loc = logicImmoLocalitiesOf([op])[0];
+          const url = loc ? buildLogicImmoNeufUrl(loc.id, neufPrice) : null;
+          if (url) openPortalUrl(url, `Logic-Immo Neuf (${loc.commune})`);
         } else if (portal === 'bienici') {
           launchSearchUrl(buildBieniciUrl(st, mixedPrice, minM2, mode), `Bien'ici (${st.name})`, budget.buyType);
         } else if (portal === 'selogerneuf') {

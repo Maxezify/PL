@@ -975,6 +975,13 @@ pub enum FloodRiskLevel {
     EleveMarneSeine,
 }
 
+/// Commune d'un portail et son identifiant de localité (ex. Logic-Immo Neuf : Villiers-sur-Marne = « 35401_2 »).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PortalLocality {
+    pub id: String,
+    pub commune: String,
+}
+
 /// Gare du référentiel Est & Sud parisien (RER A, métros M1/M7/M8/M9/M11/M14, GPE M15 Sud / M15 Est).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Station {
@@ -985,6 +992,9 @@ pub struct Station {
     pub commune_slug: String,
     #[serde(default)]
     pub seloger_location_ids: Vec<String>,
+    /// Localités Logic-Immo Neuf (`localites=…`) des communes de la gare, commune principale d'abord (Paris non couvert).
+    #[serde(default)]
+    pub logic_immo_localities: Vec<PortalLocality>,
     pub department: String,
     pub postal_code: String,
     pub coord: CoordWgs84,

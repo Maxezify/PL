@@ -2193,6 +2193,8 @@ pub fn infer_property_type_from_text(
     // ou issu d'un portail exclusivement neuf. Sans mention explicite de neuf -> Ancien.
     let is_new_url = low_url.contains("selogerneuf")
         || low_portal.contains("seloger neuf")
+        || low_url.contains("neuf.logic-immo.com")
+        || low_portal.contains("logic-immo neuf")
         || low_url.contains("/neuf/")
         || low_url.contains("/programme-neuf")
         || low_url.contains("/programmes-neufs")
@@ -2463,6 +2465,8 @@ fn canonicalize_listing_url(raw: &str) -> String {
     let path_low = parsed.path().to_ascii_lowercase();
     if (host.contains("seloger.com") && path_low.contains("/annonce"))
         || (host.contains("leboncoin.fr") && path_low.starts_with("/ad/"))
+        // Logic-Immo Neuf : l'identifiant du programme est dans le chemin (…-94350-244391225)
+        || (host == "neuf.logic-immo.com" && path_low.starts_with("/programme-immobilier-"))
     {
         parsed.set_query(None);
     } else if host.contains("bienici.com") || host.contains("selogerneuf.com") {
@@ -5039,6 +5043,7 @@ const ALLOWED_PORTAL_HOSTS: &[&str] = &[
     "www.immobilier.notaires.fr",
     "logic-immo.com",
     "www.logic-immo.com",
+    "neuf.logic-immo.com",
     "immobilier.lefigaro.fr",
     "www.immobilier.lefigaro.fr",
     "moteurimmo.fr",
@@ -7719,6 +7724,37 @@ mod tests {
         assert!(validate_portal_url(&format!("https://{info}/")).is_ok());
         assert!(validate_crawl_url(&format!("https://{info}/")).is_err());
         assert!(validate_crawl_url("https://user:pw@www.selogerneuf.com/recherche").is_err());
+        // Logic-Immo Neuf : recherche au format relevé sur le site (localité Villiers-sur-Marne)
+        assert!(validate_crawl_url(
+            "https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&budget=0-190000&order=selection"
+        )
+        .is_ok());
+        assert!(validate_crawl_url("https://neuf.logic-immo.com.evil.example/recherche").is_err());
+    }
+
+    #[test]
+    fn logic_immo_neuf_programme_links_are_canonical_and_new_build() {
+        assert_eq!(
+            canonicalize_listing_url(
+                "https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225?utm_source=x&xtor=y#lots"
+            ),
+            "https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225"
+        );
+        // Une page de recherche garde ses paramètres
+        let search = "https://neuf.logic-immo.com/recherche?localites=35401_2&budget=0-190000";
+        assert_eq!(canonicalize_listing_url(search), search);
+        // Sans mention « neuf » dans le texte, un programme Logic-Immo Neuf reste du neuf
+        assert_eq!(
+            infer_property_type_from_text(
+                maxence_immo_domain::PropertyType::Ancien,
+                "LE TRIANON — T2 43 m² · Villiers-sur-Marne",
+                "Résidence de 32 logements, livraison 2028.",
+                Some("https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225"),
+                "Logic-Immo Neuf",
+                None,
+            ),
+            maxence_immo_domain::PropertyType::NeufVefa
+        );
     }
 
     #[test]

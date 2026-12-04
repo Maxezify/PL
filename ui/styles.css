@@ -38,8 +38,6 @@
   --surface-label: rgba(255, 255, 255, 0.94);
   --surface-toast: #132338;
   --ink-toast: #ffffff;
-  --kicker-lbc-bg: #fff1e8;
-  --kicker-lbc-ink: #b8420c;
   --bar-track: #e3e0d6;
   --focus-ring: rgba(19, 35, 56, 0.18);
   --dot-ring: #ffffff;
@@ -114,8 +112,6 @@ html[data-theme="dark"] {
   --surface-label: rgba(14, 22, 34, 0.94);
   --surface-toast: #172334;
   --ink-toast: #f2f6fb;
-  --kicker-lbc-bg: rgba(234, 88, 12, 0.22);
-  --kicker-lbc-ink: #fdba74;
   --bar-track: #243247;
   --focus-ring: rgba(223, 182, 117, 0.34);
   --dot-ring: #121b28;
@@ -1277,10 +1273,6 @@ html, body {
   min-width: 0;
   overflow: hidden;
 }
-.search-hero-card.lbc-card {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
-}
 .search-hero-top {
   display: flex;
   justify-content: space-between;
@@ -1308,9 +1300,9 @@ html, body {
   background: #101e30;
   color: var(--accent-gold);
 }
-.portal-kicker.leboncoin {
-  background: var(--kicker-lbc-bg);
-  color: var(--kicker-lbc-ink);
+.portal-kicker.logicimmo {
+  background: var(--accent-gpe-bg);
+  color: var(--accent-gpe);
 }
 .search-criteria-tags {
   display: flex;
@@ -1451,14 +1443,19 @@ html, body {
   font-size: 10.5px;
   white-space: nowrap;
 }
-/* Panneau de gare étroit : libellé du portail au-dessus de sa formule et de son plafond */
-.inspector-search-box .btn-portal {
+/* Panneau de gare et cartes de gare (grille à deux colonnes étroites) : libellé du portail au-dessus de sa commune,
+   sa formule et son plafond, sur plusieurs lignes au besoin plutôt qu'en débordement */
+.inspector-search-box .btn-portal,
+.station-search-card .btn-portal {
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
   gap: 2px;
+  min-width: 0;
+  text-align: left;
 }
-.inspector-search-box .btn-portal small { white-space: normal; }
+.inspector-search-box .btn-portal small,
+.station-search-card .btn-portal small { white-space: normal; overflow-wrap: anywhere; }
 .extension-tip-banner {
   display: flex;
   align-items: center;

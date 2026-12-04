@@ -50,6 +50,7 @@
     { host: 'guy-hoquet.com', name: 'Guy Hoquet' },
     { host: 'foncia.com', name: 'Foncia' },
     { host: 'nexity.fr', name: 'Nexity' },
+    { host: 'neuf.logic-immo.com', name: 'Logic-Immo Neuf' },
     { host: 'logic-immo.com', name: 'Logic-Immo' },
     { host: 'immobilier.notaires.fr', name: 'Notaires de France' },
     { host: 'moteurimmo.fr', name: 'MoteurImmo' },
@@ -150,6 +151,13 @@
       .replace(/'/g, '&#39;');
   }
 
+  /** Chemin d'une fiche programme Logic-Immo Neuf (identifiant numérique ou UUID en fin de chemin). */
+  function isLogicImmoNeufProgramPath(path) {
+    return /^\/programme-immobilier-[a-z0-9-]+-\d{5}-(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/.test(
+      String(path || '').toLowerCase()
+    );
+  }
+
   function canonicalizeListingUrl(rawUrl) {
     try {
       const u = new URL(rawUrl);
@@ -157,7 +165,9 @@
       u.hash = '';
       if (
         (host.includes('seloger.com') && /\/annonces?\//i.test(u.pathname)) ||
-        (host.includes('leboncoin.fr') && /\/ad\//i.test(u.pathname))
+        (host.includes('leboncoin.fr') && /\/ad\//i.test(u.pathname)) ||
+        // Logic-Immo Neuf : l'identifiant du programme est dans le chemin
+        (hostMatches(host, 'neuf.logic-immo.com') && isLogicImmoNeufProgramPath(u.pathname.toLowerCase()))
       ) {
         u.search = '';
         return u.toString();
@@ -3122,6 +3132,7 @@
       isNeufBuyType,
       isKnownPortalHost,
       canonicalizeListingUrl,
+      detectPortalName,
       extractLeboncoinFromNextData,
       extractFromNextData,
       extractListingFromPage,
@@ -3243,6 +3254,10 @@
       }
       if (host.includes('pap.fr')) {
         return /\/annonces\/appartement-/.test(path);
+      }
+      // Logic-Immo Neuf : fiche programme « /programme-immobilier-<commune>-<code postal>-<identifiant> »
+      if (hostMatches(host, 'neuf.logic-immo.com')) {
+        return isLogicImmoNeufProgramPath(path);
       }
       return false;
     } catch (_) {

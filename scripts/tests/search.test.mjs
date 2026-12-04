@@ -194,3 +194,51 @@ test('chaque préréglage de gares de l’onglet Rechercher a sa sélection (don
     assert.ok(app.includes(`state.searchPreset === '${key}'`), `préréglage ${key} sans sélection de gares`);
   }
 });
+
+test('Logic-Immo Neuf : lien au format exact du site, une commune par lien, identifiant vérifié', () => {
+  // Exemple relevé sur le site : https://neuf.logic-immo.com/recherche?localites=1_0&tdb=appartement-maison&budget=0-190000&order=selection
+  assert.equal(
+    S.buildLogicImmoNeufUrl('1_0', 190000),
+    'https://neuf.logic-immo.com/recherche?localites=1_0&tdb=appartement-maison&budget=0-190000&order=selection'
+  );
+  assert.equal(
+    S.buildLogicImmoNeufUrl('35401_2', 211767.4),
+    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&budget=0-211767&order=selection'
+  );
+  // Saint-Maur-des-Fossés a le niveau 99
+  assert.match(S.buildLogicImmoNeufUrl(' 348_99 ', 200000), /localites=348_99&/);
+  // Sans plafond (formule non éligible) : pas de budget « 0-0 »
+  assert.equal(
+    S.buildLogicImmoNeufUrl('35401_2', 0),
+    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&order=selection'
+  );
+  // Identifiant absent ou malformé : aucun lien (jamais une recherche sur toute la France ni un paramètre injecté)
+  for (const bad of ['', null, undefined, '35401', '35401_2&budget=0-999999', 'abc_2', '35401_2,436_2']) {
+    assert.equal(S.buildLogicImmoNeufUrl(bad, 190000), null, String(bad));
+  }
+});
+
+test('Logic-Immo Neuf : communes des gares choisies, sans doublon, dans l’ordre des gares', () => {
+  const stations = [
+    { id: 'a', logic_immo_localities: [{ id: '35401_2', commune: 'Villiers-sur-Marne' }, { id: '6493_2', commune: 'Champigny-sur-Marne' }] },
+    { id: 'b', logic_immo_localities: [{ id: '6493_2', commune: 'Champigny-sur-Marne' }, { id: '348_99', commune: 'Saint-Maur-des-Fossés' }] },
+    { id: 'c' },
+    { id: 'd', logic_immo_localities: [{ id: 'oops', commune: 'Invalide' }, null] },
+  ];
+  assert.deepEqual(
+    S.logicImmoLocalitiesOf(stations).map((l) => `${l.id} ${l.commune}`),
+    ['35401_2 Villiers-sur-Marne', '6493_2 Champigny-sur-Marne', '348_99 Saint-Maur-des-Fossés']
+  );
+  assert.deepEqual(S.logicImmoLocalitiesOf([]), []);
+  assert.deepEqual(S.logicImmoLocalitiesOf(null), []);
+});
+
+test('onglet Rechercher : plus de lien Leboncoin, Logic-Immo Neuf à la place', () => {
+  const app = readFileSync(new URL('../../ui/app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /buildLeboncoinUrl|resolveLeboncoinCity|btn-open-lbc-hero|data-card-portal="leboncoin"/);
+  assert.match(app, /data-card-portal="logicimmo"/);
+  assert.match(app, /data-inspector-logic=/);
+  assert.match(app, /data-logic-immo-locality=/);
+  assert.match(html, /Logic-Immo Neuf/);
+});

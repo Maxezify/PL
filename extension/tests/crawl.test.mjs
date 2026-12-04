@@ -58,6 +58,42 @@ test('liens de fiches reconnus (SeLoger Neuf 2026, SeLoger, Leboncoin, Bien\'ici
   for (const href of ko) assert.equal(X.isIndividualListingHref(href), false, href);
 });
 
+test('Logic-Immo Neuf : fiches programme reconnues, liens canoniques et nom du portail', () => {
+  // Les deux formes d'identifiant relevées sur le site : numérique et UUID
+  const ok = [
+    'https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225',
+    'https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225/',
+    'https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-e21ad50f-97dc-972c-57fd-e1a47c1e437b',
+    'https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-244391225?utm_source=x#lots',
+  ];
+  const ko = [
+    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&budget=0-190000&order=selection',
+    'https://neuf.logic-immo.com/habiter/programmes-immobiliers-neuf-villiers-sur-marne-35401_2',
+    'https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-244391225',
+    'https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-',
+    'https://www.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225',
+  ];
+  for (const href of ok) assert.equal(X.isIndividualListingHref(href), true, href);
+  for (const href of ko) assert.equal(X.isIndividualListingHref(href), false, href);
+
+  assert.equal(
+    X.canonicalizeListingUrl('https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225?utm_source=x&xtor=y#lots'),
+    'https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225'
+  );
+  // Une page de recherche garde ses paramètres (communes, budget)
+  assert.match(
+    X.canonicalizeListingUrl('https://neuf.logic-immo.com/recherche?localites=35401_2&budget=0-190000'),
+    /localites=35401_2/
+  );
+  assert.equal(X.isKnownPortalHost('neuf.logic-immo.com'), true);
+
+  // Le nom du portail suit le domaine de la page : « Logic-Immo Neuf », pas « Logic-Immo »
+  const onLogicNeuf = loadExports('https://neuf.logic-immo.com/programme-immobilier-villiers-sur-marne-94350-244391225');
+  assert.equal(onLogicNeuf.detectPortalName(), 'Logic-Immo Neuf');
+  const onLogic = loadExports('https://www.logic-immo.com/detail-vente-123.htm');
+  assert.equal(onLogic.detectPortalName(), 'Logic-Immo');
+});
+
 test('page suivante : paramètre « page » sur les recherches SeLoger Neuf et SeLoger', () => {
   const neuf = 'https://www.selogerneuf.com/recherche/?idtypebien=1,2&nb_pieces=2&idtt=9&tri=selection&placeIds=AD04FR5#m=hp-shortcut';
   const n2 = new URL(X.buildNextPageUrl(neuf, 2));

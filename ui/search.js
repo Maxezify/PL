@@ -140,6 +140,41 @@
     return caps;
   }
 
+  /** Identifiant de localité Logic-Immo : « <nombre>_<niveau> » (35401_2 = Villiers-sur-Marne, 348_99 = Saint-Maur). */
+  const LOGIC_IMMO_LOCALITY = /^\d+_\d+$/;
+
+  /**
+   * Recherche Logic-Immo Neuf au format relevé sur le site :
+   * neuf.logic-immo.com/recherche?localites=<id>&tdb=appartement-maison&budget=0-<prix max>&order=selection.
+   * Un lien par commune : la façon de réunir plusieurs localités dans un seul lien n'est pas encore vérifiée. Le
+   * portail n'a pas de filtre par formule : la formule et son plafond sont vérifiés programme par programme.
+   * Identifiant invalide : null (aucun lien plutôt qu'une recherche sur toute la France).
+   */
+  function buildLogicImmoNeufUrl(localityId, maxPrice) {
+    const id = String(localityId || '').trim();
+    if (!LOGIC_IMMO_LOCALITY.test(id)) return null;
+    const params = [`localites=${id}`, 'tdb=appartement-maison'];
+    const max = Math.round(Number(maxPrice));
+    if (Number.isFinite(max) && max > 0) params.push(`budget=0-${max}`);
+    params.push('order=selection');
+    return `https://neuf.logic-immo.com/recherche?${params.join('&')}`;
+  }
+
+  /** Localités Logic-Immo Neuf de gares, sans doublon ni identifiant invalide, dans l'ordre des gares. */
+  function logicImmoLocalitiesOf(stations) {
+    const out = [];
+    const seen = new Set();
+    for (const st of stations || []) {
+      for (const loc of (st && st.logic_immo_localities) || []) {
+        const id = String((loc && loc.id) || '').trim();
+        if (!LOGIC_IMMO_LOCALITY.test(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, commune: String(loc.commune || '') });
+      }
+    }
+    return out;
+  }
+
   const api = {
     SEARCH_FORMULAS,
     SEARCH_MODES,
@@ -148,6 +183,8 @@
     kindsForBuyType,
     computeSearchBudget,
     crawlPriceCaps,
+    buildLogicImmoNeufUrl,
+    logicImmoLocalitiesOf,
   };
   root.MaxenceSearch = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Maxence-Immo — Capture Annonces (ON/OFF)",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Capture les annonces des portails immobiliers reconnus (mode ON/OFF ou collecte assistée multi-pages) et les analyse dans Maxence-Immo (ADEME DPE, IGN 10 min, La Banque Postale). Sur un autre site : capture à la demande depuis le popup.",
   "permissions": [
     "storage",
