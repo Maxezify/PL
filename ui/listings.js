@@ -179,6 +179,26 @@
     };
   }
 
+  /**
+   * Baisse de prix réelle : un même portail affiche un prix plus bas qu'à sa première observation. Une fiche réunie
+   * depuis deux portails (autre agence, autre lot moins cher du même programme) n'est pas une baisse.
+   */
+  function hasPriceDrop(listing) {
+    const history = Array.isArray(listing && listing.price_history) ? listing.price_history : [];
+    const bySource = new Map();
+    for (const entry of history) {
+      const price = positive(entry && entry.price);
+      if (price == null) continue;
+      const key = String((entry && entry.source) || '').trim().toLowerCase();
+      if (!bySource.has(key)) bySource.set(key, []);
+      bySource.get(key).push(price);
+    }
+    for (const prices of bySource.values()) {
+      if (prices.length > 1 && prices[prices.length - 1] < prices[0]) return true;
+    }
+    return false;
+  }
+
   /** Lot par lot : prix au m² et position face au plafond de la formule de l'annonce. */
   function describeLots(listing, budget) {
     const a = assessListing(listing, budget);
@@ -198,6 +218,8 @@
         price_per_m2: price != null && surface != null ? Math.round(price / surface) : null,
         level,
         financing: lot.financing || null,
+        // Portail où le lot a été vu (fiches réunies depuis plusieurs portails) ; null pour les lots d'avant la v0.8.4.
+        source_portal: lot.source_portal || null,
       };
     });
   }
@@ -213,6 +235,7 @@
     matchesFormulaFilter,
     summarizeByFormula,
     describeLots,
+    hasPriceDrop,
   };
   root.MaxenceListings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

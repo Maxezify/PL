@@ -261,6 +261,36 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
     ) {
         return false;
     }
+    // Année de construction, lettre GES et charges de copropriété : deux valeurs connues qui se contredisent
+    // désignent deux logements différents (même surface et même prix dans le même immeuble, par exemple).
+    if let (Some(ya), Some(yb)) = (existing.construction_year, incoming.construction_year) {
+        if ya.abs_diff(yb) > 1 {
+            return false;
+        }
+    }
+    let letter = |s: Option<&str>| s.map(|v| v.trim().to_uppercase()).filter(|v| v.len() == 1);
+    if let (Some(ga), Some(gb)) = (
+        letter(existing.ges_letter.as_deref()),
+        letter(incoming.ges_letter.as_deref()),
+    ) {
+        if ga != gb {
+            return false;
+        }
+    }
+    if let (Some(ca), Some(cb)) = (
+        existing
+            .monthly_copro_charges
+            .and_then(|d| d.to_f64())
+            .filter(|v| *v > 0.0),
+        incoming
+            .monthly_copro_charges
+            .and_then(|d| d.to_f64())
+            .filter(|v| *v > 0.0),
+    ) {
+        if (ca - cb).abs() / ca.max(cb) > 0.20 {
+            return false;
+        }
+    }
 
     let same_portal = existing
         .source_portal
@@ -308,6 +338,236 @@ pub fn is_strict_duplicate(existing: &Listing, incoming: &IngestListingPayload) 
         dpe_exact || addr_match
     } else {
         (dpe_exact && (kwh_exact || addr_match)) || (addr_match && price_diff_pct <= 1.5)
+    }
+}
+
+/// Minuscules sans accents ni ligatures, pour comparer des noms écrits différemment selon les portails.
+fn fold_lower_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(char::to_lowercase) {
+        match c {
+            'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => out.push('a'),
+            'ç' => out.push('c'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'î' | 'ï' | 'í' | 'ì' => out.push('i'),
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => out.push('o'),
+            'ù' | 'û' | 'ü' | 'ú' => out.push('u'),
+            'ÿ' => out.push('y'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
+            '’' | '\'' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Mots qui ne distinguent pas un programme d'un autre (« Résidence », « programme neuf », « T2 »…).
+fn is_generic_programme_word(w: &str) -> bool {
+    matches!(
+        w,
+        "le" | "la"
+            | "les"
+            | "l"
+            | "d"
+            | "de"
+            | "du"
+            | "des"
+            | "et"
+            | "a"
+            | "au"
+            | "aux"
+            | "en"
+            | "programme"
+            | "programmes"
+            | "program"
+            | "immobilier"
+            | "immobiliere"
+            | "neuf"
+            | "neufs"
+            | "neuve"
+            | "neuves"
+            | "residence"
+            | "residences"
+            | "logement"
+            | "logements"
+            | "appartement"
+            | "appartements"
+            | "studio"
+            | "studios"
+            | "piece"
+            | "pieces"
+            | "vente"
+            | "achat"
+            | "nouveau"
+            | "nouvelle"
+            | "t1"
+            | "t2"
+            | "t3"
+            | "t4"
+            | "t5"
+            | "seloger"
+            | "logic"
+            | "immo"
+    )
+}
+
+/// Mot qui distingue une tranche d'un même programme (« Le Trianon 2 », « tranche II ») : deux tranches sont deux
+/// programmes, jamais fusionnés.
+fn is_phase_word(w: &str) -> bool {
+    w.chars().any(|c| c.is_ascii_digit())
+        || matches!(w, "ii" | "iii" | "iv" | "tranche" | "phase" | "bis")
+}
+
+/// Nom de programme réduit à ses mots distinctifs : minuscules sans accents, sans mots génériques, sans le nom des
+/// communes ni code postal. `None` quand il ne reste rien de distinctif (« Résidence neuve à Villiers »).
+pub fn normalize_programme_name(raw: &str, communes: &[&str]) -> Option<String> {
+    let commune_words: Vec<String> = communes
+        .iter()
+        .flat_map(|c| {
+            fold_lower_ascii(c)
+                .split(|ch: char| !ch.is_alphanumeric())
+                .filter(|w| w.len() >= 3)
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let words: Vec<String> = fold_lower_ascii(raw)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .filter(|w| !is_generic_programme_word(w))
+        .filter(|w| !(w.len() == 5 && w.chars().all(|c| c.is_ascii_digit())))
+        .filter(|w| !commune_words.iter().any(|cw| cw == w))
+        .map(String::from)
+        .collect();
+    let joined = words.join(" ");
+    let distinctive = words
+        .iter()
+        .any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 3);
+    if distinctive {
+        Some(joined)
+    } else {
+        None
+    }
+}
+
+/// Nom du programme repris du titre « LE TRIANON — T2 40 m² · Villiers-sur-Marne » que l'extension compose pour le
+/// neuf. `None` pour les autres titres (« T2 Neuf · 40 m² — Villiers-sur-Marne »).
+pub fn programme_name_from_title(title: &str) -> Option<String> {
+    let (left, right) = title.split_once(" — ")?;
+    let right = right.trim_start();
+    let mut chars = right.chars();
+    let starts_with_typology =
+        matches!(chars.next(), Some('T')) && chars.next().is_some_and(|c| c.is_ascii_digit());
+    let left = left.trim();
+    if !starts_with_typology
+        || left.chars().count() < 2
+        || left.chars().count() > 80
+        || left.contains("m²")
+        || left.contains('€')
+        || left.contains('·')
+    {
+        return None;
+    }
+    Some(left.to_string())
+}
+
+/// Années citées dans une date de livraison (« 4e trimestre 2027 » → 2027).
+fn delivery_years(raw: Option<&str>) -> Vec<u16> {
+    raw.unwrap_or("")
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|w| w.len() == 4)
+        .filter_map(|w| w.parse::<u16>().ok())
+        .filter(|y| (2015..=2045).contains(y))
+        .collect()
+}
+
+/// Nom de programme distinctif d'une fiche : champ dédié, sinon repris du titre.
+fn listing_programme_key(name: Option<&str>, title: &str, communes: &[&str]) -> Option<String> {
+    name.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| programme_name_from_title(title))
+        .and_then(|n| normalize_programme_name(&n, communes))
+}
+
+/// Deux fiches décrivent-elles le même programme neuf (même résidence publiée sur deux portails, ou republiée) ?
+///
+/// Règles, de la plus sûre à la plus prudente :
+/// - jamais l'ancien (un appartement ancien passe par [`is_strict_duplicate`]) ; même formule (VEFA, TVA 5,5 %, BRS)
+///   et même code postal valide ; adresses et années de livraison qui ne se contredisent pas ;
+/// - même nom de programme sur deux portails : même programme ; sur un même portail, l'adresse doit aussi concorder
+///   (le portail publie normalement un programme une seule fois) ;
+/// - un nom contenu dans l'autre (« Trianon » / « Le Trianon Parc ») : l'adresse doit concorder, et un numéro de
+///   tranche (« Trianon 2 ») sépare toujours ;
+/// - noms différents : jamais ;
+/// - nom inconnu : seulement entre deux portails, avec la même rue et le même numéro.
+pub fn is_same_programme(existing: &Listing, incoming: &IngestListingPayload) -> bool {
+    use maxence_immo_domain::PropertyType;
+    if existing.property_type == PropertyType::Ancien
+        || incoming.property_type == PropertyType::Ancien
+        || existing.property_type != incoming.property_type
+    {
+        return false;
+    }
+    let cp_a = existing.postal_code.trim();
+    let cp_b = incoming.postal_code.trim();
+    if cp_a.len() != 5 || !cp_a.chars().all(|c| c.is_ascii_digit()) || cp_a != cp_b {
+        return false;
+    }
+    let (addr_a, addr_b) = (
+        existing.raw_address.as_deref(),
+        incoming.raw_address.as_deref(),
+    );
+    if addresses_conflict(addr_a, addr_b, &existing.commune, &incoming.commune) {
+        return false;
+    }
+    let (years_a, years_b) = (
+        delivery_years(existing.delivery_date.as_deref()),
+        delivery_years(incoming.delivery_date.as_deref()),
+    );
+    if let (Some(ya), Some(yb)) = (years_a.iter().max(), years_b.iter().max()) {
+        if ya.abs_diff(*yb) > 1 {
+            return false;
+        }
+    }
+    let same_portal = existing
+        .source_portal
+        .trim()
+        .eq_ignore_ascii_case(incoming.source_portal.trim());
+    let addr_match = addresses_match(addr_a, addr_b, &existing.commune, &incoming.commune);
+    let communes = [existing.commune.as_str(), incoming.commune.as_str()];
+    let name_a =
+        listing_programme_key(existing.program_name.as_deref(), &existing.title, &communes);
+    let name_b =
+        listing_programme_key(incoming.program_name.as_deref(), &incoming.title, &communes);
+    match (name_a, name_b) {
+        (Some(a), Some(b)) if a == b => !same_portal || addr_match,
+        (Some(a), Some(b)) => {
+            let wa: Vec<&str> = a.split(' ').collect();
+            let wb: Vec<&str> = b.split(' ').collect();
+            let (short, long) = if wa.len() <= wb.len() {
+                (&wa, &wb)
+            } else {
+                (&wb, &wa)
+            };
+            let contained = short.iter().all(|w| long.contains(w));
+            let extra_is_phase = long
+                .iter()
+                .filter(|w| !short.contains(w))
+                .any(|w| is_phase_word(w));
+            contained && !extra_is_phase && addr_match
+        }
+        _ => {
+            let same_number = match (
+                addr_a.and_then(extract_leading_street_number),
+                addr_b.and_then(extract_leading_street_number),
+            ) {
+                (Some(na), Some(nb)) => na == nb,
+                _ => false,
+            };
+            !same_portal && addr_match && same_number
+        }
     }
 }
 
@@ -1228,6 +1488,7 @@ mod tests {
         let now = Utc::now();
         Listing {
             lots: Vec::new(),
+            program_name: None,
             id: "id-1".to_string(),
             fingerprint: compute_dedup_fingerprint("93160", surface_m2, Some(2), dpe),
             title: "T2 40 m² Noisy-le-Grand".to_string(),
@@ -1323,6 +1584,7 @@ mod tests {
         IngestListingPayload {
             lots: Vec::new(),
             crawl_job_id: None,
+            program_name: None,
             title: "T2 Noisy-le-Grand".to_string(),
             url: Some("https://www.seloger.com/annonce/achat/93160/BBB".to_string()),
             source_portal: portal.to_string(),
@@ -1598,5 +1860,198 @@ mod tests {
         let good_score = score_listing(&good, None, &profile, &weights);
         assert_eq!(good_score.quality_score, base_score.quality_score);
         assert_eq!(good_score.risk_score, base_score.risk_score);
+    }
+
+    #[test]
+    fn programme_names_are_reduced_to_their_distinctive_words() {
+        let communes = ["Villiers-sur-Marne"];
+        assert_eq!(
+            normalize_programme_name("LE TRIANON", &communes).as_deref(),
+            Some("trianon")
+        );
+        assert_eq!(
+            normalize_programme_name("Résidence Le Trianon - Villiers-sur-Marne 94350", &communes)
+                .as_deref(),
+            Some("trianon")
+        );
+        assert_eq!(
+            normalize_programme_name("Les Jardins d’Éole", &communes).as_deref(),
+            Some("jardins eole")
+        );
+        assert_eq!(
+            normalize_programme_name("Programme neuf à Villiers-sur-Marne", &communes),
+            None
+        );
+        assert_eq!(normalize_programme_name("Résidence T2", &communes), None);
+
+        assert_eq!(
+            programme_name_from_title("LE TRIANON — T2 40 m² · Villiers-sur-Marne").as_deref(),
+            Some("LE TRIANON")
+        );
+        assert_eq!(
+            programme_name_from_title("T2 Neuf · 40 m² (1 ch.) — Villiers-sur-Marne"),
+            None
+        );
+        assert_eq!(programme_name_from_title("Appartement 2 pièces"), None);
+    }
+
+    fn neuf_listing(portal: &str, title: &str, addr: Option<&str>) -> Listing {
+        let mut l = sample_listing(
+            portal,
+            PropertyType::NeufVefa,
+            dec!(215000),
+            41.0,
+            None,
+            None,
+            None,
+            addr,
+        );
+        l.title = title.to_string();
+        l.delivery_date = Some("4e trimestre 2027".to_string());
+        l
+    }
+
+    fn neuf_capture(portal: &str, name: Option<&str>, addr: Option<&str>) -> IngestListingPayload {
+        let mut p = sample_payload(
+            portal,
+            PropertyType::NeufVefa,
+            dec!(199000),
+            39.5,
+            None,
+            None,
+            None,
+            addr,
+        );
+        p.title = "T2 Neuf · 39,5 m² — Noisy-le-Grand".to_string();
+        p.program_name = name.map(String::from);
+        p.delivery_date = Some("2027".to_string());
+        p
+    }
+
+    #[test]
+    fn same_programme_on_two_portals_is_recognised_without_merging_distinct_programmes() {
+        let seloger = neuf_listing(
+            "SeLoger Neuf",
+            "LE TRIANON — T2 41 m² · Noisy-le-Grand",
+            None,
+        );
+
+        // Même nom sur deux portails, prix d'appel et surface différents (lots différents) : même programme.
+        let logic = neuf_capture("Logic-Immo Neuf", Some("Le Trianon"), None);
+        assert!(is_same_programme(&seloger, &logic));
+
+        // Même nom sur le même portail sans adresse qui concorde : deux fiches gardées.
+        let same_portal = neuf_capture("SeLoger Neuf", Some("Le Trianon"), None);
+        assert!(!is_same_programme(&seloger, &same_portal));
+        let mut seloger_addr = seloger.clone();
+        seloger_addr.raw_address = Some("12 rue de la Gare".to_string());
+        let same_portal_addr = neuf_capture(
+            "SeLoger Neuf",
+            Some("Le Trianon"),
+            Some("12 Rue de la Gare"),
+        );
+        assert!(is_same_programme(&seloger_addr, &same_portal_addr));
+
+        // Noms différents : jamais.
+        let other = neuf_capture("Logic-Immo Neuf", Some("Les Terrasses du Parc"), None);
+        assert!(!is_same_programme(&seloger, &other));
+
+        // Nom contenu dans l'autre : seulement avec la même adresse, et jamais pour une autre tranche.
+        let longer = neuf_capture("Logic-Immo Neuf", Some("Le Trianon Parc"), None);
+        assert!(!is_same_programme(&seloger, &longer));
+        let longer_addr = neuf_capture(
+            "Logic-Immo Neuf",
+            Some("Le Trianon Parc"),
+            Some("12 rue de la Gare"),
+        );
+        assert!(is_same_programme(&seloger_addr, &longer_addr));
+        let phase2 = neuf_capture(
+            "Logic-Immo Neuf",
+            Some("Le Trianon 2"),
+            Some("12 rue de la Gare"),
+        );
+        assert!(!is_same_programme(&seloger_addr, &phase2));
+
+        // Adresses qui se contredisent, autre code postal, autre formule, livraison trop éloignée : jamais.
+        let far = neuf_capture(
+            "Logic-Immo Neuf",
+            Some("Le Trianon"),
+            Some("88 avenue Foch"),
+        );
+        assert!(!is_same_programme(&seloger_addr, &far));
+        let mut other_cp = neuf_capture("Logic-Immo Neuf", Some("Le Trianon"), None);
+        other_cp.postal_code = "94350".to_string();
+        assert!(!is_same_programme(&seloger, &other_cp));
+        let mut brs = neuf_capture("Logic-Immo Neuf", Some("Le Trianon"), None);
+        brs.property_type = PropertyType::NeufBrs;
+        assert!(!is_same_programme(&seloger, &brs));
+        let mut late = neuf_capture("Logic-Immo Neuf", Some("Le Trianon"), None);
+        late.delivery_date = Some("1er trimestre 2030".to_string());
+        assert!(!is_same_programme(&seloger, &late));
+
+        // L'ancien ne passe jamais par cette règle.
+        let mut ancien = seloger.clone();
+        ancien.property_type = PropertyType::Ancien;
+        let mut ancien_in = neuf_capture("Logic-Immo Neuf", Some("Le Trianon"), None);
+        ancien_in.property_type = PropertyType::Ancien;
+        assert!(!is_same_programme(&ancien, &ancien_in));
+
+        // Nom inconnu : deux portails, même rue et même numéro seulement.
+        let unnamed = neuf_listing(
+            "SeLoger Neuf",
+            "T2 Neuf · 41 m² — Noisy-le-Grand",
+            Some("12 rue de la Gare"),
+        );
+        let unnamed_in = neuf_capture(
+            "Logic-Immo Neuf",
+            None,
+            Some("12 Rue de la Gare, 93160 Noisy-le-Grand"),
+        );
+        assert!(is_same_programme(&unnamed, &unnamed_in));
+        let no_number = neuf_capture("Logic-Immo Neuf", None, Some("Rue de la Gare"));
+        assert!(!is_same_programme(&unnamed, &no_number));
+        let unnamed_same_portal = neuf_capture("SeLoger Neuf", None, Some("12 rue de la Gare"));
+        assert!(!is_same_programme(&unnamed, &unnamed_same_portal));
+    }
+
+    #[test]
+    fn strict_dedup_refuses_contradicting_year_ges_or_charges() {
+        let mut existing = sample_listing(
+            "SeLoger",
+            PropertyType::Ancien,
+            dec!(195000),
+            40.0,
+            Some("D"),
+            Some(210.0),
+            Some("2e étage"),
+            Some("Rue de l'Université"),
+        );
+        existing.construction_year = Some(1965);
+        existing.ges_letter = Some("E".to_string());
+        existing.monthly_copro_charges = Some(dec!(150));
+        let mut incoming = sample_payload(
+            "Leboncoin",
+            PropertyType::Ancien,
+            dec!(199000),
+            40.2,
+            Some("D"),
+            Some(210.0),
+            Some("2e"),
+            Some("Rue de l'Université"),
+        );
+        incoming.construction_year = Some(1966);
+        incoming.ges_letter = Some("e".to_string());
+        incoming.monthly_copro_charges = Some(dec!(160));
+        assert!(is_strict_duplicate(&existing, &incoming));
+
+        let mut other_year = incoming.clone();
+        other_year.construction_year = Some(1990);
+        assert!(!is_strict_duplicate(&existing, &other_year));
+        let mut other_ges = incoming.clone();
+        other_ges.ges_letter = Some("B".to_string());
+        assert!(!is_strict_duplicate(&existing, &other_ges));
+        let mut other_charges = incoming;
+        other_charges.monthly_copro_charges = Some(dec!(240));
+        assert!(!is_strict_duplicate(&existing, &other_charges));
     }
 }

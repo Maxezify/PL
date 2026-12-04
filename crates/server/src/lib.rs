@@ -26,8 +26,8 @@ use maxence_immo_geo::{
     refresh_geo_nearest_station, resolve_listing_geo, stations::default_east_paris_stations,
 };
 use maxence_immo_scoring::{
-    compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom, is_strict_duplicate,
-    rank_stations_for_profile, score_listing,
+    compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom, is_same_programme,
+    is_strict_duplicate, programme_name_from_title, rank_stations_for_profile, score_listing,
 };
 use maxence_immo_storage::Storage;
 use reqwest::Client;
@@ -1614,7 +1614,8 @@ const MAX_LISTING_LOTS: usize = 60;
 
 /// Lots reçus de l'extension : prix et surface plausibles, sans doublon, du moins cher au plus cher. L'évaluation de
 /// financement éventuellement reçue est ignorée : seule l'application la calcule.
-fn sanitize_listing_lots(lots: &[ListingLot]) -> Vec<ListingLot> {
+fn sanitize_listing_lots(lots: &[ListingLot], source_portal: &str) -> Vec<ListingLot> {
+    let source = Some(source_portal.trim().to_string()).filter(|s| !s.is_empty());
     let min_price = Decimal::from(30_000);
     let max_price = Decimal::from(5_000_000);
     let mut out: Vec<ListingLot> = Vec::new();
@@ -1647,6 +1648,7 @@ fn sanitize_listing_lots(lots: &[ListingLot]) -> Vec<ListingLot> {
             price,
             surface_m2,
             floor: clean(&lot.floor, 40),
+            source_portal: source.clone(),
             financing: None,
         });
     }
@@ -1659,6 +1661,364 @@ fn sanitize_listing_lots(lots: &[ListingLot]) -> Vec<ListingLot> {
     });
     out.truncate(MAX_LISTING_LOTS);
     out
+}
+
+/// Réunit les lots d'un programme vus sur plusieurs portails : la capture d'un portail remplace les lots de ce portail
+/// (les lots d'avant la v0.8.4, sans portail, appartiennent au portail de la fiche), garde ceux des autres portails et
+/// ne compte qu'une fois un lot publié partout (même prix, même surface).
+fn merge_programme_lots(
+    existing: &[ListingLot],
+    existing_portal: &str,
+    incoming: &[ListingLot],
+    incoming_portal: &str,
+) -> Vec<ListingLot> {
+    let portal_of = |lot: &ListingLot| -> String {
+        lot.source_portal
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(existing_portal.trim())
+            .to_string()
+    };
+    let incoming_portal = incoming_portal.trim();
+    let mut out: Vec<ListingLot> = existing
+        .iter()
+        .filter(|lot| !portal_of(lot).eq_ignore_ascii_case(incoming_portal))
+        .map(|lot| ListingLot {
+            source_portal: Some(portal_of(lot)).filter(|s| !s.is_empty()),
+            ..lot.clone()
+        })
+        .collect();
+    for lot in incoming {
+        let same_flat = out
+            .iter()
+            .any(|o| o.price == lot.price && (o.surface_m2 - lot.surface_m2).abs() < 0.05);
+        if same_flat {
+            continue;
+        }
+        out.push(ListingLot {
+            source_portal: lot
+                .source_portal
+                .clone()
+                .or_else(|| Some(incoming_portal.to_string()).filter(|s| !s.is_empty())),
+            ..lot.clone()
+        });
+    }
+    out.sort_by(|a, b| {
+        a.price.cmp(&b.price).then(
+            a.surface_m2
+                .partial_cmp(&b.surface_m2)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
+    out.truncate(MAX_LISTING_LOTS);
+    out
+}
+
+/// Programme neuf avec lots : le prix, la surface et l'étage affichés sont ceux du lot le moins cher, et le titre
+/// « LE TRIANON — T2 40 m² · Commune » suit ce lot.
+fn apply_cheapest_lot_headline(listing: &mut Listing) {
+    if listing.property_type == maxence_immo_domain::PropertyType::Ancien {
+        return;
+    }
+    let Some(cheapest) = listing.lots.first().cloned() else {
+        return;
+    };
+    listing.price = cheapest.price;
+    listing.surface_m2 = cheapest.surface_m2;
+    if cheapest.floor.is_some() {
+        listing.floor = cheapest.floor.clone();
+    }
+    if let Some(name) = programme_name_from_title(&listing.title) {
+        let rooms = cheapest.rooms.or(listing.rooms).unwrap_or(2);
+        let surface = if (cheapest.surface_m2 - cheapest.surface_m2.round()).abs() < 0.05 {
+            fr_num(cheapest.surface_m2, 0)
+        } else {
+            fr_num(cheapest.surface_m2, 1)
+        };
+        let place = if listing.commune.trim().is_empty() {
+            listing.postal_code.trim()
+        } else {
+            listing.commune.trim()
+        };
+        listing.title = format!("{} — T{} {} m² · {}", name, rooms, surface, place);
+    }
+}
+
+/// Nom de programme reçu de l'extension : espaces normalisés, 80 caractères au plus, jamais un prix ni une surface.
+fn sanitize_program_name(raw: Option<&str>) -> Option<String> {
+    let name = normalize_text_spaces(raw?);
+    let name = name.trim();
+    if name.chars().count() < 2
+        || name.chars().count() > 80
+        || name.contains('€')
+        || name.contains("m²")
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// Un lot déjà connu (même portail, même référence ou même surface et même étage) est-il devenu moins cher ?
+fn programme_lot_price_dropped(
+    before: &[ListingLot],
+    listing_portal: &str,
+    after: &[ListingLot],
+) -> bool {
+    let portal_of = |lot: &ListingLot| -> String {
+        lot.source_portal
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(listing_portal.trim())
+            .to_lowercase()
+    };
+    after.iter().any(|new_lot| {
+        before.iter().any(|old| {
+            let same_lot = portal_of(old) == portal_of(new_lot)
+                && match (&old.reference, &new_lot.reference) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => {
+                        (old.surface_m2 - new_lot.surface_m2).abs() < 0.05
+                            && old.floor == new_lot.floor
+                    }
+                };
+            same_lot && new_lot.price < old.price
+        })
+    })
+}
+
+fn address_confidence_rank(c: maxence_immo_domain::AddressConfidence) -> u8 {
+    match c {
+        maxence_immo_domain::AddressConfidence::Exact => 4,
+        maxence_immo_domain::AddressConfidence::AdemeResolved => 3,
+        maxence_immo_domain::AddressConfidence::MultipleCandidates => 2,
+        maxence_immo_domain::AddressConfidence::Approximate => 1,
+    }
+}
+
+/// Une fiche en base vue comme une capture (pour réutiliser les règles de doublon, de fusion et de validation T2).
+fn listing_to_payload(listing: &Listing) -> IngestListingPayload {
+    IngestListingPayload {
+        lots: listing.lots.clone(),
+        crawl_job_id: None,
+        program_name: listing.program_name.clone(),
+        title: listing.title.clone(),
+        url: listing.url.clone(),
+        source_portal: listing.source_portal.clone(),
+        property_type: listing.property_type,
+        price: listing.price,
+        surface_m2: listing.surface_m2,
+        rooms: listing.rooms,
+        bedrooms: listing.bedrooms,
+        commune: listing.commune.clone(),
+        postal_code: listing.postal_code.clone(),
+        raw_address: listing.raw_address.clone(),
+        coord: listing.geo.coord,
+        coord_is_exact: listing.geo.confidence == maxence_immo_domain::AddressConfidence::Exact,
+        dpe_letter: listing.dpe_letter.clone(),
+        dpe_kwh: listing.dpe_kwh,
+        ges_letter: listing.ges_letter.clone(),
+        ges_kg: listing.ges_kg,
+        dpe_number: listing.dpe_number.clone(),
+        dpe_date: listing.dpe_date.clone(),
+        floor: listing.floor.clone(),
+        construction_year: listing.construction_year,
+        heating_type: listing.heating_type.clone(),
+        property_condition: listing.property_condition.clone(),
+        delivery_date: listing.delivery_date.clone(),
+        construction_stage: listing.construction_stage.clone(),
+        eligibility_tags: listing.eligibility_tags.clone(),
+        has_balcony_or_terrace: listing.has_balcony_or_terrace,
+        has_elevator: listing.has_elevator,
+        has_parking: listing.has_parking,
+        monthly_copro_charges: listing.monthly_copro_charges,
+        annual_property_tax: listing.annual_property_tax,
+        monthly_brs_fee: listing.monthly_brs_fee,
+        annual_energy_cost_min: listing.annual_energy_cost_min,
+        annual_energy_cost_max: listing.annual_energy_cost_max,
+        description: listing.description.clone(),
+        image_url: listing.image_url.clone(),
+    }
+}
+
+/// Deux fiches en base désignent-elles le même bien (même appartement ancien, ou même programme neuf) ?
+/// `newer_as_capture` est la plus récente vue comme une capture (`listing_to_payload`).
+fn listings_are_same_property(older: &Listing, newer_as_capture: &IngestListingPayload) -> bool {
+    is_strict_duplicate(older, newer_as_capture) || is_same_programme(older, newer_as_capture)
+}
+
+/// Importance d'un statut de suivi : la fiche fusionnée garde le plus engagé (une visite prévaut sur un simple favori,
+/// un « écarté » sur une fiche jamais regardée).
+fn listing_status_weight(status: ListingStatus) -> u8 {
+    match status {
+        ListingStatus::Nouveau => 0,
+        ListingStatus::Ecarte => 1,
+        ListingStatus::AAppeler => 2,
+        ListingStatus::Favori => 3,
+        ListingStatus::Visite => 4,
+    }
+}
+
+fn listing_status_label(status: ListingStatus) -> &'static str {
+    match status {
+        ListingStatus::Nouveau => "Nouveau",
+        ListingStatus::AAppeler => "À appeler",
+        ListingStatus::Visite => "Visite",
+        ListingStatus::Favori => "Favori",
+        ListingStatus::Ecarte => "Écarté",
+    }
+}
+
+/// Fusionne dans `kept` une fiche en double déjà en base (`absorbed`, ensuite supprimée) : les compléments
+/// d'information de la capture, plus ce qui n'appartient qu'aux fiches en base (historique de prix, sources, statut,
+/// notes, meilleure localisation, date d'ajout la plus ancienne).
+fn absorb_listing(kept: &mut Listing, absorbed: &Listing, now: chrono::DateTime<Utc>) {
+    let capture = listing_to_payload(absorbed);
+    let lots: Vec<ListingLot> = absorbed
+        .lots
+        .iter()
+        .map(|lot| ListingLot {
+            source_portal: lot.source_portal.clone().or_else(|| {
+                Some(absorbed.source_portal.trim().to_string()).filter(|s| !s.is_empty())
+            }),
+            ..lot.clone()
+        })
+        .collect();
+    let merge = merge_capture_into_listing(
+        kept,
+        &capture,
+        &lots,
+        absorbed.annual_property_tax_is_estimated,
+        None,
+    );
+    let _ = merge.price_dropped;
+
+    for entry in &absorbed.price_history {
+        let known = kept.price_history.iter().any(|e| {
+            e.price == entry.price && e.source == entry.source && e.observed_at == entry.observed_at
+        });
+        if !known {
+            kept.price_history.push(entry.clone());
+        }
+    }
+    kept.price_history.sort_by_key(|e| e.observed_at);
+
+    for u in &absorbed.alternate_urls {
+        if kept.url.as_deref() != Some(u.as_str()) && !kept.alternate_urls.contains(u) {
+            kept.alternate_urls.push(u.clone());
+        }
+    }
+
+    let absorbed_notes = absorbed.user_notes.trim();
+    let mut note_lines: Vec<String> = Vec::new();
+    // Deux statuts de suivi différents : la fiche garde le plus engagé, et la note dit lequel a été remplacé.
+    let adopt_absorbed_status =
+        listing_status_weight(absorbed.status) > listing_status_weight(kept.status);
+    if absorbed.status != kept.status
+        && absorbed.status != ListingStatus::Nouveau
+        && kept.status != ListingStatus::Nouveau
+    {
+        note_lines.push(if adopt_absorbed_status {
+            format!(
+                "Statut « {} » de cette fiche remplacé par « {} » (fiche fusionnée).",
+                listing_status_label(kept.status),
+                listing_status_label(absorbed.status)
+            )
+        } else {
+            format!(
+                "Statut de la fiche fusionnée : {}.",
+                listing_status_label(absorbed.status)
+            )
+        });
+    }
+    if !absorbed_notes.is_empty() && !kept.user_notes.contains(absorbed_notes) {
+        note_lines.push(absorbed_notes.to_string());
+    }
+    if !note_lines.is_empty() {
+        let header = format!(
+            "— Fiche fusionnée ({}{}) —",
+            absorbed.source_portal.trim(),
+            absorbed
+                .url
+                .as_deref()
+                .map(|u| format!(", {}", u))
+                .unwrap_or_default()
+        );
+        let block = format!("{}\n{}", header, note_lines.join("\n"));
+        kept.user_notes = if kept.user_notes.trim().is_empty() {
+            block
+        } else {
+            format!("{}\n\n{}", kept.user_notes.trim_end(), block)
+        };
+    }
+    if adopt_absorbed_status {
+        kept.status = absorbed.status;
+    }
+
+    if address_confidence_rank(absorbed.geo.confidence)
+        > address_confidence_rank(kept.geo.confidence)
+    {
+        kept.geo = absorbed.geo.clone();
+    }
+    if absorbed.created_at < kept.created_at {
+        kept.created_at = absorbed.created_at;
+    }
+    kept.updated_at = now;
+}
+
+/// Fusionne les fiches en double déjà en base (même appartement, ou même programme vu sur deux portails). La plus
+/// ancienne est gardée ; chaque paire est jugée sur les fiches d'origine (jamais sur une fiche déjà enrichie par une
+/// fusion, pour ne pas enchaîner des rapprochements de proche en proche). Renvoie les fiches gardées qui ont absorbé
+/// une autre fiche, et les identifiants des fiches absorbées.
+fn merge_duplicate_listings(
+    listings: &mut [Listing],
+    now: chrono::DateTime<Utc>,
+) -> (Vec<usize>, Vec<String>) {
+    // Seules les fiches d'un même code postal valide peuvent désigner le même bien.
+    let mut by_postal: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, l) in listings.iter().enumerate() {
+        let cp = l.postal_code.trim();
+        if cp.len() == 5 {
+            by_postal.entry(cp.to_string()).or_default().push(idx);
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = by_postal.into_values().filter(|g| g.len() > 1).collect();
+    groups.sort();
+    let mut kept_changed: Vec<usize> = Vec::new();
+    let mut removed_ids: Vec<String> = Vec::new();
+    for mut group in groups {
+        group.sort_by(|&a, &b| {
+            listings[a]
+                .created_at
+                .cmp(&listings[b].created_at)
+                .then_with(|| listings[a].id.cmp(&listings[b].id))
+        });
+        let originals: Vec<Listing> = group.iter().map(|&i| listings[i].clone()).collect();
+        let captures: Vec<IngestListingPayload> =
+            originals.iter().map(listing_to_payload).collect();
+        let mut absorbed = vec![false; group.len()];
+        for a in 0..group.len() {
+            if absorbed[a] {
+                continue;
+            }
+            for b in a + 1..group.len() {
+                if absorbed[b]
+                    || originals[a].id == originals[b].id
+                    || !listings_are_same_property(&originals[a], &captures[b])
+                {
+                    continue;
+                }
+                absorb_listing(&mut listings[group[a]], &originals[b], now);
+                absorbed[b] = true;
+                removed_ids.push(originals[b].id.clone());
+                if !kept_changed.contains(&group[a]) {
+                    kept_changed.push(group[a]);
+                }
+            }
+        }
+    }
+    (kept_changed, removed_ids)
 }
 
 fn property_type_short_label(pt: maxence_immo_domain::PropertyType) -> &'static str {
@@ -3084,6 +3444,295 @@ pub fn extract_eligibility_tags_from_text(raw: &str) -> Vec<String> {
     tags
 }
 
+/// Résultat de la fusion d'une capture dans une fiche existante.
+struct CaptureMerge {
+    price_dropped: bool,
+    /// Un indice d'adresse s'est ajouté : la localisation mérite d'être recalculée.
+    geo_needs_refresh: bool,
+    /// Charge utile équivalente à la fiche fusionnée (pour la validation T2 et la localisation).
+    merged_synth: IngestListingPayload,
+}
+
+/// Fusionne une capture (nouvelle, ou une fiche en double déjà en base) dans `prev` : prix le plus bas, URL ajoutée aux
+/// sources, champs manquants complétés, lots réunis par portail, formule la plus précise. `observed_at` date
+/// l'observation de prix d'une nouvelle capture ; `None` pour une fusion de fiches existantes.
+fn merge_capture_into_listing(
+    prev: &mut Listing,
+    payload: &IngestListingPayload,
+    incoming_lots: &[ListingLot],
+    tax_is_estimated: bool,
+    observed_at: Option<chrono::DateTime<Utc>>,
+) -> CaptureMerge {
+    let mut dropped = false;
+    if payload.price > Decimal::ZERO {
+        // Une baisse se mesure portail par portail : le prix plus bas d'une autre agence ou d'un autre portail
+        // complète la fiche (prix le plus bas retenu) sans être une « baisse de prix ».
+        let last_from_source = prev
+            .price_history
+            .iter()
+            .rev()
+            .find(|e| e.source == payload.source_portal)
+            .map(|e| e.price);
+        dropped = last_from_source.is_some_and(|last| payload.price < last);
+        // Une nouvelle capture est une observation datée ; la fusion de deux fiches déjà en base réunit plutôt
+        // leurs historiques (voir `absorb_listing`).
+        if let Some(observed_at) = observed_at {
+            if last_from_source != Some(payload.price) {
+                prev.price_history.push(PriceHistoryEntry {
+                    price: payload.price,
+                    observed_at,
+                    source: payload.source_portal.clone(),
+                });
+            }
+        }
+        // On conserve le prix le plus bas observé entre agences
+        if payload.price < prev.price {
+            prev.price = payload.price;
+        }
+    }
+    if let Some(u) = payload.url.as_ref() {
+        if prev.url.as_deref() != Some(u.as_str()) && !prev.alternate_urls.contains(u) {
+            prev.alternate_urls.push(u.clone());
+        }
+    }
+    // Enrichissement des champs manquants ou moins précis si la nouvelle capture est meilleure
+    let mut geo_needs_refresh = false;
+    let prev_is_resolved = matches!(
+        prev.geo.confidence,
+        maxence_immo_domain::AddressConfidence::Exact
+            | maxence_immo_domain::AddressConfidence::AdemeResolved
+    );
+    // Lots du programme : la dernière capture d'un portail remplace les lots de CE portail (lots vendus retirés, prix
+    // mis à jour) ; ceux vus sur un autre portail restent.
+    if !incoming_lots.is_empty() {
+        let before = prev.lots.clone();
+        prev.lots = merge_programme_lots(
+            &prev.lots,
+            &prev.source_portal,
+            incoming_lots,
+            &payload.source_portal,
+        );
+        // Programme : une « baisse de prix » est un lot déjà connu devenu moins cher, pas le lot d'appel d'un autre
+        // portail ou un autre lot plus petit.
+        dropped = programme_lot_price_dropped(&before, &prev.source_portal, &prev.lots);
+    }
+    if property_type_specificity(payload.property_type)
+        > property_type_specificity(prev.property_type)
+    {
+        prev.property_type = payload.property_type;
+    }
+    if is_junk_commune_name(&prev.commune) && !is_junk_commune_name(&payload.commune) {
+        prev.commune = payload.commune.clone();
+        geo_needs_refresh = true;
+    }
+    let postal_improved = (!is_valid_french_postal(&prev.postal_code)
+        || (commune_for_postal_code(&prev.postal_code).is_none()
+            && commune_for_postal_code(&payload.postal_code).is_some()))
+        && is_valid_french_postal(&payload.postal_code);
+    if postal_improved {
+        prev.postal_code = payload.postal_code.clone();
+        if !is_junk_commune_name(&payload.commune) {
+            prev.commune = payload.commune.clone();
+        }
+        geo_needs_refresh = true;
+    }
+    if prev.title.len() > 92 || prev.title.contains("€/m²") {
+        prev.title = payload.title.clone();
+    }
+    if prev.dpe_letter.is_none() && payload.dpe_letter.is_some() {
+        prev.dpe_letter = payload.dpe_letter.as_ref().map(|s| s.trim().to_uppercase());
+        geo_needs_refresh = true;
+    }
+    if prev.dpe_kwh.is_none() && payload.dpe_kwh.is_some() {
+        prev.dpe_kwh = payload.dpe_kwh;
+        geo_needs_refresh = true;
+    }
+    if prev.ges_letter.is_none() && payload.ges_letter.is_some() {
+        prev.ges_letter = payload.ges_letter.as_ref().map(|s| s.trim().to_uppercase());
+        if !prev_is_resolved {
+            geo_needs_refresh = true;
+        }
+    }
+    if prev.ges_kg.is_none() && payload.ges_kg.is_some() {
+        prev.ges_kg = payload.ges_kg;
+        geo_needs_refresh = true;
+    }
+    if prev.dpe_number.is_none() && payload.dpe_number.is_some() {
+        prev.dpe_number = payload.dpe_number.clone();
+        geo_needs_refresh = true;
+    }
+    if prev.dpe_date.is_none() && payload.dpe_date.is_some() {
+        prev.dpe_date = payload.dpe_date.clone();
+    }
+    if prev.rooms.is_none() && payload.rooms.is_some() {
+        prev.rooms = payload.rooms;
+    }
+    if prev.bedrooms.is_none() && payload.bedrooms.is_some() {
+        prev.bedrooms = payload.bedrooms;
+    }
+    if prev.floor.is_none() && payload.floor.is_some() {
+        prev.floor = payload.floor.clone();
+        if !prev_is_resolved {
+            geo_needs_refresh = true;
+        }
+    }
+    if prev.construction_year.is_none() && payload.construction_year.is_some() {
+        prev.construction_year = payload.construction_year;
+        if !prev_is_resolved {
+            geo_needs_refresh = true;
+        }
+    }
+    let incoming_heat = payload
+        .heating_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let prev_heat_len = prev.heating_type.as_deref().map_or(0, str::len);
+    if let Some(h) = incoming_heat {
+        if prev.heating_type.is_none() || h.len() > prev_heat_len {
+            prev.heating_type = Some(h.to_string());
+            if !prev_is_resolved {
+                geo_needs_refresh = true;
+            }
+        }
+    }
+    if prev.property_condition.is_none() && payload.property_condition.is_some() {
+        prev.property_condition = payload.property_condition.clone();
+    }
+    if prev.delivery_date.is_none() && payload.delivery_date.is_some() {
+        prev.delivery_date = payload.delivery_date.clone();
+    }
+    if prev.construction_stage.is_none() && payload.construction_stage.is_some() {
+        prev.construction_stage = payload.construction_stage.clone();
+    }
+    for tag in &payload.eligibility_tags {
+        if !prev
+            .eligibility_tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tag))
+        {
+            prev.eligibility_tags.push(tag.clone());
+        }
+    }
+    if !prev.has_balcony_or_terrace && payload.has_balcony_or_terrace {
+        prev.has_balcony_or_terrace = true;
+    }
+    if prev.has_elevator.is_none() && payload.has_elevator.is_some() {
+        prev.has_elevator = payload.has_elevator;
+    }
+    if !prev.has_parking && payload.has_parking {
+        prev.has_parking = true;
+    }
+    if prev.monthly_copro_charges.is_none() && payload.monthly_copro_charges.is_some() {
+        prev.monthly_copro_charges = payload.monthly_copro_charges;
+    }
+    if payload.annual_property_tax.is_some()
+        && (prev.annual_property_tax.is_none()
+            || (prev.annual_property_tax_is_estimated && !tax_is_estimated))
+    {
+        prev.annual_property_tax = payload.annual_property_tax;
+        prev.annual_property_tax_is_estimated = tax_is_estimated;
+    }
+    if prev.monthly_brs_fee.is_none() && payload.monthly_brs_fee.is_some() {
+        prev.monthly_brs_fee = payload.monthly_brs_fee;
+    }
+    if prev.annual_energy_cost_min.is_none() && payload.annual_energy_cost_min.is_some() {
+        prev.annual_energy_cost_min = payload.annual_energy_cost_min;
+    }
+    if prev.annual_energy_cost_max.is_none() && payload.annual_energy_cost_max.is_some() {
+        prev.annual_energy_cost_max = payload.annual_energy_cost_max;
+    }
+    if prev.description.as_deref().map_or(0, str::len)
+        < payload.description.as_deref().map_or(0, str::len)
+    {
+        prev.description = payload.description.clone();
+    }
+    if prev.image_url.is_none() && payload.image_url.is_some() {
+        prev.image_url = payload.image_url.clone();
+    }
+    if prev.raw_address.is_none() && payload.raw_address.is_some() {
+        prev.raw_address = payload.raw_address.clone();
+        geo_needs_refresh = true;
+    }
+    if payload.coord.is_some()
+        && (!prev_is_resolved
+            || (prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact
+                && payload.coord_is_exact))
+    {
+        geo_needs_refresh = true;
+    }
+
+    if prev.program_name.is_none() {
+        prev.program_name = payload.program_name.clone();
+    }
+    // Neuf avec lots : l'annonce affiche le lot le moins cher parmi tous les portails.
+    if !incoming_lots.is_empty() {
+        apply_cheapest_lot_headline(prev);
+    }
+
+    // Recalcule l'empreinte et la validation T2 (1 chambre) à partir des champs fusionnés
+    let merged_synth = IngestListingPayload {
+        lots: Vec::new(),
+        crawl_job_id: None,
+        program_name: None,
+        title: prev.title.clone(),
+        url: prev.url.clone(),
+        source_portal: prev.source_portal.clone(),
+        property_type: prev.property_type,
+        price: prev.price,
+        surface_m2: prev.surface_m2,
+        rooms: prev.rooms,
+        bedrooms: prev.bedrooms,
+        commune: prev.commune.clone(),
+        postal_code: prev.postal_code.clone(),
+        raw_address: prev.raw_address.clone(),
+        coord: if payload.coord_is_exact || !prev_is_resolved {
+            payload.coord.or(prev.geo.coord)
+        } else {
+            prev.geo.coord
+        },
+        coord_is_exact: payload.coord_is_exact
+            || prev.geo.confidence == maxence_immo_domain::AddressConfidence::Exact,
+        dpe_letter: prev.dpe_letter.clone(),
+        dpe_kwh: prev.dpe_kwh,
+        ges_letter: prev.ges_letter.clone(),
+        ges_kg: prev.ges_kg,
+        dpe_number: prev.dpe_number.clone(),
+        dpe_date: prev.dpe_date.clone(),
+        floor: prev.floor.clone(),
+        construction_year: prev.construction_year,
+        heating_type: prev.heating_type.clone(),
+        property_condition: prev.property_condition.clone(),
+        delivery_date: prev.delivery_date.clone(),
+        construction_stage: prev.construction_stage.clone(),
+        eligibility_tags: prev.eligibility_tags.clone(),
+        has_balcony_or_terrace: prev.has_balcony_or_terrace,
+        has_elevator: prev.has_elevator,
+        has_parking: prev.has_parking,
+        monthly_copro_charges: prev.monthly_copro_charges,
+        annual_property_tax: prev.annual_property_tax,
+        monthly_brs_fee: prev.monthly_brs_fee,
+        annual_energy_cost_min: prev.annual_energy_cost_min,
+        annual_energy_cost_max: prev.annual_energy_cost_max,
+        description: prev.description.clone(),
+        image_url: prev.image_url.clone(),
+    };
+    let (merged_1b, merged_1b_note) = evaluate_one_bedroom(&merged_synth);
+    prev.is_valid_one_bedroom = merged_1b;
+    prev.one_bedroom_note = merged_1b_note;
+    prev.fingerprint = compute_dedup_fingerprint(
+        &prev.postal_code,
+        prev.surface_m2,
+        prev.rooms,
+        prev.dpe_letter.as_deref(),
+    );
+    CaptureMerge {
+        price_dropped: dropped,
+        geo_needs_refresh,
+        merged_synth,
+    }
+}
+
 async fn api_ingest_listing(
     State(state): State<AppState>,
     body: axum::body::Bytes,
@@ -3257,7 +3906,8 @@ async fn api_ingest_listing(
             return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
         }
     }
-    let clean_lots = sanitize_listing_lots(&payload.lots);
+    let clean_lots = sanitize_listing_lots(&payload.lots, &payload.source_portal);
+    payload.program_name = sanitize_program_name(payload.program_name.as_deref());
 
     let mut tax_is_estimated = false;
     if payload.annual_property_tax.is_none() && !is_manual && !payload.postal_code.trim().is_empty()
@@ -3294,252 +3944,33 @@ async fn api_ingest_listing(
             .storage
             .list_listings_by_postal_code(&payload.postal_code)
             .map_err(internal_err)?;
-        existing = same_cp
-            .into_iter()
-            .find(|cand| is_strict_duplicate(cand, &payload));
+        // Même appartement (règle stricte), sinon même programme neuf publié sur un autre portail : la capture
+        // complète la fiche existante au lieu d'en créer une seconde.
+        existing = match same_cp
+            .iter()
+            .position(|cand| is_strict_duplicate(cand, &payload))
+            .or_else(|| {
+                same_cp
+                    .iter()
+                    .position(|cand| is_same_programme(cand, &payload))
+            }) {
+            Some(idx) => same_cp.into_iter().nth(idx),
+            None => None,
+        };
     }
 
     let now = Utc::now();
     let (mut listing, created, deduplicated, price_dropped) = if let Some(mut prev) = existing {
-        let mut dropped = false;
-        if payload.price > Decimal::ZERO && payload.price != prev.price {
-            if payload.price < prev.price {
-                dropped = true;
-            }
-            let same_as_last = prev
-                .price_history
-                .last()
-                .is_some_and(|e| e.price == payload.price && e.source == payload.source_portal);
-            if !same_as_last {
-                prev.price_history.push(PriceHistoryEntry {
-                    price: payload.price,
-                    observed_at: now,
-                    source: payload.source_portal.clone(),
-                });
-            }
-            // On conserve le prix le plus bas observé entre agences
-            if payload.price < prev.price {
-                prev.price = payload.price;
-            }
-        }
-        if let Some(u) = payload.url.as_ref() {
-            if prev.url.as_deref() != Some(u.as_str()) && !prev.alternate_urls.contains(u) {
-                prev.alternate_urls.push(u.clone());
-            }
-        }
-        // Enrichissement des champs manquants ou moins précis si la nouvelle capture est meilleure
-        let mut geo_needs_refresh = false;
-        let prev_is_resolved = matches!(
-            prev.geo.confidence,
-            maxence_immo_domain::AddressConfidence::Exact
-                | maxence_immo_domain::AddressConfidence::AdemeResolved
+        let merge = merge_capture_into_listing(
+            &mut prev,
+            &payload,
+            &clean_lots,
+            tax_is_estimated,
+            Some(now),
         );
-        // Lots du programme : la dernière capture fait foi (lots vendus retirés, prix mis à jour)
-        if !clean_lots.is_empty() {
-            prev.lots = clean_lots.clone();
-        }
-        if property_type_specificity(payload.property_type)
-            > property_type_specificity(prev.property_type)
-        {
-            prev.property_type = payload.property_type;
-        }
-        if is_junk_commune_name(&prev.commune) && !is_junk_commune_name(&payload.commune) {
-            prev.commune = payload.commune.clone();
-            geo_needs_refresh = true;
-        }
-        let postal_improved = (!is_valid_french_postal(&prev.postal_code)
-            || (commune_for_postal_code(&prev.postal_code).is_none()
-                && commune_for_postal_code(&payload.postal_code).is_some()))
-            && is_valid_french_postal(&payload.postal_code);
-        if postal_improved {
-            prev.postal_code = payload.postal_code.clone();
-            if !is_junk_commune_name(&payload.commune) {
-                prev.commune = payload.commune.clone();
-            }
-            geo_needs_refresh = true;
-        }
-        if prev.title.len() > 92 || prev.title.contains("€/m²") {
-            prev.title = payload.title.clone();
-        }
-        if prev.dpe_letter.is_none() && payload.dpe_letter.is_some() {
-            prev.dpe_letter = payload.dpe_letter.as_ref().map(|s| s.trim().to_uppercase());
-            geo_needs_refresh = true;
-        }
-        if prev.dpe_kwh.is_none() && payload.dpe_kwh.is_some() {
-            prev.dpe_kwh = payload.dpe_kwh;
-            geo_needs_refresh = true;
-        }
-        if prev.ges_letter.is_none() && payload.ges_letter.is_some() {
-            prev.ges_letter = payload.ges_letter.as_ref().map(|s| s.trim().to_uppercase());
-            if !prev_is_resolved {
-                geo_needs_refresh = true;
-            }
-        }
-        if prev.ges_kg.is_none() && payload.ges_kg.is_some() {
-            prev.ges_kg = payload.ges_kg;
-            geo_needs_refresh = true;
-        }
-        if prev.dpe_number.is_none() && payload.dpe_number.is_some() {
-            prev.dpe_number = payload.dpe_number.clone();
-            geo_needs_refresh = true;
-        }
-        if prev.dpe_date.is_none() && payload.dpe_date.is_some() {
-            prev.dpe_date = payload.dpe_date.clone();
-        }
-        if prev.rooms.is_none() && payload.rooms.is_some() {
-            prev.rooms = payload.rooms;
-        }
-        if prev.bedrooms.is_none() && payload.bedrooms.is_some() {
-            prev.bedrooms = payload.bedrooms;
-        }
-        if prev.floor.is_none() && payload.floor.is_some() {
-            prev.floor = payload.floor.clone();
-            if !prev_is_resolved {
-                geo_needs_refresh = true;
-            }
-        }
-        if prev.construction_year.is_none() && payload.construction_year.is_some() {
-            prev.construction_year = payload.construction_year;
-            if !prev_is_resolved {
-                geo_needs_refresh = true;
-            }
-        }
-        let incoming_heat = payload
-            .heating_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let prev_heat_len = prev.heating_type.as_deref().map_or(0, str::len);
-        if let Some(h) = incoming_heat {
-            if prev.heating_type.is_none() || h.len() > prev_heat_len {
-                prev.heating_type = Some(h.to_string());
-                if !prev_is_resolved {
-                    geo_needs_refresh = true;
-                }
-            }
-        }
-        if prev.property_condition.is_none() && payload.property_condition.is_some() {
-            prev.property_condition = payload.property_condition.clone();
-        }
-        if prev.delivery_date.is_none() && payload.delivery_date.is_some() {
-            prev.delivery_date = payload.delivery_date.clone();
-        }
-        if prev.construction_stage.is_none() && payload.construction_stage.is_some() {
-            prev.construction_stage = payload.construction_stage.clone();
-        }
-        for tag in &payload.eligibility_tags {
-            if !prev
-                .eligibility_tags
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(tag))
-            {
-                prev.eligibility_tags.push(tag.clone());
-            }
-        }
-        if !prev.has_balcony_or_terrace && payload.has_balcony_or_terrace {
-            prev.has_balcony_or_terrace = true;
-        }
-        if prev.has_elevator.is_none() && payload.has_elevator.is_some() {
-            prev.has_elevator = payload.has_elevator;
-        }
-        if !prev.has_parking && payload.has_parking {
-            prev.has_parking = true;
-        }
-        if prev.monthly_copro_charges.is_none() && payload.monthly_copro_charges.is_some() {
-            prev.monthly_copro_charges = payload.monthly_copro_charges;
-        }
-        if payload.annual_property_tax.is_some()
-            && (prev.annual_property_tax.is_none()
-                || (prev.annual_property_tax_is_estimated && !tax_is_estimated))
-        {
-            prev.annual_property_tax = payload.annual_property_tax;
-            prev.annual_property_tax_is_estimated = tax_is_estimated;
-        }
-        if prev.monthly_brs_fee.is_none() && payload.monthly_brs_fee.is_some() {
-            prev.monthly_brs_fee = payload.monthly_brs_fee;
-        }
-        if prev.annual_energy_cost_min.is_none() && payload.annual_energy_cost_min.is_some() {
-            prev.annual_energy_cost_min = payload.annual_energy_cost_min;
-        }
-        if prev.annual_energy_cost_max.is_none() && payload.annual_energy_cost_max.is_some() {
-            prev.annual_energy_cost_max = payload.annual_energy_cost_max;
-        }
-        if prev.description.as_deref().map_or(0, str::len)
-            < payload.description.as_deref().map_or(0, str::len)
-        {
-            prev.description = payload.description.clone();
-        }
-        if prev.image_url.is_none() && payload.image_url.is_some() {
-            prev.image_url = payload.image_url.clone();
-        }
-        if prev.raw_address.is_none() && payload.raw_address.is_some() {
-            prev.raw_address = payload.raw_address.clone();
-            geo_needs_refresh = true;
-        }
-        if payload.coord.is_some()
-            && (!prev_is_resolved
-                || (prev.geo.confidence != maxence_immo_domain::AddressConfidence::Exact
-                    && payload.coord_is_exact))
-        {
-            geo_needs_refresh = true;
-        }
-
-        // Recalcule l'empreinte et la validation T2 (1 chambre) à partir des champs fusionnés
-        let merged_synth = IngestListingPayload {
-            lots: Vec::new(),
-            crawl_job_id: None,
-            title: prev.title.clone(),
-            url: prev.url.clone(),
-            source_portal: prev.source_portal.clone(),
-            property_type: prev.property_type,
-            price: prev.price,
-            surface_m2: prev.surface_m2,
-            rooms: prev.rooms,
-            bedrooms: prev.bedrooms,
-            commune: prev.commune.clone(),
-            postal_code: prev.postal_code.clone(),
-            raw_address: prev.raw_address.clone(),
-            coord: if payload.coord_is_exact || !prev_is_resolved {
-                payload.coord.or(prev.geo.coord)
-            } else {
-                prev.geo.coord
-            },
-            coord_is_exact: payload.coord_is_exact
-                || prev.geo.confidence == maxence_immo_domain::AddressConfidence::Exact,
-            dpe_letter: prev.dpe_letter.clone(),
-            dpe_kwh: prev.dpe_kwh,
-            ges_letter: prev.ges_letter.clone(),
-            ges_kg: prev.ges_kg,
-            dpe_number: prev.dpe_number.clone(),
-            dpe_date: prev.dpe_date.clone(),
-            floor: prev.floor.clone(),
-            construction_year: prev.construction_year,
-            heating_type: prev.heating_type.clone(),
-            property_condition: prev.property_condition.clone(),
-            delivery_date: prev.delivery_date.clone(),
-            construction_stage: prev.construction_stage.clone(),
-            eligibility_tags: prev.eligibility_tags.clone(),
-            has_balcony_or_terrace: prev.has_balcony_or_terrace,
-            has_elevator: prev.has_elevator,
-            has_parking: prev.has_parking,
-            monthly_copro_charges: prev.monthly_copro_charges,
-            annual_property_tax: prev.annual_property_tax,
-            monthly_brs_fee: prev.monthly_brs_fee,
-            annual_energy_cost_min: prev.annual_energy_cost_min,
-            annual_energy_cost_max: prev.annual_energy_cost_max,
-            description: prev.description.clone(),
-            image_url: prev.image_url.clone(),
-        };
-        let (merged_1b, merged_1b_note) = evaluate_one_bedroom(&merged_synth);
-        prev.is_valid_one_bedroom = merged_1b;
-        prev.one_bedroom_note = merged_1b_note;
-        prev.fingerprint = compute_dedup_fingerprint(
-            &prev.postal_code,
-            prev.surface_m2,
-            prev.rooms,
-            prev.dpe_letter.as_deref(),
-        );
-
+        let geo_needs_refresh = merge.geo_needs_refresh;
+        let merged_synth = merge.merged_synth;
+        let dropped = merge.price_dropped;
         if geo_needs_refresh {
             let candidate_geo = resolve_listing_geo(
                 &state.http,
@@ -3549,13 +3980,9 @@ async fn api_ingest_listing(
                 profile.max_walk_minutes,
             )
             .await;
-            let conf_rank = |c: maxence_immo_domain::AddressConfidence| match c {
-                maxence_immo_domain::AddressConfidence::Exact => 4,
-                maxence_immo_domain::AddressConfidence::AdemeResolved => 3,
-                maxence_immo_domain::AddressConfidence::MultipleCandidates => 2,
-                maxence_immo_domain::AddressConfidence::Approximate => 1,
-            };
-            if conf_rank(candidate_geo.confidence) >= conf_rank(prev.geo.confidence) {
+            if address_confidence_rank(candidate_geo.confidence)
+                >= address_confidence_rank(prev.geo.confidence)
+            {
                 prev.geo = candidate_geo;
             }
         }
@@ -3573,6 +4000,10 @@ async fn api_ingest_listing(
 
         let new_listing = Listing {
             lots: clean_lots.clone(),
+            program_name: payload
+                .program_name
+                .clone()
+                .or_else(|| programme_name_from_title(&payload.title)),
             id: Uuid::new_v4().to_string(),
             fingerprint,
             title: payload.title.clone(),
@@ -3685,6 +4116,8 @@ struct ReclassifyAllResponse {
     bootstrap: BootstrapResponse,
     updated_count: usize,
     total_count: usize,
+    /// Fiches en double absorbées par la fiche du même bien (puis supprimées).
+    merged_count: usize,
     message: String,
 }
 
@@ -3699,7 +4132,8 @@ async fn api_reclassify_all_listings(
         stations.iter().map(|s| (s.id.as_str(), s)).collect();
     let listings = state.storage.list_listings().map_err(internal_err)?;
     let total_count = listings.len();
-    let mut updated_listings: Vec<Listing> = Vec::new();
+    let mut all_listings: Vec<Listing> = Vec::with_capacity(total_count);
+    let mut changed_flags: Vec<bool> = Vec::with_capacity(total_count);
 
     for mut listing in listings {
         let mut changed = false;
@@ -3868,6 +4302,7 @@ async fn api_reclassify_all_listings(
         let synth_for_eval = IngestListingPayload {
             lots: Vec::new(),
             crawl_job_id: None,
+            program_name: None,
             title: listing.title.clone(),
             url: listing.url.clone(),
             source_portal: listing.source_portal.clone(),
@@ -3980,20 +4415,46 @@ async fn api_reclassify_all_listings(
             }
             evaluate_listing_finance(&mut listing, &profile, &baremes, &weights);
             listing.updated_at = Utc::now();
-            updated_listings.push(listing);
         }
+        all_listings.push(listing);
+        changed_flags.push(changed);
     }
 
+    // Fiches en double (même appartement, ou même programme neuf vu sur deux portails) : la plus ancienne absorbe les
+    // autres, qui sont supprimées dans la même transaction.
+    let (merged_into, removed_ids) = merge_duplicate_listings(&mut all_listings, Utc::now());
+    for &idx in &merged_into {
+        let listing = &mut all_listings[idx];
+        if let Some(st_id) = listing.geo.nearest_station_id.as_deref() {
+            if let Some(st) = stations_by_id.get(st_id) {
+                listing.dvf_local_median_m2 = Some(st.median_t2_price_per_m2);
+                listing.dvf_diff_pct = compute_dvf_diff_pct(
+                    listing.price,
+                    listing.surface_m2,
+                    st.median_t2_price_per_m2,
+                );
+            }
+        }
+        evaluate_listing_finance(listing, &profile, &baremes, &weights);
+        changed_flags[idx] = true;
+    }
+    let updated_listings: Vec<Listing> = all_listings
+        .into_iter()
+        .zip(changed_flags)
+        .filter(|(l, changed)| *changed && !removed_ids.contains(&l.id))
+        .map(|(l, _)| l)
+        .collect();
     let updated_count = updated_listings.len();
-    if !updated_listings.is_empty() {
+    let merged_count = removed_ids.len();
+    if !updated_listings.is_empty() || !removed_ids.is_empty() {
         state
             .storage
-            .upsert_listings_batch(&updated_listings)
+            .apply_listing_changes(&updated_listings, &removed_ids)
             .map_err(internal_err)?;
     }
 
     let Json(bootstrap) = api_bootstrap(State(state)).await?;
-    let message = if updated_count > 0 {
+    let mut message = if updated_count > 0 {
         format!(
             "{} annonce{} reclassifiée{} / enrichie{} (Neuf/TVA/BRS, copro, facture énergie, taxe foncière, année/chauffage ADEME & plans LBP recalculés) !",
             updated_count,
@@ -4001,14 +4462,29 @@ async fn api_reclassify_all_listings(
             if updated_count > 1 { "s" } else { "" },
             if updated_count > 1 { "s" } else { "" }
         )
-    } else {
+    } else if merged_count == 0 {
         "Toutes vos annonces sont déjà proprement classifiées et enrichies.".to_string()
+    } else {
+        String::new()
     };
+    if merged_count > 0 {
+        let s = if merged_count > 1 { "s" } else { "" };
+        let merged_text = format!(
+            "{} fiche{} en double fusionnée{} avec la fiche du même bien (sources, lots et informations réunis).",
+            merged_count, s, s
+        );
+        message = if message.is_empty() {
+            merged_text
+        } else {
+            format!("{} {}", message, merged_text)
+        };
+    }
 
     Ok(Json(ReclassifyAllResponse {
         bootstrap,
         updated_count,
         total_count,
+        merged_count,
         message,
     }))
 }
@@ -4177,6 +4653,7 @@ async fn api_resolve_listing_address(
     let synth = IngestListingPayload {
         lots: Vec::new(),
         crawl_job_id: None,
+        program_name: None,
         title: listing.title.clone(),
         url: listing.url.clone(),
         source_portal: listing.source_portal.clone(),
@@ -7843,6 +8320,7 @@ mod tests {
             price,
             surface_m2: surface,
             floor: Some("  ".to_string()),
+            source_portal: Some("Ignoré".to_string()),
             financing: Some(maxence_immo_domain::LotFinancingSummary {
                 envelope_kind: maxence_immo_domain::EnvelopeKind::NeufBrs,
                 financeable: true,
@@ -7855,16 +8333,19 @@ mod tests {
                 charges_prorated: false,
             }),
         };
-        let clean = sanitize_listing_lots(&[
-            lot(Some("B12"), dd("198000"), 44.1),
-            lot(Some("A03"), dd("176900"), 43.9),
-            lot(Some("A03"), dd("176900"), 43.9),
-            lot(None, dd("182500.456"), 42.555),
-            lot(None, dd("182500.456"), 42.555),
-            lot(Some("X"), dd("12000"), 40.0),
-            lot(Some("Y"), dd("190000"), f64::NAN),
-            lot(Some("Z"), dd("190000"), 400.0),
-        ]);
+        let clean = sanitize_listing_lots(
+            &[
+                lot(Some("B12"), dd("198000"), 44.1),
+                lot(Some("A03"), dd("176900"), 43.9),
+                lot(Some("A03"), dd("176900"), 43.9),
+                lot(None, dd("182500.456"), 42.555),
+                lot(None, dd("182500.456"), 42.555),
+                lot(Some("X"), dd("12000"), 40.0),
+                lot(Some("Y"), dd("190000"), f64::NAN),
+                lot(Some("Z"), dd("190000"), 400.0),
+            ],
+            "SeLoger Neuf",
+        );
         let got: Vec<(Option<&str>, Decimal, f64)> = clean
             .iter()
             .map(|l| (l.reference.as_deref(), l.price, l.surface_m2))
@@ -7877,14 +8358,443 @@ mod tests {
                 (Some("B12"), dd("198000"), 44.1),
             ]
         );
-        // Évaluation reçue ignorée, étage vide retiré
-        assert!(clean
-            .iter()
-            .all(|l| l.financing.is_none() && l.floor.is_none()));
+        // Évaluation reçue ignorée, étage vide retiré, portail de la capture (jamais celui envoyé par la page)
+        assert!(clean.iter().all(|l| l.financing.is_none()
+            && l.floor.is_none()
+            && l.source_portal.as_deref() == Some("SeLoger Neuf")));
         let many: Vec<ListingLot> = (0..100)
             .map(|i| lot(None, Decimal::from(150_000 + i * 1_000), 40.0))
             .collect();
-        assert_eq!(sanitize_listing_lots(&many).len(), MAX_LISTING_LOTS);
+        assert_eq!(
+            sanitize_listing_lots(&many, "SeLoger Neuf").len(),
+            MAX_LISTING_LOTS
+        );
+    }
+
+    fn merge_lot(
+        price: &str,
+        surface_m2: f64,
+        floor: Option<&str>,
+        portal: Option<&str>,
+    ) -> ListingLot {
+        ListingLot {
+            reference: None,
+            rooms: Some(2),
+            price: dd(price),
+            surface_m2,
+            floor: floor.map(String::from),
+            source_portal: portal.map(String::from),
+            financing: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn merge_fixture(
+        id: &str,
+        portal: &str,
+        pt: maxence_immo_domain::PropertyType,
+        price: &str,
+        surface_m2: f64,
+        title: &str,
+        url: &str,
+        days_ago: i64,
+    ) -> Listing {
+        use maxence_immo_domain::{AddressConfidence, GeoResolution, ListingScore};
+        let at = Utc::now() - chrono::Duration::days(days_ago);
+        Listing {
+            lots: Vec::new(),
+            program_name: None,
+            id: id.to_string(),
+            fingerprint: "fp".to_string(),
+            title: title.to_string(),
+            url: Some(url.to_string()),
+            source_portal: portal.to_string(),
+            property_type: pt,
+            price: dd(price),
+            surface_m2,
+            rooms: Some(2),
+            bedrooms: Some(1),
+            is_valid_one_bedroom: true,
+            one_bedroom_note: String::new(),
+            commune: "Noisy-le-Grand".to_string(),
+            postal_code: "93160".to_string(),
+            raw_address: None,
+            dpe_letter: None,
+            dpe_kwh: None,
+            ges_letter: None,
+            ges_kg: None,
+            dpe_number: None,
+            dpe_date: None,
+            floor: None,
+            construction_year: None,
+            heating_type: None,
+            property_condition: None,
+            delivery_date: None,
+            construction_stage: None,
+            eligibility_tags: Vec::new(),
+            has_balcony_or_terrace: false,
+            has_elevator: None,
+            has_parking: false,
+            monthly_copro_charges: None,
+            annual_property_tax: Some(dd("900")),
+            annual_property_tax_is_estimated: true,
+            monthly_brs_fee: None,
+            annual_energy_cost_min: None,
+            annual_energy_cost_max: None,
+            description: None,
+            image_url: None,
+            status: ListingStatus::Nouveau,
+            user_notes: String::new(),
+            price_history: vec![PriceHistoryEntry {
+                price: dd(price),
+                observed_at: at,
+                source: portal.to_string(),
+            }],
+            alternate_urls: Vec::new(),
+            dvf_local_median_m2: None,
+            dvf_diff_pct: None,
+            geo: GeoResolution {
+                confidence: AddressConfidence::Approximate,
+                confidence_label: String::new(),
+                resolved_address: None,
+                coord: None,
+                nearest_station_id: None,
+                nearest_station_name: None,
+                nearest_station_lines: Vec::new(),
+                walk_minutes: None,
+                walk_distance_m: None,
+                walk_minutes_min: None,
+                walk_minutes_max: None,
+                within_10_min: None,
+                route_geojson: None,
+                ademe_candidates: Vec::new(),
+                georisques_flood_alert: false,
+                georisques_summary: None,
+            },
+            financing: None,
+            score: ListingScore {
+                total: 0,
+                transit_score: 0,
+                finance_score: 0,
+                dvf_score: 0,
+                quality_score: 0,
+                risk_score: 0,
+                verdict: String::new(),
+                strengths: Vec::new(),
+                warnings: Vec::new(),
+                phone_questions: Vec::new(),
+            },
+            created_at: at,
+            updated_at: at,
+        }
+    }
+
+    #[test]
+    fn programme_lots_are_merged_per_portal_and_lot_drops_are_real_drops() {
+        let seloger = vec![
+            merge_lot("215000", 41.0, Some("2e"), None),
+            merge_lot("230000", 44.0, None, None),
+        ];
+        // Logic-Immo : un lot de plus, et le lot de 44 m² déjà vu sur SeLoger (compté une seule fois)
+        let logic = vec![
+            merge_lot("199000", 39.5, Some("1er"), Some("Logic-Immo Neuf")),
+            merge_lot("230000", 44.0, None, Some("Logic-Immo Neuf")),
+        ];
+        let merged = merge_programme_lots(&seloger, "SeLoger Neuf", &logic, "Logic-Immo Neuf");
+        let got: Vec<(Decimal, f64, Option<&str>)> = merged
+            .iter()
+            .map(|l| (l.price, l.surface_m2, l.source_portal.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (dd("199000"), 39.5, Some("Logic-Immo Neuf")),
+                (dd("215000"), 41.0, Some("SeLoger Neuf")),
+                (dd("230000"), 44.0, Some("SeLoger Neuf")),
+            ]
+        );
+        // Nouvelle capture SeLoger : le lot de 44 m² est vendu, celui de 41 m² baisse. Le lot Logic-Immo reste.
+        let recapture = vec![merge_lot("210000", 41.0, Some("2e"), None)];
+        let after = merge_programme_lots(&merged, "SeLoger Neuf", &recapture, "SeLoger Neuf");
+        assert_eq!(
+            after
+                .iter()
+                .map(|l| (l.price, l.source_portal.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                (dd("199000"), Some("Logic-Immo Neuf")),
+                (dd("210000"), Some("SeLoger Neuf")),
+            ]
+        );
+        assert!(programme_lot_price_dropped(&merged, "SeLoger Neuf", &after));
+        // Un lot moins cher qui apparaît n'est pas une baisse de prix.
+        let new_cheaper = vec![merge_lot("185000", 38.0, None, Some("Logic-Immo Neuf"))];
+        let with_new =
+            merge_programme_lots(&after, "SeLoger Neuf", &new_cheaper, "Logic-Immo Neuf");
+        assert!(!programme_lot_price_dropped(
+            &after,
+            "SeLoger Neuf",
+            &with_new
+        ));
+        assert_eq!(
+            with_new.len(),
+            2,
+            "le lot Logic-Immo de 199 000 € a disparu de Logic-Immo"
+        );
+    }
+
+    #[test]
+    fn same_programme_capture_completes_the_listing_from_the_other_portal() {
+        use maxence_immo_domain::PropertyType;
+        let mut prev = merge_fixture(
+            "a",
+            "SeLoger Neuf",
+            PropertyType::NeufVefa,
+            "215000",
+            41.0,
+            "LE TRIANON — T2 41 m² · Noisy-le-Grand",
+            "https://www.selogerneuf.com/annonces/neuf/programme/noisy-le-grand-93/1/",
+            3,
+        );
+        prev.lots = vec![
+            merge_lot("215000", 41.0, Some("2e"), None),
+            merge_lot("230000", 44.0, None, None),
+        ];
+        let mut capture = listing_to_payload(&prev);
+        capture.source_portal = "Logic-Immo Neuf".to_string();
+        capture.url = Some(
+            "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-1".to_string(),
+        );
+        capture.title = "Le Trianon — T2 39.5 m² · Noisy-le-Grand".to_string();
+        capture.program_name = sanitize_program_name(Some("  Le   Trianon "));
+        capture.price = dd("199000");
+        capture.surface_m2 = 39.5;
+        capture.delivery_date = Some("4e trimestre 2027".to_string());
+        capture.has_parking = true;
+        capture.description =
+            Some("Résidence de 32 logements avec parking en sous-sol.".to_string());
+        let lots = sanitize_listing_lots(
+            &[merge_lot("199000", 39.5, Some("1er"), None)],
+            "Logic-Immo Neuf",
+        );
+        assert!(maxence_immo_scoring::is_same_programme(&prev, &capture));
+
+        let merge = merge_capture_into_listing(&mut prev, &capture, &lots, true, Some(Utc::now()));
+        assert!(!merge.price_dropped, "un autre lot, pas une baisse");
+        assert_eq!(prev.lots.len(), 3);
+        assert_eq!(prev.price, dd("199000"));
+        assert_eq!(prev.surface_m2, 39.5);
+        assert_eq!(prev.floor.as_deref(), Some("1er"));
+        assert_eq!(prev.title, "LE TRIANON — T2 39,5 m² · Noisy-le-Grand");
+        assert_eq!(prev.program_name.as_deref(), Some("Le Trianon"));
+        assert_eq!(prev.delivery_date.as_deref(), Some("4e trimestre 2027"));
+        assert!(prev.has_parking);
+        assert_eq!(prev.source_portal, "SeLoger Neuf");
+        assert_eq!(
+            prev.alternate_urls,
+            vec![
+                "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-1"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            prev.price_history
+                .last()
+                .map(|e| (e.price, e.source.as_str())),
+            Some((dd("199000"), "Logic-Immo Neuf"))
+        );
+
+        assert_eq!(sanitize_program_name(Some("T2 40 m² à 199 000 €")), None);
+        assert_eq!(sanitize_program_name(Some(" ")), None);
+    }
+
+    #[test]
+    fn a_price_drop_is_measured_portal_by_portal() {
+        use maxence_immo_domain::PropertyType;
+        let mut prev = merge_fixture(
+            "flat",
+            "SeLoger",
+            PropertyType::Ancien,
+            "199000",
+            40.0,
+            "T2 Ancien · 40 m² — Noisy-le-Grand",
+            "https://www.seloger.com/annonces/achat/appartement/noisy-le-grand-93/1.htm",
+            5,
+        );
+        // Une autre agence publie le même bien moins cher : prix le plus bas retenu, pas une baisse
+        let mut other_agency = listing_to_payload(&prev);
+        other_agency.source_portal = "Bien'ici".to_string();
+        other_agency.url = Some("https://www.bienici.com/annonce/vente/x".to_string());
+        other_agency.price = dd("195000");
+        let m = merge_capture_into_listing(&mut prev, &other_agency, &[], false, Some(Utc::now()));
+        assert!(!m.price_dropped);
+        assert_eq!(prev.price, dd("195000"));
+        assert_eq!(prev.price_history.len(), 2);
+        // SeLoger republie au même prix : rien de nouveau dans l'historique
+        let same = listing_to_payload(&merge_fixture(
+            "flat",
+            "SeLoger",
+            PropertyType::Ancien,
+            "199000",
+            40.0,
+            "T2 Ancien · 40 m² — Noisy-le-Grand",
+            "https://www.seloger.com/annonces/achat/appartement/noisy-le-grand-93/1.htm",
+            0,
+        ));
+        let m = merge_capture_into_listing(&mut prev, &same, &[], false, Some(Utc::now()));
+        assert!(!m.price_dropped);
+        assert_eq!(prev.price_history.len(), 2);
+        // SeLoger baisse à 197 000 € : vraie baisse (même si Bien'ici reste moins cher)
+        let mut lower = same.clone();
+        lower.price = dd("197000");
+        let m = merge_capture_into_listing(&mut prev, &lower, &[], false, Some(Utc::now()));
+        assert!(m.price_dropped);
+        assert_eq!(prev.price, dd("195000"));
+        assert_eq!(prev.price_history.len(), 3);
+    }
+
+    #[test]
+    fn saved_duplicates_are_merged_once_into_the_oldest_listing() {
+        use maxence_immo_domain::PropertyType;
+        let mut seloger = merge_fixture(
+            "seloger",
+            "SeLoger Neuf",
+            PropertyType::NeufVefa,
+            "215000",
+            41.0,
+            "LE TRIANON — T2 41 m² · Noisy-le-Grand",
+            "https://www.selogerneuf.com/annonces/neuf/programme/noisy-le-grand-93/1/",
+            10,
+        );
+        seloger.status = ListingStatus::Favori;
+        seloger.user_notes = "Appeler le promoteur".to_string();
+        seloger.lots = vec![merge_lot("215000", 41.0, None, None)];
+        let mut logic = merge_fixture(
+            "logic",
+            "Logic-Immo Neuf",
+            PropertyType::NeufVefa,
+            "199000",
+            39.5,
+            "Le Trianon — T2 39.5 m² · Noisy-le-Grand",
+            "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-1",
+            2,
+        );
+        logic.program_name = Some("Le Trianon".to_string());
+        logic.status = ListingStatus::Ecarte;
+        logic.user_notes = "Trop loin ?".to_string();
+        logic.lots = vec![merge_lot("199000", 39.5, None, Some("Logic-Immo Neuf"))];
+        logic.alternate_urls = vec![
+            "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-1?v=2"
+                .to_string(),
+        ];
+        let other_programme = merge_fixture(
+            "terrasses",
+            "Logic-Immo Neuf",
+            PropertyType::NeufVefa,
+            "205000",
+            41.0,
+            "Les Terrasses — T2 41 m² · Noisy-le-Grand",
+            "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-2",
+            1,
+        );
+        // Même appartement ancien sur deux portails (DPE identique), et un appartement voisin distinct
+        let mut flat_a = merge_fixture(
+            "flat-a",
+            "SeLoger",
+            PropertyType::Ancien,
+            "195000",
+            40.0,
+            "T2 Ancien · 40 m² — Noisy-le-Grand",
+            "https://www.seloger.com/annonces/achat/appartement/noisy-le-grand-93/1.htm",
+            5,
+        );
+        flat_a.dpe_letter = Some("D".to_string());
+        let mut flat_a_bis = merge_fixture(
+            "flat-a-bis",
+            "Bien'ici",
+            PropertyType::Ancien,
+            "198000",
+            40.2,
+            "T2 Ancien · 40,2 m² — Noisy-le-Grand",
+            "https://www.bienici.com/annonce/vente/noisy-le-grand/appartement/2pieces/x",
+            4,
+        );
+        flat_a_bis.dpe_letter = Some("D".to_string());
+        let mut flat_b = merge_fixture(
+            "flat-b",
+            "Bien'ici",
+            PropertyType::Ancien,
+            "219000",
+            41.0,
+            "T2 Ancien · 41 m² — Noisy-le-Grand",
+            "https://www.bienici.com/annonce/vente/noisy-le-grand/appartement/2pieces/y",
+            3,
+        );
+        flat_b.dpe_letter = Some("D".to_string());
+
+        let storage = Storage::open_in_memory().unwrap();
+        let mut all = vec![
+            logic.clone(),
+            other_programme,
+            flat_a_bis,
+            seloger.clone(),
+            flat_b,
+            flat_a,
+        ];
+        storage.upsert_listings_batch(&all).unwrap();
+
+        let (kept_idx, removed) = merge_duplicate_listings(&mut all, Utc::now());
+        let mut removed_sorted = removed.clone();
+        removed_sorted.sort();
+        assert_eq!(
+            removed_sorted,
+            vec!["flat-a-bis".to_string(), "logic".to_string()]
+        );
+        let kept_ids: Vec<&str> = kept_idx.iter().map(|&i| all[i].id.as_str()).collect();
+        assert!(kept_ids.contains(&"seloger") && kept_ids.contains(&"flat-a"));
+
+        let kept = all.iter().find(|l| l.id == "seloger").unwrap();
+        assert_eq!(kept.status, ListingStatus::Favori);
+        assert!(kept.user_notes.starts_with("Appeler le promoteur"));
+        assert!(kept
+            .user_notes
+            .contains("Statut de la fiche fusionnée : Écarté."));
+        assert!(kept.user_notes.contains("Trop loin ?"));
+        assert_eq!(kept.created_at, seloger.created_at);
+        assert_eq!(kept.alternate_urls.len(), 2);
+        assert_eq!(kept.price_history.len(), 2);
+        assert!(kept.price_history[0].observed_at <= kept.price_history[1].observed_at);
+        assert_eq!(kept.lots.len(), 2);
+        assert_eq!(kept.price, dd("199000"));
+        assert_eq!(kept.program_name.as_deref(), Some("Le Trianon"));
+
+        // Une seconde passe ne fusionne plus rien
+        let mut survivors: Vec<Listing> = all
+            .iter()
+            .filter(|l| !removed.contains(&l.id))
+            .cloned()
+            .collect();
+        let (again, removed_again) = merge_duplicate_listings(&mut survivors, Utc::now());
+        assert!(again.is_empty() && removed_again.is_empty());
+
+        // Enregistrement : une transaction, les URL de la fiche absorbée mènent à la fiche gardée
+        let updated: Vec<Listing> = kept_idx.iter().map(|&i| all[i].clone()).collect();
+        storage.apply_listing_changes(&updated, &removed).unwrap();
+        assert_eq!(storage.list_listings().unwrap().len(), 4);
+        let found = storage
+            .find_listing_by_url(
+                "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-1",
+            )
+            .unwrap()
+            .expect("URL absorbée retrouvée");
+        assert_eq!(found.id, "seloger");
+        let found_alt = storage
+            .find_listing_by_url(
+                "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-1?v=2",
+            )
+            .unwrap()
+            .expect("URL alternative absorbée retrouvée");
+        assert_eq!(found_alt.id, "seloger");
     }
 
     #[tokio::test]

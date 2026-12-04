@@ -1222,6 +1222,10 @@ pub struct Listing {
     /// l'enveloppe de la formule du bien. Le prix et la surface de l'annonce sont ceux du lot le moins cher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lots: Vec<ListingLot>,
+    /// Nom du programme neuf (« LE TRIANON »), quand le portail le donne : sert à reconnaître le même programme
+    /// publié sur deux portails (SeLoger Neuf, Logic-Immo Neuf…) pour fusionner les deux fiches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_name: Option<String>,
 }
 
 /// Lot d'un programme neuf (SeLoger Neuf) : un appartement précis, avec son propre prix et sa propre surface.
@@ -1236,6 +1240,9 @@ pub struct ListingLot {
     pub surface_m2: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor: Option<String>,
+    /// Portail où le lot a été vu : une nouvelle capture d'un portail ne remplace que ses propres lots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_portal: Option<String>,
     /// Évaluation par l'application (jamais reprise de la charge utile de l'extension).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub financing: Option<LotFinancingSummary>,
@@ -1315,6 +1322,9 @@ pub struct IngestListingPayload {
     /// plafond de prix de la collecte avec sa propre classification avant d'enregistrer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_job_id: Option<String>,
+    /// Nom du programme neuf affiché par le portail (voir `Listing::program_name`).
+    #[serde(default)]
+    pub program_name: Option<String>,
 }
 
 /// Pièce justificative de la checklist La Banque Postale.

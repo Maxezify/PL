@@ -180,3 +180,73 @@ test('hors SeLoger Neuf : bloc « Annonces similaires » écarté, pas de borne 
     await browser.close();
   }
 });
+
+// Fiche programme SeLoger Neuf (structure __NEXT_DATA__ observée : detailsAnnonce.annonce, lots par typologie).
+const TRIANON_URL = 'https://www.selogerneuf.com/annonces/neuf/programme/villiers-sur-marne-94/244391225/';
+const TRIANON_NEXT_DATA = {
+  props: {
+    initialReduxState: {
+      detailsAnnonce: {
+        annonce: {
+          name: 'LE TRIANON',
+          availability: '2027-10-01',
+          ssotGeoData: {
+            postalCode: '94350',
+            cityName: 'Villiers-sur-Marne',
+            address: '12 rue de la Gare',
+            coordinates: { lat: 48.8261, lon: 2.5447 },
+            isRandomised: false,
+          },
+          propertyTypes: [
+            {
+              rooms: 2,
+              propertiesByType: [
+                { id: 'B12', rooms: 2, price: 214000, livingArea: 44.1 },
+                { id: 'A03', rooms: 2, price: 199000, livingArea: 41.2 },
+              ],
+            },
+            { rooms: 3, propertiesByType: [{ id: 'C01', rooms: 3, price: 265000, livingArea: 62 }] },
+          ],
+        },
+      },
+    },
+  },
+};
+const TRIANON_HTML = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<title>LE TRIANON - Programme neuf Villiers-sur-Marne - SeLoger Neuf</title>
+<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(TRIANON_NEXT_DATA)}</script></head>
+<body><main><h1>LE TRIANON</h1>
+<p>Programme neuf de 32 logements du studio au 4 pièces, livraison au 4e trimestre 2027. Éligible PTZ.</p>
+<p>Appartement 2 pièces de 41,2 m² à partir de 199 000 €.</p></main></body></html>`;
+
+test('SeLoger Neuf : la fiche programme envoie le nom du programme et ses lots T2', { skip: !chromium }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.route('**/*', (route) =>
+      route.request().url() === TRIANON_URL
+        ? route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: TRIANON_HTML })
+        : route.fulfill({ status: 204, body: '' })
+    );
+    await page.goto(TRIANON_URL);
+    await page.evaluate(() => {
+      window.__MAXENCE_TEST_EXPORT__ = {};
+    });
+    await page.addScriptTag({ content: SOURCE });
+    const p = await page.evaluate(() => window.__MAXENCE_TEST_EXPORT__.extractListingFromPage(true));
+    assert.ok(p, 'fiche extraite');
+    assert.equal(p.program_name, 'LE TRIANON');
+    assert.match(p.title, /^LE TRIANON — T2 41\.2 m² · Villiers-sur-Marne$/);
+    assert.equal(String(p.price), '199000', 'le prix (décimal en texte) est celui du lot le moins cher');
+    assert.equal(p.postal_code, '94350');
+    assert.deepEqual(
+      p.lots.map((l) => [l.reference, Number(l.price), l.surface_m2]),
+      [
+        ['A03', 199000, 41.2],
+        ['B12', 214000, 44.1],
+      ]
+    );
+  } finally {
+    await browser.close();
+  }
+});

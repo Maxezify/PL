@@ -1904,7 +1904,15 @@
 
   /* Plafonds de prix par formule : logique pure dans ui/search.js (testée par scripts/tests/search.test.mjs). */
   const { SEARCH_FORMULAS, SEARCH_MODES, NEUF_KINDS, isNeufSearchMode } = window.MaxenceSearch;
-  const { LISTING_FORMULA_FILTERS, assessListing, isUnderCeiling, matchesFormulaFilter, summarizeByFormula, describeLots } =
+  const {
+    LISTING_FORMULA_FILTERS,
+    assessListing,
+    isUnderCeiling,
+    matchesFormulaFilter,
+    summarizeByFormula,
+    describeLots,
+    hasPriceDrop,
+  } =
     window.MaxenceListings;
 
   function computeSearchBudget(mode, negoPct) {
@@ -2737,6 +2745,60 @@
     );
   }
 
+  /** Nom du portail d'une URL d'annonce (« Logic-Immo Neuf », « SeLoger »…), à défaut le domaine. */
+  function portalNameFromUrl(url) {
+    let host = '';
+    try {
+      host = new URL(String(url || '')).hostname.toLowerCase();
+    } catch (_) {
+      return '';
+    }
+    if (host.endsWith('selogerneuf.com')) return 'SeLoger Neuf';
+    if (host.endsWith('seloger.com')) return 'SeLoger';
+    if (host === 'neuf.logic-immo.com') return 'Logic-Immo Neuf';
+    if (host.endsWith('logic-immo.com')) return 'Logic-Immo';
+    if (host.endsWith('leboncoin.fr')) return 'Leboncoin';
+    if (host.endsWith('bienici.com')) return 'Bien’ici';
+    return host.replace(/^www\./, '');
+  }
+
+  /**
+   * Toutes les sources d'une fiche : l'annonce d'origine puis celles réunies par fusion (même bien vu sur un autre
+   * portail ou republié). Chaque source garde son lien.
+   */
+  function listingSources(l) {
+    const out = [];
+    const seen = new Set();
+    const push = (url, label) => {
+      const u = String(url || '').trim();
+      if (!u || seen.has(u)) return;
+      seen.add(u);
+      out.push({ url: u, label: label || portalNameFromUrl(u) || 'Annonce' });
+    };
+    if (l.url) push(l.url, l.source_portal);
+    for (const u of Array.isArray(l.alternate_urls) ? l.alternate_urls : []) push(u, portalNameFromUrl(u));
+    if (!out.length && l.source_portal) out.push({ url: '', label: l.source_portal });
+    return out;
+  }
+
+  function renderListingSources(l) {
+    const sources = listingSources(l);
+    if (!sources.length) return 'Source : —';
+    const links = sources
+      .map((src) =>
+        src.url
+          ? `<button type="button" class="btn-link-xs" data-open-source="${esc(src.url)}" data-source-label="${esc(src.label)}" title="${esc(src.url)}">${esc(src.label)} ↗</button>`
+          : esc(src.label)
+      )
+      .join(' · ');
+    const portals = new Set(sources.map((src) => src.label));
+    const merged =
+      sources.length > 1
+        ? ` <span class="tag tag-info" title="Fiches du même bien réunies : informations, lots et historique de prix complétés">${portals.size > 1 ? `${portals.size} portails` : `${sources.length} annonces`} réunis</span>`
+        : '';
+    return `Source${sources.length > 1 ? 's' : ''} : ${links}${merged}`;
+  }
+
   /** Lots T2 d'un programme : prix, surface, €/m², position face au plafond et plan de financement de chaque lot. */
   function renderListingLotsSection(l, budget) {
     const a = assessListing(l, budget);
@@ -2749,6 +2811,8 @@
     }
     const listingPrice = Number(l.price);
     const prorated = lots.some((x) => x.financing && x.financing.charges_prorated);
+    // Lots réunis depuis plusieurs portails : chaque ligne dit où le lot a été vu.
+    const multiPortalLots = new Set(lots.map((x) => x.source_portal || l.source_portal || '')).size > 1;
     const rows = lots
       .map((x, i) => {
         const meta = LISTING_LEVEL_META[x.level] || LISTING_LEVEL_META.unknown;
@@ -2764,11 +2828,14 @@
         const sub = [x.surface_m2 != null ? fmtM2(x.surface_m2) : null, x.floor ? `ét. ${esc(x.floor)}` : null]
           .filter(Boolean)
           .join(' · ');
+        const portalLine = multiPortalLots
+          ? `<div class="lots-sub lots-portal">${esc(x.source_portal || l.source_portal || '')}</div>`
+          : '';
         return `
           <tr class="${isListingLot ? 'is-listing-lot' : ''}">
             <td><b>${x.reference ? `Lot ${esc(x.reference)}` : `Lot ${i + 1}`}</b>${
               isListingLot ? ' <span class="lots-pin" title="Prix et surface affichés pour l’annonce">annonce</span>' : ''
-            }${sub ? `<div class="lots-sub">${sub}</div>` : ''}</td>
+            }${sub ? `<div class="lots-sub">${sub}</div>` : ''}${portalLine}</td>
             <td class="num"><strong>${fmtEur(x.price)}</strong>${
               x.price_per_m2 != null ? `<div class="lots-sub">${fmtEur(x.price_per_m2)}/m²</div>` : ''
             }</td>
@@ -2789,7 +2856,7 @@
         </div>
         <p class="lots-note">Chaque lot est évalué avec la formule et le profil de l’annonce, à son propre prix.${
           prorated ? ' Charges, taxe foncière et redevance BRS de l’annonce rapportées à la surface de chaque lot.' : ''
-        } L’annonce affiche le lot le moins cher.</p>
+        } L’annonce affiche le lot le moins cher${multiPortalLots ? ', tous portails confondus (un lot publié sur deux portails n’est compté qu’une fois)' : ''}.</p>
       </div>`;
   }
 
@@ -2861,8 +2928,7 @@
           l.geo?.walk_minutes != null
             ? `${l.geo.walk_minutes.toFixed(0)} min · ${l.geo.nearest_station_name || ''}`
             : 'Distance à confirmer';
-        const priceDrop =
-          (l.price_history || []).length > 1 && Number(l.price) < Number(l.price_history[0].price);
+        const priceDrop = hasPriceDrop(l);
         const condMalusTag =
           l.property_condition && conditionPenaltyLevel(l.property_condition) > 0
             ? conditionBadge(l.property_condition, { compact: true })
@@ -2998,7 +3064,7 @@
           </div>
           <h2>${esc(l.title)}</h2>
           <div style="font-size:13px;color:var(--ink-secondary);">
-            ${esc(l.commune)} (${esc(l.postal_code)}) · <strong>${fmtEur(l.price)}</strong> (${fmtEur(Number(l.price) / Math.max(1, l.surface_m2))}/m²) · ${fmtM2(l.surface_m2)} · Source : ${esc(l.source_portal)}
+            ${esc(l.commune)} (${esc(l.postal_code)}) · <strong>${fmtEur(l.price)}</strong> (${fmtEur(Number(l.price) / Math.max(1, l.surface_m2))}/m²) · ${fmtM2(l.surface_m2)} · ${renderListingSources(l)}
           </div>
           <div style="font-size:12.5px;margin-top:4px;color:var(--ink-primary);font-weight:600;">${esc(l.score.verdict)}</div>
         </div>
@@ -3270,6 +3336,11 @@
     if (openListingBtn && l.url) {
       openListingBtn.addEventListener('click', () => openPortalUrl(l.url, "l'annonce"));
     }
+    document.querySelectorAll('[data-open-source]').forEach((btn) =>
+      btn.addEventListener('click', () =>
+        openPortalUrl(btn.dataset.openSource, `l’annonce ${btn.dataset.sourceLabel || ''}`.trim())
+      )
+    );
 
     $('#btn-del-listing').addEventListener('click', async () => {
       if (!confirm('Supprimer définitivement cette annonce ?')) return;

@@ -66,7 +66,7 @@ test('programme à plusieurs lots : sous le plafond dès qu’un lot l’est, ch
     lots: [
       { reference: 'A03', price: '198000', surface_m2: 43.9, financing: { financeable: true } },
       { reference: 'B12', price: '209000', surface_m2: 47.2, financing: { financeable: false } },
-      { reference: 'C01', price: '236000', surface_m2: 52.7, financing: { financeable: false } },
+      { reference: 'C01', price: '236000', surface_m2: 52.7, financing: { financeable: false }, source_portal: 'Logic-Immo Neuf' },
     ],
   });
   const a = L.assessListing(prog, budget5);
@@ -78,11 +78,11 @@ test('programme à plusieurs lots : sous le plafond dès qu’un lot l’est, ch
   assert.equal(a.financeable, true);
   const lots = L.describeLots(prog, budget5);
   assert.deepEqual(
-    lots.map((l) => [l.reference, l.level, l.price_per_m2]),
+    lots.map((l) => [l.reference, l.level, l.price_per_m2, l.source_portal]),
     [
-      ['A03', 'under_envelope', 4510],
-      ['B12', 'nego', 4428],
-      ['C01', 'over', 4478],
+      ['A03', 'under_envelope', 4510, null],
+      ['B12', 'nego', 4428, null],
+      ['C01', 'over', 4478, 'Logic-Immo Neuf'],
     ]
   );
 });
@@ -132,4 +132,16 @@ test('pastilles HTML de l’onglet Annonces = filtres du module', () => {
   const order = [...html.matchAll(/<script src="\/?([^"]+)"/g)].map((m) => m[1]);
   assert.ok(order.indexOf('search.js') < order.indexOf('listings.js'));
   assert.ok(order.indexOf('listings.js') < order.indexOf('app.js'));
+});
+
+test('baisse de prix : seulement quand un même portail baisse son prix', () => {
+  const h = (source, price) => ({ source, price: String(price), observed_at: '2026-12-01T00:00:00Z' });
+  // Un seul portail : 205 000 → 199 000 = baisse
+  assert.equal(L.hasPriceDrop({ price_history: [h('SeLoger Neuf', 205000), h('SeLoger Neuf', 199000)] }), true);
+  // Même programme vu sur Logic-Immo avec un lot moins cher : pas une baisse
+  assert.equal(L.hasPriceDrop({ price_history: [h('SeLoger Neuf', 168000), h('Logic-Immo Neuf', 162000)] }), false);
+  // Prix en hausse puis retour : pas une baisse sous le premier prix
+  assert.equal(L.hasPriceDrop({ price_history: [h('SeLoger', 199000), h('SeLoger', 205000), h('SeLoger', 199000)] }), false);
+  assert.equal(L.hasPriceDrop({ price_history: [] }), false);
+  assert.equal(L.hasPriceDrop({}), false);
 });

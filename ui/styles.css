@@ -1238,6 +1238,7 @@ html, body {
 .lots-fin,
 .lots-table .num .lots-sub { font-family: var(--font-mono); }
 .lots-table td:first-child .lots-sub { font-family: inherit; }
+.lots-table .lots-portal { margin-top: 1px; color: var(--ink-muted); }
 .lots-table tr.is-listing-lot td { background: var(--bg-canvas); }
 .lots-pin {
   display: inline-block;

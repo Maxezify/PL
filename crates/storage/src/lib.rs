@@ -474,6 +474,27 @@ impl Storage {
         Ok(())
     }
 
+    /// Enregistre des annonces et en supprime d'autres dans une seule transaction (fusion de fiches en double : la
+    /// fiche gardée reprend les URL de la fiche absorbée, qui disparaît).
+    pub fn apply_listing_changes(&self, upserts: &[Listing], deleted_ids: &[String]) -> Result<()> {
+        if upserts.is_empty() && deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        {
+            let mut del = tx.prepare_cached("DELETE FROM listings WHERE id = ?1")?;
+            for id in deleted_ids {
+                del.execute(params![id])?;
+            }
+        }
+        for listing in upserts {
+            upsert_listing_in_tx(&tx, listing)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_listing(&self, id: &str) -> Result<bool> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached("DELETE FROM listings WHERE id = ?1")?;

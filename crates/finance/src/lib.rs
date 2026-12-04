@@ -2677,6 +2677,7 @@ mod tests {
         let now = Utc::now();
         let mut listing = Listing {
             lots: Vec::new(),
+            program_name: None,
             id: "brs-1".to_string(),
             fingerprint: "fp".to_string(),
             title: "T3 BRS 55 m²".to_string(),
@@ -2922,6 +2923,7 @@ mod tests {
         let now = Utc::now();
         let listing = Listing {
             lots: Vec::new(),
+            program_name: None,
             id: "cash-1".to_string(),
             fingerprint: "fp".to_string(),
             title: "T2 Comptant".to_string(),
@@ -3037,6 +3039,7 @@ mod tests {
         let now = Utc::now();
         Listing {
             lots: Vec::new(),
+            program_name: None,
             id: "test".to_string(),
             fingerprint: "fp".to_string(),
             title: "Test".to_string(),
@@ -3679,6 +3682,7 @@ mod tests {
             price: dec!(176900),
             surface_m2: 43.9,
             floor: None,
+            source_portal: None,
             financing: None,
         };
         let bigger = ListingLot {
@@ -3687,6 +3691,7 @@ mod tests {
             price: dec!(198000),
             surface_m2: 52.68,
             floor: Some("2".to_string()),
+            source_portal: None,
             financing: None,
         };
         // Lot identique à l'annonce : exactement le plan de l'annonce, sans prorata

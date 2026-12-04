@@ -577,6 +577,7 @@ fn synthetic_listing(price: Decimal, surface_m2: f64, property_type: PropertyTyp
     let now = Utc::now();
     Listing {
         lots: Vec::new(),
+        program_name: None,
         id: "simulation-vefa".to_string(),
         fingerprint: "simulation-vefa".to_string(),
         title: "Simulation VEFA".to_string(),

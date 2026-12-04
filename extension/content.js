@@ -2625,16 +2625,15 @@
       property_type = 'neuf_brs';
     }
 
+    // Nom du programme neuf (« LE TRIANON ») : titre de la fiche, et clé qui permet à l'application de reconnaître le
+    // même programme publié sur un autre portail pour réunir les deux fiches.
+    const programName = isSelogerNeuf ? cleanProgrammeName(structured.program_name || h1 || '') : null;
     let title;
     if (isSelogerNeuf) {
-      const progName = (structured.program_name || h1 || '')
-        .replace(/\s*[\-|•]\s*SeLoger.*$/i, '')
-        .replace(/^programme\s+neuf\s+/i, '')
-        .trim();
       const surfDisp = Math.abs(surface_m2 - Math.round(surface_m2)) < 0.05 ? `${Math.round(surface_m2)} m²` : `${surface_m2} m²`;
       const locName = commune || POSTAL_TO_COMMUNE[postal_code] || postal_code;
-      if (progName && progName.length >= 2 && progName.length <= 55 && !/appartement|pi[èe]ces|€|m²/i.test(progName)) {
-        title = `${progName} — T2 ${surfDisp} · ${locName}`;
+      if (programName) {
+        title = `${programName} — T2 ${surfDisp} · ${locName}`;
       } else {
         title = buildCleanTitle(rawTitle, {
           property_type,
@@ -2742,7 +2741,24 @@
       image_url: structured.image_url || document.querySelector('meta[property="og:image"]')?.content || null,
       // Tous les lots T2 du programme (SeLoger Neuf) : prix, surface, étage ; l'annonce garde le moins cher
       lots: isSelogerNeuf ? buildNeufLotsPayload(structured.neuf_program?.t2Lots || structured.neuf_t2_lots) : [],
+      program_name: programName,
     };
+  }
+
+  /**
+   * Nom de programme exploitable : sans le nom du portail ni « Programme neuf », 2 à 55 caractères, jamais une
+   * description (« Appartement 2 pièces », un prix ou une surface). `null` sinon.
+   */
+  function cleanProgrammeName(raw) {
+    const name = String(raw || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s*[\-|•]\s*SeLoger.*$/i, '')
+      .replace(/\s*[\-|•]\s*Logic-?Immo.*$/i, '')
+      .replace(/^programme\s+(immobilier\s+)?neuf\s+/i, '')
+      .trim();
+    if (name.length < 2 || name.length > 55) return null;
+    if (/appartement|pi[èe]ces|€|m²/i.test(name)) return null;
+    return name;
   }
 
   /**
