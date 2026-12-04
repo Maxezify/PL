@@ -5149,12 +5149,23 @@ pub fn validate_crawl_url(raw: &str) -> Result<String, String> {
         .unwrap_or_default();
     if !ALLOWED_PORTAL_HOSTS.contains(&host.as_str()) {
         return Err(format!(
-            "La collecte ne s'applique qu'aux portails immobiliers (SeLoger, SeLoger Neuf, Leboncoin, Bien'ici…) : {} n'en est pas un.",
+            "La collecte ne s'applique qu'aux portails immobiliers (SeLoger, SeLoger Neuf, Bien'ici…) : {} n'en est pas un.",
             host
         ));
     }
+    // Logic-Immo Neuf : l'extension ne sait pas encore lire ses pages de résultats (blocs sponsorisés, nombre de
+    // programmes annoncé, pagination non relevés). Ouverture dans le navigateur et capture fiche par fiche seulement.
+    if CRAWL_UNSUPPORTED_HOSTS.contains(&host.as_str()) {
+        return Err(
+            "La collecte assistée n'est pas encore disponible sur Logic-Immo Neuf : ouvrez la recherche dans votre navigateur, puis capturez les programmes un par un avec l'extension."
+                .to_string(),
+        );
+    }
     Ok(clean)
 }
+
+/// Portails ouverts dans le navigateur mais sans collecte assistée (pages de résultats non encore relevées).
+const CRAWL_UNSUPPORTED_HOSTS: &[&str] = &["neuf.logic-immo.com"];
 
 async fn api_open_external(
     State(state): State<AppState>,
@@ -7724,11 +7735,12 @@ mod tests {
         assert!(validate_portal_url(&format!("https://{info}/")).is_ok());
         assert!(validate_crawl_url(&format!("https://{info}/")).is_err());
         assert!(validate_crawl_url("https://user:pw@www.selogerneuf.com/recherche").is_err());
-        // Logic-Immo Neuf : recherche au format relevé sur le site (localité Villiers-sur-Marne)
-        assert!(validate_crawl_url(
-            "https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&budget=0-190000&order=selection"
-        )
-        .is_ok());
+        // Logic-Immo Neuf : recherche au format relevé sur le site (10 localités au plus, 2 pièces). Ouverture
+        // autorisée, collecte assistée refusée tant que ses pages de résultats ne sont pas lues par l'extension.
+        let logic = "https://neuf.logic-immo.com/recherche?localites=33052_2,22653_2&tdb=appartement-maison&budget=0-190000&nbRooms=2&order=selection";
+        assert!(validate_portal_url(logic).is_ok());
+        let refused = validate_crawl_url(logic).unwrap_err();
+        assert!(refused.contains("Logic-Immo Neuf"), "{refused}");
         assert!(validate_crawl_url("https://neuf.logic-immo.com.evil.example/recherche").is_err());
     }
 

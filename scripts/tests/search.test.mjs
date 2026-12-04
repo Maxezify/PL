@@ -195,27 +195,45 @@ test('chaque préréglage de gares de l’onglet Rechercher a sa sélection (don
   }
 });
 
-test('Logic-Immo Neuf : lien au format exact du site, une commune par lien, identifiant vérifié', () => {
-  // Exemple relevé sur le site : https://neuf.logic-immo.com/recherche?localites=1_0&tdb=appartement-maison&budget=0-190000&order=selection
+test('Logic-Immo Neuf : lien au format exact du site (10 localités au plus, 2 pièces), identifiants vérifiés', () => {
+  // Exemple relevé sur le site : 10 localités séparées par des virgules, filtre 2 pièces (nbRooms=2)
+  const ten = ['33052_2', '22653_2', '14203_2', '17982_2', '16866_2', '17058_2', '19093_2', '22616_2', '28901_2', '32342_2'];
   assert.equal(
-    S.buildLogicImmoNeufUrl('1_0', 190000),
-    'https://neuf.logic-immo.com/recherche?localites=1_0&tdb=appartement-maison&budget=0-190000&order=selection'
+    S.buildLogicImmoNeufUrl(ten, 190000),
+    'https://neuf.logic-immo.com/recherche?localites=33052_2,22653_2,14203_2,17982_2,16866_2,17058_2,19093_2,22616_2,28901_2,32342_2&tdb=appartement-maison&budget=0-190000&nbRooms=2&order=selection'
   );
+  assert.equal(S.LOGIC_IMMO_MAX_LOCALITIES, 10);
+  // Une seule commune (chaîne ou tableau), plafond arrondi à l'euro
   assert.equal(
     S.buildLogicImmoNeufUrl('35401_2', 211767.4),
-    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&budget=0-211767&order=selection'
+    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&budget=0-211767&nbRooms=2&order=selection'
   );
-  // Saint-Maur-des-Fossés a le niveau 99
-  assert.match(S.buildLogicImmoNeufUrl(' 348_99 ', 200000), /localites=348_99&/);
+  assert.equal(S.buildLogicImmoNeufUrl(['35401_2'], 211767.4), S.buildLogicImmoNeufUrl('35401_2', 211767.4));
+  // Saint-Maur-des-Fossés a le niveau 99 ; un doublon n'est compté qu'une fois
+  assert.match(S.buildLogicImmoNeufUrl([' 348_99 ', '6493_2', '348_99'], 200000), /localites=348_99,6493_2&/);
   // Sans plafond (formule non éligible) : pas de budget « 0-0 »
   assert.equal(
     S.buildLogicImmoNeufUrl('35401_2', 0),
-    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&order=selection'
+    'https://neuf.logic-immo.com/recherche?localites=35401_2&tdb=appartement-maison&nbRooms=2&order=selection'
   );
+  // 11 localités : aucun lien (le site n'en prend que 10, la 11e serait perdue sans le dire)
+  assert.equal(S.buildLogicImmoNeufUrl([...ten, '35401_2'], 190000), null);
   // Identifiant absent ou malformé : aucun lien (jamais une recherche sur toute la France ni un paramètre injecté)
-  for (const bad of ['', null, undefined, '35401', '35401_2&budget=0-999999', 'abc_2', '35401_2,436_2']) {
-    assert.equal(S.buildLogicImmoNeufUrl(bad, 190000), null, String(bad));
+  for (const bad of ['', null, undefined, [], '35401', '35401_2&budget=0-999999', 'abc_2', '35401_2,436_2', ['35401_2', 'x']]) {
+    assert.equal(S.buildLogicImmoNeufUrl(bad, 190000), null, JSON.stringify(bad));
   }
+});
+
+test('Logic-Immo Neuf : 39 communes → 4 recherches (10, 10, 10, 9), ordre gardé', () => {
+  const locs = Array.from({ length: 39 }, (_, i) => ({ id: `${i + 1}_2`, commune: `C${i + 1}` }));
+  const groups = S.chunkLogicImmoLocalities(locs);
+  assert.deepEqual(groups.map((g) => g.length), [10, 10, 10, 9]);
+  assert.deepEqual(groups.flat(), locs);
+  for (const g of groups) assert.ok(S.buildLogicImmoNeufUrl(g.map((l) => l.id), 190000));
+  assert.deepEqual(S.chunkLogicImmoLocalities([]), []);
+  assert.deepEqual(S.chunkLogicImmoLocalities(locs.slice(0, 10)).map((g) => g.length), [10]);
+  // Une taille demandée au-delà de 10 est ramenée à 10
+  assert.deepEqual(S.chunkLogicImmoLocalities(locs, 50).map((g) => g.length), [10, 10, 10, 9]);
 });
 
 test('Logic-Immo Neuf : communes des gares choisies, sans doublon, dans l’ordre des gares', () => {
@@ -239,6 +257,11 @@ test('onglet Rechercher : plus de lien Leboncoin, Logic-Immo Neuf à la place', 
   assert.doesNotMatch(app, /buildLeboncoinUrl|resolveLeboncoinCity|btn-open-lbc-hero|data-card-portal="leboncoin"/);
   assert.match(app, /data-card-portal="logicimmo"/);
   assert.match(app, /data-inspector-logic=/);
-  assert.match(app, /data-logic-immo-locality=/);
+  assert.match(app, /data-logic-immo-ids=/);
+  // Préréglage « Tout » : toutes les gares
+  assert.match(html, /data-preset="all_stations"/);
+  assert.match(app, /state\.searchPreset === 'all_stations'\) \{\s*return allOps\.slice\(\);/);
   assert.match(html, /Logic-Immo Neuf/);
+  // Lien Logic-Immo collé dans « Collecter une recherche existante » : aucune collecte lancée (pages non relevées)
+  assert.match(app, /host === 'neuf\.logic-immo\.com'\) \{[\s\S]{0,200}url: null/);
 });

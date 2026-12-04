@@ -143,21 +143,40 @@
   /** Identifiant de localité Logic-Immo : « <nombre>_<niveau> » (35401_2 = Villiers-sur-Marne, 348_99 = Saint-Maur). */
   const LOGIC_IMMO_LOCALITY = /^\d+_\d+$/;
 
+  /** Nombre maximum de localités dans une recherche Logic-Immo Neuf (limite du site). */
+  const LOGIC_IMMO_MAX_LOCALITIES = 10;
+
   /**
    * Recherche Logic-Immo Neuf au format relevé sur le site :
-   * neuf.logic-immo.com/recherche?localites=<id>&tdb=appartement-maison&budget=0-<prix max>&order=selection.
-   * Un lien par commune : la façon de réunir plusieurs localités dans un seul lien n'est pas encore vérifiée. Le
-   * portail n'a pas de filtre par formule : la formule et son plafond sont vérifiés programme par programme.
-   * Identifiant invalide : null (aucun lien plutôt qu'une recherche sur toute la France).
+   * neuf.logic-immo.com/recherche?localites=<id>,<id>…&tdb=appartement-maison&budget=0-<prix max>&nbRooms=2
+   * &order=selection. Jusqu'à 10 localités séparées par des virgules ; nbRooms=2 = filtre « 2 pièces » (T2).
+   * Le portail n'a pas de filtre par formule : la formule et son plafond sont vérifiés programme par programme.
+   * Aucun lien (null) si un identifiant est malformé, s'il n'y en a aucun ou s'il y en a plus de 10 : jamais une
+   * recherche sur toute la France, un paramètre injecté ni une localité ignorée en silence par le site.
    */
-  function buildLogicImmoNeufUrl(localityId, maxPrice) {
-    const id = String(localityId || '').trim();
-    if (!LOGIC_IMMO_LOCALITY.test(id)) return null;
-    const params = [`localites=${id}`, 'tdb=appartement-maison'];
+  function buildLogicImmoNeufUrl(localityIds, maxPrice) {
+    const raw = Array.isArray(localityIds) ? localityIds : [localityIds];
+    const ids = [];
+    for (const value of raw) {
+      const id = String(value == null ? '' : value).trim();
+      if (!LOGIC_IMMO_LOCALITY.test(id)) return null;
+      if (!ids.includes(id)) ids.push(id);
+    }
+    if (!ids.length || ids.length > LOGIC_IMMO_MAX_LOCALITIES) return null;
+    const params = [`localites=${ids.join(',')}`, 'tdb=appartement-maison'];
     const max = Math.round(Number(maxPrice));
     if (Number.isFinite(max) && max > 0) params.push(`budget=0-${max}`);
-    params.push('order=selection');
+    params.push('nbRooms=2', 'order=selection');
     return `https://neuf.logic-immo.com/recherche?${params.join('&')}`;
+  }
+
+  /** Localités découpées en recherches de 10 au plus, dans l'ordre (10, 10, …, reste). */
+  function chunkLogicImmoLocalities(localities, size = LOGIC_IMMO_MAX_LOCALITIES) {
+    const step = Math.max(1, Math.min(LOGIC_IMMO_MAX_LOCALITIES, Math.floor(Number(size)) || LOGIC_IMMO_MAX_LOCALITIES));
+    const list = Array.isArray(localities) ? localities : [];
+    const out = [];
+    for (let i = 0; i < list.length; i += step) out.push(list.slice(i, i + step));
+    return out;
   }
 
   /** Localités Logic-Immo Neuf de gares, sans doublon ni identifiant invalide, dans l'ordre des gares. */
@@ -183,7 +202,9 @@
     kindsForBuyType,
     computeSearchBudget,
     crawlPriceCaps,
+    LOGIC_IMMO_MAX_LOCALITIES,
     buildLogicImmoNeufUrl,
+    chunkLogicImmoLocalities,
     logicImmoLocalitiesOf,
   };
   root.MaxenceSearch = api;
