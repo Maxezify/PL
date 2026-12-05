@@ -262,6 +262,60 @@ test('onglet Rechercher : plus de lien Leboncoin, Logic-Immo Neuf à la place', 
   assert.match(html, /data-preset="all_stations"/);
   assert.match(app, /state\.searchPreset === 'all_stations'\) \{\s*return allOps\.slice\(\);/);
   assert.match(html, /Logic-Immo Neuf/);
-  // Lien Logic-Immo collé dans « Collecter une recherche existante » : aucune collecte lancée (pages non relevées)
-  assert.match(app, /host === 'neuf\.logic-immo\.com'\) \{[\s\S]{0,200}url: null/);
+  // v0.8.6 : boutons Logic-Immo et lien collé passent par la collecte (selon le mode choisi), plus d'ouverture forcée
+  assert.doesNotMatch(app, /openPortalUrl\(url, `Logic-Immo Neuf/);
+  assert.match(app, /launchSearchUrl\(url, `Logic-Immo Neuf \(\$\{st\.name\}\)`, ictx\.neufBuyType\)/);
+  assert.match(app, /launchSearchUrl\(url, `Logic-Immo Neuf \(\$\{btn\.dataset\.logicImmoLabel \|\| ''\}\)`, neufBuyType\)/);
+  assert.match(app, /launchSearchUrl\(url, `Logic-Immo Neuf \(\$\{st\.name\}\)`, neufBuyType\)/);
+  assert.doesNotMatch(app, /Collecte assistée (?:pas encore|non) disponible/);
+});
+
+/**
+ * Exécute `normalizeT2SearchUrl` (ui/app.js) isolée dans un bac à sable : la fonction est extraite du fichier, sans
+ * charger toute l'application.
+ */
+function loadNormalizeT2SearchUrl(searchMode = 'neuf_brs') {
+  const app = readFileSync(new URL('../../ui/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('  function normalizeT2SearchUrl(rawUrl) {');
+  const end = app.indexOf('\n  function launchSearchUrl(', start);
+  assert.ok(start > 0 && end > start, 'normalizeT2SearchUrl introuvable');
+  const sandbox = {
+    URL,
+    state: { searchMode },
+    SEARCH_MODES: { neuf_brs: { buyType: 'neuf_brs' }, neuf: { buyType: 'neuf' }, ancien: { buyType: 'ancien' } },
+    isNeufSearchMode: (m) => String(m).startsWith('neuf'),
+    window: { MaxenceSearch: { LOGIC_IMMO_MAX_LOCALITIES: 10 } },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(`${app.slice(start, end)}\nthis.normalizeT2SearchUrl = normalizeT2SearchUrl;`, sandbox);
+  return sandbox.normalizeT2SearchUrl;
+}
+
+test('lien Logic-Immo Neuf collé : collecte lancée sur une recherche valide, ramenée aux 2 pièces', () => {
+  const normalize = loadNormalizeT2SearchUrl('neuf_brs');
+  const ok = normalize(
+    'https://neuf.logic-immo.com/recherche?localites=33052_2,5251_2&tdb=appartement-maison&budget=0-190000&order=selection#top'
+  );
+  assert.equal(ok.error, null);
+  assert.equal(ok.portal, 'Logic-Immo Neuf');
+  assert.equal(ok.buyType, 'neuf_brs');
+  assert.equal(
+    ok.url,
+    'https://neuf.logic-immo.com/recherche?localites=33052_2,5251_2&tdb=appartement-maison&budget=0-190000&order=selection&nbRooms=2'
+  );
+  assert.deepEqual([...ok.changes], ['nbRooms=2']);
+  // Hors mode neuf : tout le neuf
+  assert.equal(loadNormalizeT2SearchUrl('all')('https://neuf.logic-immo.com/recherche?localites=33052_2&nbRooms=2').buyType, 'neuf');
+  // Refus : fiche programme, page sans communes, plus de 10 communes, identifiant malformé
+  const tooMany = Array.from({ length: 11 }, (_, i) => `${1000 + i}_2`).join(',');
+  for (const bad of [
+    'https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225',
+    'https://neuf.logic-immo.com/recherche?tdb=appartement-maison&nbRooms=2',
+    `https://neuf.logic-immo.com/recherche?localites=${tooMany}&nbRooms=2`,
+    'https://neuf.logic-immo.com/recherche?localites=bussy&nbRooms=2',
+  ]) {
+    const r = normalize(bad);
+    assert.equal(r.url, null, bad);
+    assert.match(r.error, /Logic-Immo Neuf/, bad);
+  }
 });

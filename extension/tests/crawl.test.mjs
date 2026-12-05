@@ -315,3 +315,192 @@ test('fiche SeLoger Neuf : le texte des programmes « à proximité » n’entre
   assert.ok(!/bail réel solidaire|\bBRS\b/i.test(kept));
   assert.equal(X.detectPropertyType(kept, 'Résidence Les Tilleuls', 'https://www.selogerneuf.com/program/1/', {}, null), 'neuf_vefa');
 });
+
+/* ---------- v0.8.6 : Logic-Immo Neuf (fiche programme et page de résultats) ---------- */
+
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const lotsOf = (text) => plain(X.parseNeufT2LotsFromText(text)).map((l) => [l.price, l.surface_m2, l.approx]);
+
+test('Logic-Immo Neuf : lots T2 lus sur la fiche, jamais le prix « à partir de » du programme', () => {
+  // En-tête du programme (le prix d'appel est celui d'un studio) : aucun lot T2
+  assert.deepEqual(lotsOf('Programme Sylva\nDu studio au 4 pièces\nÀ partir de 157 000 €\nLivraison 4e trimestre 2028'), []);
+  // Carte sponsorisée « Du 2 pièces au 4 pièces · À partir de 183 000 € » : fourchette, pas un lot
+  assert.deepEqual(lotsOf('Du 2 pièces au 4 pièces\nÀ partir de 183 000 €'), []);
+  // Lignes de lots : seuls les 2 pièces, du moins cher au plus cher
+  assert.deepEqual(
+    lotsOf(
+      [
+        'Lot A12 · 2 pièces · 41,5 m² · 2e étage · 199 000 €',
+        'Lot A03 · Studio · 29 m² · RDC · 157 000 €',
+        'Lot B21 · 3 pièces · 62 m² · 3e étage · 265 000 €',
+        'Lot B04 · 2 pièces · 38,85 m² · 1er étage · 188 700 €',
+      ].join('\n')
+    ),
+    [
+      [188700, 38.85, false],
+      [199000, 41.5, false],
+    ]
+  );
+  // Vignettes « T2 - 45 m² » puis le prix sur la ligne suivante ; le T3 entre les deux n'est jamais lu
+  assert.deepEqual(lotsOf('T2 - 45 m²\n235 700 €\nT3 - 64 m²\n289 000 €\nT2 - 41 m²\n219 000 €'), [
+    [219000, 41, false],
+    [235700, 45, false],
+  ]);
+  // Typologie dépliée « de 38 à 45 m² à partir de 188 700 € » : lot approximatif (plus petite surface)
+  assert.deepEqual(
+    lotsOf('Studio\n1 lot à partir de 157 000 €\n2 pièces\n3 lots de 38 à 45 m² à partir de 188 700 €\n3 pièces\n2 lots à partir de 245 000 €'),
+    [[188700, 38, true]]
+  );
+  // Surface du jardin et frais de notaire ignorés
+  assert.deepEqual(lotsOf('2 pièces avec jardin de 60 m² · 42 m² · 205 000 €'), [[205000, 42, false]]);
+  assert.deepEqual(lotsOf('2 pièces 40 m² · Frais de notaire réduits : 4 500 € · 210 000 €'), [[210000, 40, false]]);
+  // Paragraphe descriptif : pas une ligne de lot
+  assert.deepEqual(
+    lotsOf(
+      'Les 2 pièces offrent un séjour lumineux de 25 m² ouvert sur une terrasse, avec des prestations de qualité et des matériaux durables pensés pour votre confort au quotidien, à partir de 190 000 € dans une résidence intimiste.'
+    ),
+    []
+  );
+});
+
+test('Logic-Immo Neuf : le lieu vient de l’URL du programme, jamais de l’adresse du promoteur', () => {
+  assert.deepEqual(plain(X.logicImmoLocationFromUrl('https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225')), {
+    postal_code: '77600',
+    commune: 'Bussy-Saint-Georges',
+    slug: 'bussy-saint-georges',
+  });
+  assert.deepEqual(
+    plain(X.logicImmoLocationFromUrl('https://neuf.logic-immo.com/programme-immobilier-le-perreux-sur-marne-94170-e21ad50f-97dc-972c-57fd-e1a47c1e437b')),
+    { postal_code: '94170', commune: 'Le Perreux-sur-Marne', slug: 'le-perreux-sur-marne' }
+  );
+  assert.equal(
+    X.logicImmoLocationFromUrl('https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-244391225?utm_source=x#lots').commune,
+    'Noisy-le-Grand'
+  );
+  for (const url of [
+    'https://www.selogerneuf.com/program/1/',
+    'https://neuf.logic-immo.com/recherche?localites=5251_2',
+    'https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-244391225',
+    'https://www.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225',
+  ]) {
+    assert.equal(X.logicImmoLocationFromUrl(url), null, url);
+  }
+});
+
+test('Logic-Immo Neuf : blocs du promoteur retirés (textes relevés sur une fiche)', () => {
+  const page = [
+    'Programme Sylva',
+    'Bussy-Saint-Georges (77600)',
+    'ESPACE 2 PROMOTION',
+    'Découvrir ce promoteur',
+    'Numéro de téléphone',
+    'Contacter par mail',
+    'À propos de ce programme',
+    'Résidence de 40 logements au cœur de Bussy-Saint-Georges.',
+    'A propos de Espace 2 promotion',
+    'ESPACE 2 PROMOTION',
+    '5 Rue Beffroyx 92200 Neuilly-Sur-Seine',
+    '92200 NEUILLY-SUR-SEINE',
+    'Voir la fiche du promoteur',
+    'Vous avez une question à propos de ce programme ?',
+    'Poser ma question au promoteur',
+    'Planning de livraison, rendez-vous en point de vente…',
+    'Proposé par',
+    'IMMOBLEU PROMOTION ILE DE FRANCE',
+    'Fin',
+  ].join('\n');
+  const kept = X.stripLogicImmoPromoterBlocks(page);
+  assert.doesNotMatch(kept, /92200|Neuilly|ESPACE 2|IMMOBLEU|Beffroyx|Planning de livraison/i);
+  // La description du programme et sa commune restent
+  assert.match(kept, /À propos de ce programme\nRésidence de 40 logements au cœur de Bussy-Saint-Georges\./);
+  assert.match(kept, /Bussy-Saint-Georges \(77600\)/);
+  assert.match(kept, /Vous avez une question à propos de ce programme \?/);
+});
+
+test('Logic-Immo Neuf : nom du programme lu dans « Programme Sylva »', () => {
+  assert.equal(X.cleanProgrammeName('Programme Sylva'), 'Sylva');
+  assert.equal(X.cleanProgrammeName('Programme immobilier neuf Villas Sohana à Noisy-le-Grand'), 'Villas Sohana');
+  assert.equal(X.cleanProgrammeName('Sylva - Logic-Immo Neuf'), 'Sylva');
+  assert.equal(X.cleanProgrammeName('Villas Sohana'), 'Villas Sohana');
+  for (const t of ['Programme neuf à Villiers-sur-Marne', 'Programme immobilier', 'Appartement 2 pièces', '']) {
+    assert.equal(X.cleanProgrammeName(t), null, t);
+  }
+});
+
+test('Logic-Immo Neuf : bandeau « Sponsorisé - Proche de … », page « Aucun résultat » et « 7 programmes »', () => {
+  for (const t of [
+    'Sponsorisé - Proche de BUSSY SAINT GEORGES',
+    'ⓘ Sponsorisé - Proche de BUSSY SAINT GEORGES',
+    'Sponsorisé – À proximité de Torcy',
+    'Sponsorisée · Près de Noisiel',
+  ]) {
+    assert.equal(X.isSponsorNearText(t), true, t);
+  }
+  for (const t of ['Proche de BUSSY SAINT GEORGES', 'Résidence proche de la gare', 'Sponsorisé', '']) {
+    assert.equal(X.isSponsorNearText(t), false, t);
+  }
+  for (const t of [
+    'Aucun résultat, découvrez les programmes proches de votre recherche',
+    // <br> entre les deux parties : textContent sans espace
+    'Aucun résultatdécouvrez les programmes proches de votre recherche',
+    'Aucun résultat. Découvrez les programmes neufs proches de votre recherche',
+    'Découvrez les programmes proches de votre recherche',
+    'Programmes proches de votre recherche',
+  ]) {
+    assert.equal(X.isOutOfSearchHeadingText(t), true, t);
+  }
+  for (const t of ['Résidence proche de votre recherche de calme', 'Proche de BUSSY SAINT GEORGES', '7 programmes', 'Programme immobilier']) {
+    assert.equal(X.isOutOfSearchHeadingText(t), false, t);
+  }
+  // « Aucun résultat » seul : titre de page vide (pris en compte seulement s'il est affiché)
+  for (const t of ['Aucun résultat', 'Aucun programme ne correspond à votre recherche', 'Aucun résultat trouvé']) {
+    assert.equal(X.isNoResultHeadingText(t), true, t);
+  }
+  for (const t of ['Aucun résultat pour ce filtre de prix, mais 3 programmes à 5 km', 'Aucun frais de notaire', '']) {
+    assert.equal(X.isNoResultHeadingText(t), false, t);
+  }
+  assert.equal(X.parseAnnouncedProgramsText('7 programmes'), 7);
+  assert.equal(X.parseAnnouncedProgramsText('0 programme'), 0);
+  assert.equal(X.parseAnnouncedProgramsText('7 programmesProgramme immobilier'), null);
+});
+
+// background.js : chargé dans un bac à sable avec une API chrome inerte (seules ses fonctions pures sont testées)
+function loadBackground() {
+  const inert = new Proxy(function () {}, {
+    get: (_t, prop) => (prop === 'then' ? undefined : inert),
+    apply: () => Promise.resolve({}),
+  });
+  const sandbox = { URL, URLSearchParams, console, setTimeout, clearTimeout, chrome: inert, fetch: async () => ({ ok: false }) };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync(new URL('../background.js', import.meta.url), 'utf8'), sandbox);
+  return sandbox;
+}
+
+test('collecte : le nombre annoncé limite les cartes, son absence ne les vide jamais', () => {
+  const B = loadBackground();
+  const cards = [{ url: 'a' }, { url: 'b' }, { url: 'c' }];
+  // Sans nombre annoncé (SeLoger Ancien, Bien'ici…) : toutes les cartes restent (Number(null) vaut 0)
+  for (const none of [null, undefined, '', 'abc', -1, 2.5]) {
+    const r = B.capCardsToAnnouncedCount(cards, none, new Set());
+    assert.equal(r.cards.length, 3, String(none));
+    assert.equal(r.expected, null, String(none));
+    assert.equal(r.extra, 0);
+  }
+  // « 7 programmes » sur deux pages : 5 déjà vus, 3 nouveaux → 2 gardés, 1 en trop
+  const seen = new Set(['p1', 'p2', 'p3', 'p4', 'p5']);
+  const r = B.capCardsToAnnouncedCount([{ url: 'p5' }, { url: 'p6' }, { url: 'p7' }, { url: 'p8' }], 7, seen);
+  assert.deepEqual(r.cards.map((c) => c.url), ['p5', 'p6', 'p7']);
+  assert.equal(r.extra, 1);
+  assert.equal(r.expected, 7);
+  // « 0 programme » : aucune carte de la recherche
+  assert.equal(B.capCardsToAnnouncedCount(cards, 0, new Set()).cards.length, 0);
+  // Programmes annoncés mais jamais atteints : signalé en fin de collecte
+  assert.equal(B.describeAnnouncedShortfall({ announcedResults: null, searchCardUrls: new Set(['a']) }), '');
+  assert.equal(B.describeAnnouncedShortfall({ announcedResults: 2, searchCardUrls: new Set(['a', 'b']) }), '');
+  assert.equal(
+    B.describeAnnouncedShortfall({ announcedResults: 7, searchCardUrls: new Set(['a', 'b', 'c', 'd', 'e']) }),
+    ' · le portail annonçait 7 programmes, 2 non atteints (pages suivantes non parcourues)'
+  );
+});

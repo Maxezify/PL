@@ -1837,11 +1837,11 @@
         if (entry) launchSearchUrl(entry[0], entry[1], entry[2]);
       });
     });
-    // Logic-Immo Neuf : une recherche sur toutes les communes de la gare, ouverte dans le navigateur (pas de collecte assistée)
+    // Logic-Immo Neuf : une recherche sur toutes les communes de la gare (ouverture ou collecte, selon le mode choisi)
     $$('[data-inspector-logic]').forEach((btn) =>
       btn.addEventListener('click', () => {
         const url = buildLogicImmoNeufUrl(String(btn.dataset.inspectorLogic || '').split(','), ictx.neufPrice);
-        if (url) openPortalUrl(url, `Logic-Immo Neuf (${st.name})`);
+        if (url) launchSearchUrl(url, `Logic-Immo Neuf (${st.name})`, ictx.neufBuyType);
       })
     );
 
@@ -1902,7 +1902,7 @@
           <button class="btn-portal primary" data-inspector-portal="seloger"${dis(c.ancienPrice)}><span>SeLoger (Ancien)</span><small>${searchCeilingTag(c.ancienPrice)}${icon}</small></button>
           ${
             logicLocs.length
-              ? `<button class="btn-portal" data-inspector-logic="${esc(logicLocs.map((l) => l.id).join(','))}"${dis(c.neufPrice)} title="${esc(`Logic-Immo Neuf, 2 pièces : ${logicLocs.map((l) => l.commune).join(', ')} (ouverture dans le navigateur)`)}"><span>Logic-Immo Neuf</span><small>${esc(logicLocs.map((l) => l.commune).join(', '))} · ${searchCeilingTag(c.neufPrice)} ↗</small></button>`
+              ? `<button class="btn-portal" data-inspector-logic="${esc(logicLocs.map((l) => l.id).join(','))}"${dis(c.neufPrice)} title="${esc(`Logic-Immo Neuf, 2 pièces : ${logicLocs.map((l) => l.commune).join(', ')}`)}"><span>Logic-Immo Neuf</span><small>${esc(logicLocs.map((l) => l.commune).join(', '))} · ${searchCeilingTag(c.neufPrice)}${icon}</small></button>`
               : ''
           }
           <button class="btn-portal" data-inspector-portal="bienici"${dis(c.mixedPrice)}><span>Bien'ici</span><small>${typeBienici} · ${searchCeilingTag(c.mixedPrice)}${icon}</small></button>
@@ -2441,7 +2441,7 @@
         const ids = locs.map((l) => l.id);
         const url = buildLogicImmoNeufUrl(ids, neufPrice) || '';
         const names = locs.map((l) => l.commune).join(', ');
-        return `<button type="button" class="btn ${primary ? 'btn-primary' : 'btn-secondary'} btn-sm" data-logic-immo-ids="${esc(ids.join(','))}" data-logic-immo-label="${esc(label)}" title="${esc(`${names}\n${url}`)}">${esc(label)} ↗</button>`;
+        return `<button type="button" class="btn ${primary ? 'btn-primary' : 'btn-secondary'} btn-sm" data-logic-immo-ids="${esc(ids.join(','))}" data-logic-immo-label="${esc(label)}" title="${esc(`${names}\n${url}`)}">${esc(label)}${isAutoCrawl ? ' ⚡' : ' ↗'}</button>`;
       };
       const logicGroupButtons = logicGroups
         .map((g, i) => {
@@ -2479,7 +2479,7 @@
             </div>
 
             <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.45;">
-              Programmes neufs en <strong>2 pièces</strong> (appartements et maisons, tri « sélection ») des communes de vos gares, au prix maximum de la recherche (<strong>${fmtEur(neufPrice)}</strong>). Logic-Immo accepte 10 communes par recherche${logicGroups.length > 1 ? ` : vos ${logicLocalities.length} communes sont réparties sur <strong>${logicGroups.length} liens</strong>` : ''}. Le portail n'a pas de filtre par formule : capturez les programmes avec l'extension ; l'application garde les lots T2, applique le plafond de <strong>leur</strong> formule et réunit un programme déjà vu sur SeLoger Neuf avec sa fiche.
+              Programmes neufs en <strong>2 pièces</strong> (appartements et maisons, tri « sélection ») des communes de vos gares, au prix maximum de la recherche (<strong>${fmtEur(neufPrice)}</strong>). Logic-Immo accepte 10 communes par recherche${logicGroups.length > 1 ? ` : vos ${logicLocalities.length} communes sont réparties sur <strong>${logicGroups.length} liens</strong>` : ''}. Le portail n'a pas de filtre par formule : l'application garde les lots T2 de chaque programme, applique le plafond de <strong>leur</strong> formule et réunit un programme déjà vu sur SeLoger Neuf avec sa fiche.
             </p>
 
             <div class="search-criteria-tags">
@@ -2510,7 +2510,11 @@
                   ? `<div class="search-actions-row" style="flex-wrap:wrap;">${logicSingleButtons}</div>`
                   : ''
             }
-            <p style="margin:0;font-size:11.5px;color:var(--ink-muted);">Collecte assistée non disponible pour ce portail dans cette version : les liens s'ouvrent dans votre navigateur, même en mode collecte.</p>
+            <p style="margin:0;font-size:11.5px;color:var(--ink-muted);">${
+              isAutoCrawl
+                ? 'Collecte : cartes « Sponsorisé » et programmes « proches de votre recherche » ignorés, jamais plus de fiches que le nombre de programmes annoncé, et seuls les programmes des communes du lien sont gardés.'
+                : 'Les liens s\'ouvrent dans votre navigateur ; passez en mode collecte pour capturer les programmes automatiquement.'
+            }</p>
           </article>
         `;
 
@@ -2546,7 +2550,7 @@
       $$('[data-logic-immo-ids]').forEach((btn) =>
         btn.addEventListener('click', () => {
           const url = buildLogicImmoNeufUrl(String(btn.dataset.logicImmoIds || '').split(','), neufPrice);
-          if (url) openPortalUrl(url, `Logic-Immo Neuf (${btn.dataset.logicImmoLabel || ''})`);
+          if (url) launchSearchUrl(url, `Logic-Immo Neuf (${btn.dataset.logicImmoLabel || ''})`, neufBuyType);
         })
       );
     }
@@ -2615,8 +2619,8 @@
                 const locs = showNeuf ? stationLogicImmoLocalities(op) : [];
                 if (!locs.length) return '';
                 const names = locs.map((loc) => loc.commune).join(', ');
-                return `<button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="logicimmo"${dis} title="${esc(`Logic-Immo Neuf, 2 pièces : ${names} (ouverture dans le navigateur)`)}">
-                       <span>Logic-Immo Neuf</span><small>${esc(names)} · ${searchCeilingTag(neufPrice)} ↗</small>
+                return `<button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="logicimmo"${dis} title="${esc(`Logic-Immo Neuf, 2 pièces : ${names}`)}">
+                       <span>Logic-Immo Neuf</span><small>${esc(names)} · ${searchCeilingTag(neufPrice)}${actionIcon}</small>
                      </button>`;
               })()}
               <button type="button" class="btn-portal" data-card-station="${esc(st.id)}" data-card-portal="bienici"${dis}>
@@ -2639,7 +2643,7 @@
         } else if (portal === 'logicimmo') {
           const locs = stationLogicImmoLocalities(op);
           const url = locs.length ? buildLogicImmoNeufUrl(locs.map((l) => l.id), neufPrice) : null;
-          if (url) openPortalUrl(url, `Logic-Immo Neuf (${st.name})`);
+          if (url) launchSearchUrl(url, `Logic-Immo Neuf (${st.name})`, neufBuyType);
         } else if (portal === 'bienici') {
           launchSearchUrl(buildBieniciUrl(st, mixedPrice, minM2, mode), `Bien'ici (${st.name})`, budget.buyType);
         } else if (portal === 'selogerneuf') {
@@ -4010,13 +4014,27 @@
         }
       }
     } else if (host === 'neuf.logic-immo.com') {
-      // Pas encore de collecte assistée sur Logic-Immo Neuf (pages de résultats non relevées) : rien n'est lancé
-      return {
-        url: null,
-        changes,
-        error:
-          "Collecte assistée pas encore disponible sur Logic-Immo Neuf : ouvrez la recherche depuis la carte Logic-Immo Neuf, puis capturez les programmes un par un avec l'extension.",
-      };
+      // Logic-Immo Neuf : une page de recherche avec ses communes (10 au plus), filtre 2 pièces. Le serveur vérifie
+      // que chaque commune est connue et ne garde que les programmes de ces communes.
+      portal = 'Logic-Immo Neuf';
+      buyType = isNeufSearchMode(state.searchMode) ? SEARCH_MODES[state.searchMode].buyType : 'neuf';
+      if (!u.pathname.toLowerCase().startsWith('/recherche')) {
+        return { url: null, changes, error: 'Pour Logic-Immo Neuf, collez un lien de recherche « neuf.logic-immo.com/recherche?localites=… ».' };
+      }
+      const ids = String(u.searchParams.get('localites') || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (!ids.length) {
+        return { url: null, changes, error: 'Lien Logic-Immo Neuf sans communes (paramètre « localites ») : rien à collecter.' };
+      }
+      if (ids.length > window.MaxenceSearch.LOGIC_IMMO_MAX_LOCALITIES || ids.some((id) => !/^\d+_\d+$/.test(id))) {
+        return { url: null, changes, error: 'Lien Logic-Immo Neuf invalide : 1 à 10 communes au format « 33052_2 ».' };
+      }
+      if (u.searchParams.get('nbRooms') !== '2') {
+        u.searchParams.set('nbRooms', '2');
+        changes.push('nbRooms=2');
+      }
     } else if (host.endsWith('leboncoin.fr')) {
       portal = 'Leboncoin';
     } else if (host.endsWith('bienici.com')) {

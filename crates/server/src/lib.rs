@@ -27,7 +27,8 @@ use maxence_immo_geo::{
 };
 use maxence_immo_scoring::{
     compute_dedup_fingerprint, compute_dvf_diff_pct, evaluate_one_bedroom, is_same_programme,
-    is_strict_duplicate, programme_name_from_title, rank_stations_for_profile, score_listing,
+    is_same_programme_without_location, is_strict_duplicate, programme_name_from_portal_title,
+    programme_name_from_title, rank_stations_for_profile, score_listing,
 };
 use maxence_immo_storage::Storage;
 use reqwest::Client;
@@ -1729,20 +1730,86 @@ fn apply_cheapest_lot_headline(listing: &mut Listing) {
     if cheapest.floor.is_some() {
         listing.floor = cheapest.floor.clone();
     }
-    if let Some(name) = programme_name_from_title(&listing.title) {
-        let rooms = cheapest.rooms.or(listing.rooms).unwrap_or(2);
-        let surface = if (cheapest.surface_m2 - cheapest.surface_m2.round()).abs() < 0.05 {
-            fr_num(cheapest.surface_m2, 0)
-        } else {
-            fr_num(cheapest.surface_m2, 1)
-        };
-        let place = if listing.commune.trim().is_empty() {
-            listing.postal_code.trim()
-        } else {
-            listing.commune.trim()
-        };
-        listing.title = format!("{} — T{} {} m² · {}", name, rooms, surface, place);
+    let rooms = cheapest.rooms.or(listing.rooms).unwrap_or(2);
+    rebuild_programme_title(listing, rooms);
+}
+
+/// Titre « LE TRIANON — T2 40 m² · Commune » d'un programme neuf nommé, au prix et à la surface affichés.
+fn rebuild_programme_title(listing: &mut Listing, rooms: u8) {
+    // Le nom déjà affiché garde son écriture (« LE TRIANON ») ; sinon le nom du programme enregistré
+    let name = programme_name_from_title(&listing.title)
+        .or_else(|| {
+            listing
+                .program_name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+        })
+        .or_else(|| programme_name_from_portal_title(&listing.title));
+    let Some(name) = name else {
+        return;
+    };
+    let surface = if (listing.surface_m2 - listing.surface_m2.round()).abs() < 0.05 {
+        fr_num(listing.surface_m2, 0)
+    } else {
+        fr_num(listing.surface_m2, 1)
+    };
+    let place = if listing.commune.trim().is_empty() {
+        listing.postal_code.trim()
+    } else {
+        listing.commune.trim()
+    };
+    listing.title = format!("{} — T{} {} m² · {}", name.trim(), rooms, surface, place);
+}
+
+/// Le prix et la surface affichés d'une fiche décrivent-ils un vrai logement ? Faux pour une fiche Logic-Immo Neuf
+/// sans lot détaillé : avant la v0.8.6, l'extension y prenait le prix « à partir de » du programme (souvent un studio).
+fn headline_is_reliable(
+    url: Option<&str>,
+    lots_len: usize,
+    pt: maxence_immo_domain::PropertyType,
+) -> bool {
+    pt == maxence_immo_domain::PropertyType::Ancien
+        || lots_len > 0
+        || !url.is_some_and(is_logic_immo_programme_url)
+}
+
+/// Deux surfaces du même logement (écart d'arrondi ou de mesure) : 1 m² ou 3 % au plus.
+fn surfaces_comparable(a: f64, b: f64) -> bool {
+    a > 0.0 && b > 0.0 && (a - b).abs() <= f64::max(1.0, 0.03 * a.max(b))
+}
+
+/// Lot équivalent à l'annonce d'un programme neuf SANS lots détaillés (le T2 lu sur la fiche) : il garde ce prix
+/// face aux lots d'un autre portail quand les deux fiches sont réunies.
+#[allow(clippy::too_many_arguments)]
+fn headline_lot(
+    pt: maxence_immo_domain::PropertyType,
+    url: Option<&str>,
+    rooms: Option<u8>,
+    price: Decimal,
+    surface_m2: f64,
+    floor: Option<&str>,
+    portal: &str,
+) -> Option<ListingLot> {
+    if pt == maxence_immo_domain::PropertyType::Ancien
+        || rooms != Some(2)
+        || !headline_is_reliable(url, 0, pt)
+        || price <= Decimal::ZERO
+        || !(9.0..=250.0).contains(&surface_m2)
+    {
+        return None;
     }
+    Some(ListingLot {
+        reference: None,
+        rooms: Some(2),
+        price,
+        surface_m2,
+        floor: floor
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(ToString::to_string),
+        source_portal: Some(portal.trim().to_string()).filter(|s| !s.is_empty()),
+        financing: None,
+    })
 }
 
 /// Nom de programme reçu de l'extension : espaces normalisés, 80 caractères au plus, jamais un prix ni une surface.
@@ -1894,7 +1961,18 @@ fn absorb_listing(kept: &mut Listing, absorbed: &Listing, now: chrono::DateTime<
     );
     let _ = merge.price_dropped;
 
-    for entry in &absorbed.price_history {
+    // Prix « à partir de » d'une fiche Logic-Immo d'avant la v0.8.6 (un autre logement, souvent un studio) : il ne
+    // rejoint pas l'historique de prix du programme.
+    let absorbed_history: &[PriceHistoryEntry] = if headline_is_reliable(
+        absorbed.url.as_deref(),
+        absorbed.lots.len(),
+        absorbed.property_type,
+    ) {
+        &absorbed.price_history
+    } else {
+        &[]
+    };
+    for entry in absorbed_history {
         let known = kept.price_history.iter().any(|e| {
             e.price == entry.price && e.source == entry.source && e.observed_at == entry.observed_at
         });
@@ -2122,9 +2200,14 @@ fn parse_version_triplet(raw: &str) -> Option<(u32, u32, u32)> {
     Some((next(true)?, next(false)?, next(false)?))
 }
 
-/// Motif du refus d'une collecte pour la version d'extension déclarée (`None` = version suffisante).
-fn crawl_extension_version_refusal(declared: Option<&str>) -> Option<String> {
-    let min = MIN_CRAWL_EXTENSION_VERSION;
+/// Motif du refus d'une collecte pour la version d'extension déclarée (`None` = version suffisante). Une collecte
+/// Logic-Immo Neuf (`job_url`) demande une version plus récente que les autres portails.
+fn crawl_extension_version_refusal(declared: Option<&str>, job_url: &str) -> Option<String> {
+    let min = if is_logic_immo_url(job_url) {
+        MIN_LOGIC_IMMO_EXTENSION_VERSION
+    } else {
+        MIN_CRAWL_EXTENSION_VERSION
+    };
     let min_txt = format!("{}.{}.{}", min.0, min.1, min.2);
     let reload = "Ouvrez chrome://extensions, cliquez sur ↻ (Recharger) sous « Maxence-Immo », puis relancez la recherche.";
     match declared.map(str::trim).filter(|v| !v.is_empty()) {
@@ -2362,6 +2445,376 @@ fn extract_postal_from_url(url: &str) -> Option<String> {
                 return Some(digits);
             }
         }
+    }
+    None
+}
+
+/// Nom de commune réduit à son « slug » d'URL : minuscules sans accents, mots séparés par des tirets
+/// (« L'Haÿ-les-Roses » → `l-hay-les-roses`).
+fn commune_slug(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut last_dash = true;
+    for c in name.chars().flat_map(char::to_lowercase) {
+        let mapped: &str = match c {
+            'à' | 'â' | 'ä' | 'á' => "a",
+            'ç' => "c",
+            'é' | 'è' | 'ê' | 'ë' => "e",
+            'î' | 'ï' | 'í' => "i",
+            'ô' | 'ö' | 'ó' => "o",
+            'ù' | 'û' | 'ü' | 'ú' => "u",
+            'ÿ' => "y",
+            'œ' => "oe",
+            'æ' => "ae",
+            _ => "",
+        };
+        if !mapped.is_empty() {
+            out.push_str(mapped);
+            last_dash = false;
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// Nom lisible d'une commune dont on ne connaît que le slug d'URL (« le-perreux-sur-marne » → « Le Perreux-sur-Marne »).
+/// Les accents absents du slug ne peuvent pas être restitués.
+fn prettify_commune_slug(slug: &str) -> String {
+    const SMALL: [&str; 11] = [
+        "de", "du", "des", "le", "la", "les", "sur", "sous", "en", "aux", "et",
+    ];
+    let words: Vec<&str> = slug.split('-').filter(|w| !w.is_empty()).collect();
+    let cap = |w: &str| -> String {
+        let mut cs = w.chars();
+        match cs.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
+            None => String::new(),
+        }
+    };
+    let mut out = String::new();
+    for (i, w) in words.iter().enumerate() {
+        if i == 0 {
+            if words.len() > 1 && matches!(*w, "le" | "la" | "les") {
+                out.push_str(&cap(w));
+                out.push(' ');
+                continue;
+            }
+            if words.len() > 1 && *w == "l" {
+                out.push_str("L'");
+                continue;
+            }
+            out.push_str(&cap(w));
+            continue;
+        }
+        if !out.ends_with(' ') && !out.ends_with('\'') {
+            out.push('-');
+        }
+        if SMALL.contains(w) {
+            out.push_str(w);
+        } else {
+            out.push_str(&cap(w));
+        }
+    }
+    out
+}
+
+fn is_lower_hex_uuid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8usize, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Slug de commune et code postal d'une fiche programme Logic-Immo Neuf
+/// (`/programme-immobilier-<commune>-<code postal>-<identifiant numérique ou UUID>`).
+fn logic_immo_programme_slug_and_postal(url: &str) -> Option<(String, String)> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if !parsed
+        .host_str()?
+        .eq_ignore_ascii_case("neuf.logic-immo.com")
+    {
+        return None;
+    }
+    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    let rest = path.strip_prefix("/programme-immobilier-")?;
+    let without_id = if rest.len() > 37 && is_lower_hex_uuid(&rest[rest.len() - 36..]) {
+        rest[..rest.len() - 36].strip_suffix('-')?
+    } else {
+        let (head, id) = rest.rsplit_once('-')?;
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        head
+    };
+    let (slug, cp) = without_id.rsplit_once('-')?;
+    if slug.is_empty()
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        || cp.len() != 5
+        || !is_valid_french_postal(cp)
+    {
+        return None;
+    }
+    Some((slug.to_string(), cp.to_string()))
+}
+
+/// Réparations d'une fiche en base, sans appel réseau, avant de chercher ses doublons :
+/// - fiche Logic-Immo Neuf : lieu du programme lu dans son URL (avant la v0.8.6, l'extension pouvait y prendre l'adresse
+///   du promoteur : code postal, commune, adresse) ;
+/// - programme neuf sans nom enregistré : nom tiré du titre (« Programme Sylva » → « Sylva »).
+///
+/// Renvoie la correction du lieu et `true` si un nom de programme a été trouvé.
+fn repair_saved_programme_identity(listing: &mut Listing) -> (LogicImmoLocationFix, bool) {
+    let fix = apply_logic_immo_url_location(
+        listing.url.as_deref(),
+        &mut listing.postal_code,
+        &mut listing.commune,
+        &mut listing.raw_address,
+    );
+    let mut name_found = false;
+    if listing.program_name.is_none()
+        && listing.property_type != maxence_immo_domain::PropertyType::Ancien
+    {
+        if let Some(name) = programme_name_from_portal_title(&listing.title) {
+            listing.program_name = Some(name);
+            name_found = true;
+        }
+    }
+    (fix, name_found)
+}
+
+/// Fiche programme Logic-Immo Neuf ?
+fn is_logic_immo_programme_url(url: &str) -> bool {
+    logic_immo_programme_slug_and_postal(url).is_some()
+}
+
+/// Lieu d'une fiche programme Logic-Immo Neuf, lu dans son URL : code postal et commune du programme.
+///
+/// C'est la seule localisation sûre de ces fiches : leur texte (et leurs données structurées) donnent aussi l'adresse
+/// du promoteur (« A propos de … — 5 rue …, 92200 Neuilly-sur-Seine »), qui n'est pas celle du bien.
+fn logic_immo_programme_location(url: &str) -> Option<(String, String)> {
+    let (slug, cp) = logic_immo_programme_slug_and_postal(url)?;
+    let known = commune_for_postal_code(&cp)
+        .into_iter()
+        .chain(
+            maxence_immo_geo::stations::LOGIC_IMMO_LOCALITIES
+                .iter()
+                .map(|(_, commune, _)| *commune),
+        )
+        .find(|name| commune_slug(name) == slug);
+    let commune = known
+        .map(ToString::to_string)
+        .unwrap_or_else(|| prettify_commune_slug(&slug));
+    Some((cp, commune))
+}
+
+/// Codes postaux à 5 chiffres cités dans un texte (adresse).
+fn postal_codes_in_text(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i - start == 5 {
+                let cp: String = bytes[start..i].iter().collect();
+                if is_valid_french_postal(&cp) {
+                    out.push(cp);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Résultat de la mise en conformité du lieu d'une fiche Logic-Immo Neuf avec son URL.
+#[derive(Debug, Default, PartialEq)]
+struct LogicImmoLocationFix {
+    /// Le code postal ou la commune ont changé.
+    changed: bool,
+    /// Le lieu enregistré contredisait l'URL : il venait d'une autre adresse (le promoteur), tout comme l'adresse et
+    /// les coordonnées lues avec lui, qui sont écartées.
+    contradicted: bool,
+}
+
+/// Aligne le lieu d'une fiche Logic-Immo Neuf sur son URL. Sans effet pour les autres portails.
+fn apply_logic_immo_url_location(
+    url: Option<&str>,
+    postal_code: &mut String,
+    commune: &mut String,
+    raw_address: &mut Option<String>,
+) -> LogicImmoLocationFix {
+    let Some((cp, name)) = url.and_then(logic_immo_programme_location) else {
+        return LogicImmoLocationFix::default();
+    };
+    let mut fix = LogicImmoLocationFix::default();
+    if postal_code.trim() != cp {
+        fix.contradicted = !postal_code.trim().is_empty();
+        *postal_code = cp.clone();
+        fix.changed = true;
+    }
+    if commune_slug(commune) != commune_slug(&name) {
+        *commune = name;
+        fix.changed = true;
+    }
+    // Adresse d'un autre code postal (celle du promoteur) : jamais l'adresse du programme
+    let address_elsewhere = raw_address
+        .as_deref()
+        .is_some_and(|a| postal_codes_in_text(a).iter().any(|c| *c != cp));
+    if fix.contradicted || address_elsewhere {
+        if raw_address.is_some() {
+            *raw_address = None;
+            fix.changed = true;
+        }
+        fix.contradicted = true;
+    }
+    fix
+}
+
+/// Communes d'une recherche Logic-Immo Neuf (`localites=<id>,<id>…`), d'après le référentiel de l'application.
+/// `Err` si le lien n'est pas une recherche à localités ou si une localité est inconnue : on ne pourrait pas vérifier
+/// qu'un programme ouvert pendant la collecte appartient bien à la recherche.
+fn logic_immo_search_communes(url: &str) -> Result<Vec<&'static str>, String> {
+    let parsed =
+        reqwest::Url::parse(url.trim()).map_err(|_| "Lien Logic-Immo illisible.".to_string())?;
+    if !parsed.path().to_ascii_lowercase().starts_with("/recherche") {
+        return Err("La collecte Logic-Immo Neuf part d'une page de recherche (neuf.logic-immo.com/recherche?localites=…), pas d'une fiche ni d'une page de présentation.".to_string());
+    }
+    let ids: Vec<String> = parsed
+        .query_pairs()
+        .filter(|(k, _)| k == "localites")
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if ids.is_empty() {
+        return Err("Lien Logic-Immo Neuf sans communes (paramètre « localites ») : la collecte ne pourrait pas vérifier que chaque programme appartient à votre recherche.".to_string());
+    }
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    for id in &ids {
+        match maxence_immo_geo::stations::LOGIC_IMMO_LOCALITIES
+            .iter()
+            .find(|(_, _, li)| li == id)
+        {
+            Some((_, commune, _)) => {
+                if !out.contains(commune) {
+                    out.push(commune);
+                }
+            }
+            None => unknown.push(id.clone()),
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(format!(
+            "Localité{} Logic-Immo inconnue{} de l'application ({}) : la collecte ne pourrait pas vérifier que chaque programme appartient à votre recherche. Utilisez les liens Logic-Immo de l'onglet Rechercher.",
+            if unknown.len() > 1 { "s" } else { "" },
+            if unknown.len() > 1 { "s" } else { "" },
+            unknown.join(", ")
+        ));
+    }
+    Ok(out)
+}
+
+/// Collecte Logic-Immo Neuf : un programme ouvert doit se trouver dans une commune de la recherche. Une carte
+/// « Sponsorisé - Proche de … » ou un programme « proche de votre recherche » mal repéré sur la page de résultats est
+/// ainsi refusé quelle que soit la mise en page du portail. `None` = capture acceptée.
+fn crawl_capture_scope_rejection(job: &CrawlJob, capture_url: Option<&str>) -> Option<String> {
+    let job_host = reqwest::Url::parse(job.url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    if job_host != "neuf.logic-immo.com" {
+        return None;
+    }
+    let communes = match logic_immo_search_communes(&job.url) {
+        Ok(c) => c,
+        Err(reason) => return Some(reason),
+    };
+    let Some((slug, cp)) = capture_url.and_then(logic_immo_programme_slug_and_postal) else {
+        return Some(
+            "Fiche ignorée : ce n'est pas une fiche programme Logic-Immo Neuf de la recherche."
+                .to_string(),
+        );
+    };
+    let by_postal = commune_for_postal_code(&cp).map(commune_slug);
+    let in_search = communes.iter().any(|c| {
+        let cs = commune_slug(c);
+        cs == slug || by_postal.as_deref() == Some(cs.as_str())
+    });
+    if in_search {
+        return None;
+    }
+    let (_, name) = logic_immo_programme_location(capture_url.unwrap_or_default())
+        .unwrap_or((cp.clone(), prettify_commune_slug(&slug)));
+    Some(format!(
+        "Fiche ignorée : programme à {} ({}), hors des communes de la recherche (carte sponsorisée ou programme « proche de votre recherche »).",
+        name, cp
+    ))
+}
+
+/// Une collecte Logic-Immo Neuf demande l'extension 0.8.6 : avant, l'extension prenait l'adresse du promoteur et le prix
+/// « à partir de » (souvent un studio) des fiches, et ne lisait ni les cartes sponsorisées ni le bloc « Aucun résultat,
+/// découvrez les programmes proches » des pages de résultats.
+const MIN_LOGIC_IMMO_EXTENSION_VERSION: (u32, u32, u32) = (0, 8, 6);
+
+fn is_logic_immo_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("neuf.logic-immo.com"))
+        })
+        .unwrap_or(false)
+}
+
+/// Capture d'une fiche Logic-Immo Neuf : refusée si l'extension est antérieure à la 0.8.6, ou sans lot T2 détaillé
+/// (prix d'appel « à partir de » d'une autre typologie). `None` = capture acceptée.
+fn logic_immo_capture_refusal(
+    payload: &IngestListingPayload,
+    declared_extension: Option<&str>,
+) -> Option<String> {
+    let url = payload.url.as_deref()?;
+    if !is_logic_immo_programme_url(url) {
+        return None;
+    }
+    let min = MIN_LOGIC_IMMO_EXTENSION_VERSION;
+    let version_ok = declared_extension
+        .and_then(parse_version_triplet)
+        .is_some_and(|v| v >= min);
+    if !version_ok {
+        return Some(format!(
+            "Fiche Logic-Immo Neuf non enregistrée : l'extension Chrome chargée ({}) lit l'adresse du promoteur et le prix « à partir de » de ces fiches. Rechargez l'extension (chrome://extensions, ↻ sous « Maxence-Immo », version {}.{}.{} ou plus) puis recapturez la fiche.",
+            declared_extension
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("version {}", v))
+                .unwrap_or_else(|| "version inconnue".to_string()),
+            min.0,
+            min.1,
+            min.2
+        ));
+    }
+    if payload.lots.is_empty() {
+        return Some(
+            "Fiche Logic-Immo Neuf non enregistrée : aucun lot T2 (2 pièces) avec son prix et sa surface sur la fiche. Le prix « à partir de » du programme n'est jamais utilisé."
+                .to_string(),
+        );
     }
     None
 }
@@ -3468,6 +3921,20 @@ fn merge_capture_into_listing(
     observed_at: Option<chrono::DateTime<Utc>>,
 ) -> CaptureMerge {
     let mut dropped = false;
+    // Fiche Logic-Immo Neuf enregistrée avec le lieu du promoteur (avant la v0.8.6) : lieu repris de son URL, et
+    // localisation à recalculer sans les coordonnées lues avec ce lieu.
+    let own_fix = apply_logic_immo_url_location(
+        prev.url.as_deref(),
+        &mut prev.postal_code,
+        &mut prev.commune,
+        &mut prev.raw_address,
+    );
+    if own_fix.contradicted {
+        prev.geo.coord = None;
+        prev.geo.confidence = maxence_immo_domain::AddressConfidence::Approximate;
+    }
+    // Prix et surface affichés AVANT la fusion : le T2 de la fiche, s'il devient un lot (voir plus bas)
+    let (prev_headline_price, prev_headline_surface) = (prev.price, prev.surface_m2);
     if payload.price > Decimal::ZERO {
         // Une baisse se mesure portail par portail : le prix plus bas d'une autre agence ou d'un autre portail
         // complète la fiche (prix le plus bas retenu) sans être une « baisse de prix ».
@@ -3480,7 +3947,13 @@ fn merge_capture_into_listing(
         dropped = last_from_source.is_some_and(|last| payload.price < last);
         // Une nouvelle capture est une observation datée ; la fusion de deux fiches déjà en base réunit plutôt
         // leurs historiques (voir `absorb_listing`).
-        if let Some(observed_at) = observed_at {
+        if let Some(observed_at) = observed_at.filter(|_| {
+            headline_is_reliable(
+                payload.url.as_deref(),
+                incoming_lots.len(),
+                payload.property_type,
+            )
+        }) {
             if last_from_source != Some(payload.price) {
                 prev.price_history.push(PriceHistoryEntry {
                     price: payload.price,
@@ -3489,8 +3962,19 @@ fn merge_capture_into_listing(
                 });
             }
         }
-        // On conserve le prix le plus bas observé entre agences
-        if payload.price < prev.price {
+        // On conserve le prix le plus bas observé entre agences, pour le MÊME logement : en neuf, le prix d'un autre
+        // lot (autre surface) ne remplace jamais celui affiché (les lots sont réunis plus bas).
+        let incoming_reliable = headline_is_reliable(
+            payload.url.as_deref(),
+            incoming_lots.len(),
+            payload.property_type,
+        );
+        let both_ancien = prev.property_type == maxence_immo_domain::PropertyType::Ancien
+            && payload.property_type == maxence_immo_domain::PropertyType::Ancien;
+        if payload.price < prev.price
+            && incoming_reliable
+            && (both_ancien || surfaces_comparable(prev.surface_m2, payload.surface_m2))
+        {
             prev.price = payload.price;
         }
     }
@@ -3500,7 +3984,7 @@ fn merge_capture_into_listing(
         }
     }
     // Enrichissement des champs manquants ou moins précis si la nouvelle capture est meilleure
-    let mut geo_needs_refresh = false;
+    let mut geo_needs_refresh = own_fix.changed;
     let prev_is_resolved = matches!(
         prev.geo.confidence,
         maxence_immo_domain::AddressConfidence::Exact
@@ -3508,17 +3992,73 @@ fn merge_capture_into_listing(
     );
     // Lots du programme : la dernière capture d'un portail remplace les lots de CE portail (lots vendus retirés, prix
     // mis à jour) ; ceux vus sur un autre portail restent.
+    // Une fiche sans lots détaillés compte son T2 affiché comme un lot dès qu'elle rejoint une fiche qui en a : le
+    // programme affiche alors le T2 le moins cher de tous les portails.
+    let prev_headline_reliable =
+        headline_is_reliable(prev.url.as_deref(), prev.lots.len(), prev.property_type);
+    let mut incoming_lots: Vec<ListingLot> = incoming_lots.to_vec();
+    let incoming_portal_known = prev.lots.iter().any(|l| {
+        l.source_portal
+            .as_deref()
+            .unwrap_or(prev.source_portal.as_str())
+            .trim()
+            .eq_ignore_ascii_case(payload.source_portal.trim())
+    });
+    if incoming_lots.is_empty() && !prev.lots.is_empty() && !incoming_portal_known {
+        incoming_lots.extend(headline_lot(
+            payload.property_type,
+            payload.url.as_deref(),
+            payload.rooms,
+            payload.price,
+            payload.surface_m2,
+            payload.floor.as_deref(),
+            &payload.source_portal,
+        ));
+    }
+    if !incoming_lots.is_empty() && prev.lots.is_empty() {
+        let seed = headline_lot(
+            prev.property_type,
+            prev.url.as_deref(),
+            prev.rooms,
+            prev_headline_price,
+            prev_headline_surface,
+            prev.floor.as_deref(),
+            &prev.source_portal,
+        );
+        prev.lots.extend(seed);
+    }
     if !incoming_lots.is_empty() {
         let before = prev.lots.clone();
         prev.lots = merge_programme_lots(
             &prev.lots,
             &prev.source_portal,
-            incoming_lots,
+            &incoming_lots,
             &payload.source_portal,
         );
         // Programme : une « baisse de prix » est un lot déjà connu devenu moins cher, pas le lot d'appel d'un autre
         // portail ou un autre lot plus petit.
         dropped = programme_lot_price_dropped(&before, &prev.source_portal, &prev.lots);
+    }
+    // Fiche au prix « à partir de » non fiable (Logic-Immo avant la v0.8.6) : le T2 fiable de l'autre portail le
+    // remplace.
+    if prev.lots.is_empty()
+        && !prev_headline_reliable
+        && payload.price > Decimal::ZERO
+        && headline_is_reliable(
+            payload.url.as_deref(),
+            incoming_lots.len(),
+            payload.property_type,
+        )
+    {
+        prev.price = payload.price;
+        prev.surface_m2 = payload.surface_m2;
+        if payload.floor.is_some() {
+            prev.floor = payload.floor.clone();
+        }
+        if payload.rooms.is_some() {
+            prev.rooms = payload.rooms;
+        }
+        prev.title = payload.title.clone();
     }
     if property_type_specificity(payload.property_type)
         > property_type_specificity(prev.property_type)
@@ -3667,10 +4207,15 @@ fn merge_capture_into_listing(
     }
 
     if prev.program_name.is_none() {
-        prev.program_name = payload.program_name.clone();
+        prev.program_name = payload
+            .program_name
+            .clone()
+            .or_else(|| programme_name_from_portal_title(&prev.title))
+            .or_else(|| programme_name_from_portal_title(&payload.title));
     }
-    // Neuf avec lots : l'annonce affiche le lot le moins cher parmi tous les portails.
-    if !incoming_lots.is_empty() {
+    // Neuf avec lots : l'annonce affiche toujours le lot le moins cher parmi tous les portails (jamais le prix d'une
+    // capture sans lots qui décrirait un autre logement).
+    if !prev.lots.is_empty() {
         apply_cheapest_lot_headline(prev);
     }
 
@@ -3739,6 +4284,7 @@ fn merge_capture_into_listing(
 
 async fn api_ingest_listing(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<IngestResponse>, (StatusCode, String)> {
     let mut payload: IngestListingPayload = serde_json::from_slice(&body)
@@ -3746,6 +4292,25 @@ async fn api_ingest_listing(
 
     if let Some(u) = payload.url.as_deref() {
         payload.url = Some(canonicalize_listing_url(u));
+    }
+
+    // Logic-Immo Neuf : extension récente et lots T2 détaillés exigés, puis lieu du programme lu dans l'URL (le texte
+    // de la fiche donne aussi l'adresse du promoteur).
+    let declared_extension = headers
+        .get("x-maxence-extension-version")
+        .and_then(|v| v.to_str().ok());
+    if let Some(reason) = logic_immo_capture_refusal(&payload, declared_extension) {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
+    let location_fix = apply_logic_immo_url_location(
+        payload.url.as_deref(),
+        &mut payload.postal_code,
+        &mut payload.commune,
+        &mut payload.raw_address,
+    );
+    if location_fix.contradicted {
+        payload.coord = None;
+        payload.coord_is_exact = false;
     }
 
     // Normalise les tags d'éligibilité fournis (et complète depuis la description si absents)
@@ -3906,12 +4471,20 @@ async fn api_ingest_listing(
                 "Collecte inconnue (application redémarrée ?) : fiche non enregistrée.".to_string(),
             ));
         };
+        if let Some(reason) = crawl_capture_scope_rejection(&job, payload.url.as_deref()) {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+        }
         if let Some(reason) = crawl_capture_rejection(&job, payload.property_type, payload.price) {
             return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
         }
     }
     let clean_lots = sanitize_listing_lots(&payload.lots, &payload.source_portal);
     payload.program_name = sanitize_program_name(payload.program_name.as_deref());
+    if payload.program_name.is_none()
+        && payload.property_type != maxence_immo_domain::PropertyType::Ancien
+    {
+        payload.program_name = programme_name_from_portal_title(&payload.title);
+    }
 
     let mut tax_is_estimated = false;
     if payload.annual_property_tax.is_none() && !is_manual && !payload.postal_code.trim().is_empty()
@@ -3963,6 +4536,45 @@ async fn api_ingest_listing(
         };
     }
 
+    // Programme neuf sans lieu sûr : jamais un lieu deviné (l'adresse du promoteur, par exemple). La capture ne fait
+    // que compléter la fiche du même programme déjà en base, si une seule fiche répond.
+    if existing.is_none()
+        && payload.postal_code.trim().is_empty()
+        && payload.property_type != maxence_immo_domain::PropertyType::Ancien
+        && !is_manual
+    {
+        let all = state.storage.list_listings().map_err(internal_err)?;
+        let mut matches: Vec<Listing> = all
+            .into_iter()
+            .filter(|cand| is_same_programme_without_location(cand, &payload))
+            .collect();
+        match matches.len() {
+            1 => existing = matches.pop(),
+            0 => {
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!(
+                        "Programme {}non enregistré : la fiche ne donne pas le lieu du programme, et aucune fiche du même programme n'existe déjà pour le compléter.",
+                        payload
+                            .program_name
+                            .as_deref()
+                            .map(|n| format!("« {} » ", n))
+                            .unwrap_or_default()
+                    ),
+                ))
+            }
+            n => {
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!(
+                        "Programme non enregistré : la fiche ne donne pas le lieu du programme et {} fiches portent ce nom dans des lieux différents.",
+                        n
+                    ),
+                ))
+            }
+        }
+    }
+
     let now = Utc::now();
     let (mut listing, created, deduplicated, price_dropped) = if let Some(mut prev) = existing {
         let merge = merge_capture_into_listing(
@@ -4007,7 +4619,7 @@ async fn api_ingest_listing(
             program_name: payload
                 .program_name
                 .clone()
-                .or_else(|| programme_name_from_title(&payload.title)),
+                .or_else(|| programme_name_from_portal_title(&payload.title)),
             id: Uuid::new_v4().to_string(),
             fingerprint,
             title: payload.title.clone(),
@@ -4186,6 +4798,10 @@ async fn api_reclassify_all_listings(
             listing.postal_code = clean_postal;
             changed = true;
         }
+        let (location_fix, name_found) = repair_saved_programme_identity(&mut listing);
+        if location_fix.changed || name_found {
+            changed = true;
+        }
 
         if !is_manual {
             let cleaned_title = clean_megatitle(
@@ -4351,14 +4967,20 @@ async fn api_reclassify_all_listings(
             changed = true;
         }
 
-        if ademe_clues_improved
-            && !matches!(
-                listing.geo.confidence,
-                maxence_immo_domain::AddressConfidence::Exact
-                    | maxence_immo_domain::AddressConfidence::AdemeResolved
-            )
+        if location_fix.contradicted
+            || (ademe_clues_improved
+                && !matches!(
+                    listing.geo.confidence,
+                    maxence_immo_domain::AddressConfidence::Exact
+                        | maxence_immo_domain::AddressConfidence::AdemeResolved
+                ))
         {
-            let synth = synth_for_eval;
+            let mut synth = synth_for_eval;
+            if location_fix.contradicted {
+                // Coordonnées lues avec le lieu du promoteur : jamais réutilisées
+                synth.coord = None;
+                synth.coord_is_exact = false;
+            }
             let candidate_geo = resolve_listing_geo(
                 &state.http,
                 &synth,
@@ -4373,12 +4995,16 @@ async fn api_reclassify_all_listings(
                 maxence_immo_domain::AddressConfidence::MultipleCandidates => 2,
                 maxence_immo_domain::AddressConfidence::Approximate => 1,
             };
-            if conf_rank(candidate_geo.confidence) >= conf_rank(listing.geo.confidence) {
+            if location_fix.contradicted
+                || conf_rank(candidate_geo.confidence) >= conf_rank(listing.geo.confidence)
+            {
                 listing.geo = candidate_geo;
             }
         }
 
-        if listing.annual_property_tax.is_none()
+        // Taxe foncière estimée pour la commune du promoteur : estimée de nouveau pour celle du programme
+        if (listing.annual_property_tax.is_none()
+            || (location_fix.changed && listing.annual_property_tax_is_estimated))
             && !is_manual
             && !listing.postal_code.trim().is_empty()
         {
@@ -5153,19 +5779,13 @@ pub fn validate_crawl_url(raw: &str) -> Result<String, String> {
             host
         ));
     }
-    // Logic-Immo Neuf : l'extension ne sait pas encore lire ses pages de résultats (blocs sponsorisés, nombre de
-    // programmes annoncé, pagination non relevés). Ouverture dans le navigateur et capture fiche par fiche seulement.
-    if CRAWL_UNSUPPORTED_HOSTS.contains(&host.as_str()) {
-        return Err(
-            "La collecte assistée n'est pas encore disponible sur Logic-Immo Neuf : ouvrez la recherche dans votre navigateur, puis capturez les programmes un par un avec l'extension."
-                .to_string(),
-        );
+    // Logic-Immo Neuf : seulement une recherche par localités connues, pour vérifier que chaque programme ouvert est
+    // dans une commune de la recherche (voir `crawl_capture_scope_rejection`).
+    if host == "neuf.logic-immo.com" {
+        logic_immo_search_communes(&clean)?;
     }
     Ok(clean)
 }
-
-/// Portails ouverts dans le navigateur mais sans collecte assistée (pages de résultats non encore relevées).
-const CRAWL_UNSUPPORTED_HOSTS: &[&str] = &["neuf.logic-immo.com"];
 
 async fn api_open_external(
     State(state): State<AppState>,
@@ -7517,7 +8137,7 @@ async fn api_crawl_get(
     let declared = headers
         .get("x-maxence-extension-version")
         .and_then(|v| v.to_str().ok());
-    if let Some(reason) = crawl_extension_version_refusal(declared) {
+    if let Some(reason) = crawl_extension_version_refusal(declared, &job.url) {
         let updated = {
             let mut jobs = state.crawl_jobs.write().await;
             jobs.get_mut(&id).map(|j| {
@@ -7735,13 +8355,248 @@ mod tests {
         assert!(validate_portal_url(&format!("https://{info}/")).is_ok());
         assert!(validate_crawl_url(&format!("https://{info}/")).is_err());
         assert!(validate_crawl_url("https://user:pw@www.selogerneuf.com/recherche").is_err());
-        // Logic-Immo Neuf : recherche au format relevé sur le site (10 localités au plus, 2 pièces). Ouverture
-        // autorisée, collecte assistée refusée tant que ses pages de résultats ne sont pas lues par l'extension.
+        // Logic-Immo Neuf : recherche au format relevé sur le site (10 localités au plus, 2 pièces), collecte
+        // autorisée seulement si chaque localité est connue (contrôle de la commune de chaque programme ouvert).
         let logic = "https://neuf.logic-immo.com/recherche?localites=33052_2,22653_2&tdb=appartement-maison&budget=0-190000&nbRooms=2&order=selection";
         assert!(validate_portal_url(logic).is_ok());
-        let refused = validate_crawl_url(logic).unwrap_err();
-        assert!(refused.contains("Logic-Immo Neuf"), "{refused}");
+        assert!(validate_crawl_url(logic).is_ok());
+        let unknown = validate_crawl_url(
+            "https://neuf.logic-immo.com/recherche?localites=33052_2,99999_2&nbRooms=2",
+        )
+        .unwrap_err();
+        assert!(unknown.contains("99999_2"), "{unknown}");
+        let no_locality =
+            validate_crawl_url("https://neuf.logic-immo.com/recherche?nbRooms=2").unwrap_err();
+        assert!(no_locality.contains("localites"), "{no_locality}");
+        let programme = validate_crawl_url(
+            "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225",
+        )
+        .unwrap_err();
+        assert!(programme.contains("page de recherche"), "{programme}");
         assert!(validate_crawl_url("https://neuf.logic-immo.com.evil.example/recherche").is_err());
+    }
+
+    #[test]
+    fn logic_immo_location_comes_from_the_programme_url() {
+        let sylva =
+            "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225";
+        assert_eq!(
+            logic_immo_programme_location(sylva),
+            Some(("77600".to_string(), "Bussy-Saint-Georges".to_string()))
+        );
+        // Identifiant UUID, commune hors du dictionnaire des codes postaux (accents du référentiel des gares)
+        assert_eq!(
+            logic_immo_programme_location(
+                "https://neuf.logic-immo.com/programme-immobilier-creteil-94000-e21ad50f-97dc-972c-57fd-e1a47c1e437b/"
+            ),
+            Some(("94000".to_string(), "Créteil".to_string()))
+        );
+        assert_eq!(
+            logic_immo_programme_location(
+                "https://neuf.logic-immo.com/programme-immobilier-l-hay-les-roses-94240-1"
+            ),
+            Some(("94240".to_string(), "L'Haÿ-les-Roses".to_string()))
+        );
+        // Commune inconnue de l'application : nom tiré du slug
+        assert_eq!(
+            logic_immo_programme_location(
+                "https://neuf.logic-immo.com/programme-immobilier-roissy-en-brie-77680-5"
+            ),
+            Some(("77680".to_string(), "Roissy-en-Brie".to_string()))
+        );
+        assert_eq!(
+            logic_immo_programme_location(
+                "https://neuf.logic-immo.com/programme-immobilier-la-queue-en-brie-94510-5"
+            ),
+            Some(("94510".to_string(), "La Queue-en-Brie".to_string()))
+        );
+        // Pas une fiche programme, autre domaine, code postal invalide
+        for bad in [
+            "https://neuf.logic-immo.com/recherche?localites=35401_2",
+            "https://neuf.logic-immo.com.evil.example/programme-immobilier-bussy-saint-georges-77600-1",
+            "https://www.selogerneuf.com/program/123/",
+            "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-00000-1",
+            "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-abc",
+        ] {
+            assert_eq!(logic_immo_programme_location(bad), None, "{bad}");
+        }
+
+        // Lieu du promoteur enregistré (« Villas Sohana », « Sylva ») : remplacé, adresse écartée
+        let mut cp = "35136".to_string();
+        let mut commune = "Saint Jacques De La Lande".to_string();
+        let mut addr = Some("5 rue Beffroy, 35136 Saint-Jacques-de-la-Lande".to_string());
+        let fix = apply_logic_immo_url_location(Some(sylva), &mut cp, &mut commune, &mut addr);
+        assert_eq!(
+            fix,
+            LogicImmoLocationFix {
+                changed: true,
+                contradicted: true
+            }
+        );
+        assert_eq!(
+            (cp.as_str(), commune.as_str(), addr),
+            ("77600", "Bussy-Saint-Georges", None)
+        );
+        // Même code postal, mais adresse d'un autre code postal (le promoteur) : adresse écartée
+        let mut cp = "77600".to_string();
+        let mut commune = "Bussy-Saint-Georges".to_string();
+        let mut addr = Some("5 Rue Beffroyx 92200 Neuilly-Sur-Seine".to_string());
+        let fix = apply_logic_immo_url_location(Some(sylva), &mut cp, &mut commune, &mut addr);
+        assert!(fix.contradicted && fix.changed);
+        assert_eq!(addr, None);
+        // Lieu déjà juste, adresse du programme : rien ne change
+        let mut addr = Some("12 avenue Charles de Gaulle, 77600 Bussy-Saint-Georges".to_string());
+        let fix = apply_logic_immo_url_location(Some(sylva), &mut cp, &mut commune, &mut addr);
+        assert_eq!(fix, LogicImmoLocationFix::default());
+        assert!(addr.is_some());
+        // Autres portails : jamais modifiés
+        let mut cp = "35136".to_string();
+        let fix = apply_logic_immo_url_location(
+            Some("https://www.selogerneuf.com/program/123/"),
+            &mut cp,
+            &mut commune,
+            &mut addr,
+        );
+        assert_eq!(fix, LogicImmoLocationFix::default());
+        assert_eq!(cp, "35136");
+    }
+
+    fn logic_crawl_job(url: &str) -> CrawlJob {
+        CrawlJob {
+            id: "job".to_string(),
+            portal: "Logic-Immo Neuf".to_string(),
+            url: url.to_string(),
+            buy_type: Some("neuf".to_string()),
+            price_caps: None,
+            max_listings: 0,
+            max_pages: 0,
+            close_when_done: false,
+            skip_known: false,
+            status: "running".to_string(),
+            captured_count: 0,
+            merged_count: 0,
+            skipped_count: 0,
+            pages_done: 0,
+            current_page: 1,
+            current_action: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn logic_immo_crawl_keeps_only_programmes_of_the_searched_communes() {
+        // Recherche Bussy-Saint-Georges + Torcy (identifiants du référentiel)
+        let job = logic_crawl_job(
+            "https://neuf.logic-immo.com/recherche?localites=5251_2,33052_2&nbRooms=2&order=selection",
+        );
+        assert_eq!(
+            crawl_capture_scope_rejection(
+                &job,
+                Some("https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225")
+            ),
+            None
+        );
+        assert_eq!(
+            crawl_capture_scope_rejection(
+                &job,
+                Some("https://neuf.logic-immo.com/programme-immobilier-torcy-77200-1")
+            ),
+            None
+        );
+        // Carte « Sponsorisé - Proche de BUSSY SAINT GEORGES » : VILLA HARMONIA, Roissy-en-Brie (77680)
+        let sponsored = crawl_capture_scope_rejection(
+            &job,
+            Some("https://neuf.logic-immo.com/programme-immobilier-roissy-en-brie-77680-123"),
+        )
+        .expect("hors recherche");
+        assert!(sponsored.contains("Roissy-en-Brie (77680)"), "{sponsored}");
+        // Autre portail ou lien illisible pendant une collecte Logic-Immo : refusé
+        assert!(crawl_capture_scope_rejection(
+            &job,
+            Some("https://www.selogerneuf.com/program/1/")
+        )
+        .is_some());
+        assert!(crawl_capture_scope_rejection(&job, None).is_some());
+        // Collectes des autres portails : pas de contrôle de commune ici
+        let seloger = logic_crawl_job("https://www.selogerneuf.com/recherche/?nb_pieces=2");
+        assert_eq!(
+            crawl_capture_scope_rejection(
+                &seloger,
+                Some("https://neuf.logic-immo.com/programme-immobilier-roissy-en-brie-77680-123")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn logic_immo_captures_need_a_recent_extension_and_t2_lots() {
+        let mut payload = IngestListingPayload {
+            lots: Vec::new(),
+            crawl_job_id: None,
+            program_name: Some("Sylva".to_string()),
+            title: "Sylva — T2 38,9 m² · Bussy-Saint-Georges".to_string(),
+            url: Some(
+                "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225"
+                    .to_string(),
+            ),
+            source_portal: "Logic-Immo Neuf".to_string(),
+            property_type: maxence_immo_domain::PropertyType::NeufVefa,
+            price: Decimal::from(188_700),
+            surface_m2: 38.85,
+            rooms: Some(2),
+            bedrooms: Some(1),
+            commune: "Bussy-Saint-Georges".to_string(),
+            postal_code: "77600".to_string(),
+            raw_address: None,
+            coord: None,
+            coord_is_exact: false,
+            dpe_letter: None,
+            dpe_kwh: None,
+            ges_letter: None,
+            ges_kg: None,
+            dpe_number: None,
+            dpe_date: None,
+            floor: None,
+            construction_year: None,
+            heating_type: None,
+            property_condition: None,
+            delivery_date: None,
+            construction_stage: None,
+            eligibility_tags: Vec::new(),
+            has_balcony_or_terrace: false,
+            has_elevator: None,
+            has_parking: false,
+            monthly_copro_charges: None,
+            annual_property_tax: None,
+            monthly_brs_fee: None,
+            annual_energy_cost_min: None,
+            annual_energy_cost_max: None,
+            description: None,
+            image_url: None,
+        };
+        // Extension d'avant la 0.8.6 (adresse du promoteur, prix « à partir de ») ou inconnue : refusée
+        for old in [None, Some("0.8.5"), Some("0.8.3")] {
+            let r = logic_immo_capture_refusal(&payload, old).expect("refus");
+            assert!(r.contains("0.8.6"), "{r}");
+        }
+        // Extension récente mais aucun lot T2 : refusée (jamais le prix « à partir de »)
+        let r = logic_immo_capture_refusal(&payload, Some("0.8.6")).expect("sans lots");
+        assert!(r.contains("aucun lot T2"), "{r}");
+        payload.lots = vec![ListingLot {
+            reference: None,
+            rooms: Some(2),
+            price: Decimal::from(188_700),
+            surface_m2: 38.85,
+            floor: None,
+            source_portal: None,
+            financing: None,
+        }];
+        assert_eq!(logic_immo_capture_refusal(&payload, Some("0.8.6")), None);
+        // Les autres portails ne passent pas par ce contrôle
+        payload.url = Some("https://www.selogerneuf.com/program/1/".to_string());
+        payload.lots.clear();
+        assert_eq!(logic_immo_capture_refusal(&payload, None), None);
     }
 
     #[test]
@@ -8345,19 +9200,35 @@ mod tests {
 
     #[test]
     fn crawl_requires_extension_0_8_3_or_newer() {
-        assert!(crawl_extension_version_refusal(None).is_some());
-        assert!(crawl_extension_version_refusal(Some("  ")).is_some());
+        let seloger = "https://www.selogerneuf.com/recherche/?localities=AD08FR36705";
+        assert!(crawl_extension_version_refusal(None, seloger).is_some());
+        assert!(crawl_extension_version_refusal(Some("  "), seloger).is_some());
         for old in ["0.8.2", "0.8.1", "0.7.9", "0.8", "abc"] {
-            let r = crawl_extension_version_refusal(Some(old)).expect(old);
+            let r = crawl_extension_version_refusal(Some(old), seloger).expect(old);
             assert!(r.contains("chrome://extensions"), "{}", r);
         }
         for ok in ["0.8.3", "0.8.10", "0.9.0", "1.0.0", "v0.8.3"] {
-            assert_eq!(crawl_extension_version_refusal(Some(ok)), None, "{}", ok);
+            assert_eq!(
+                crawl_extension_version_refusal(Some(ok), seloger),
+                None,
+                "{}",
+                ok
+            );
+        }
+        // Logic-Immo Neuf : 0.8.6 au moins (lieu du promoteur, prix « à partir de », cartes sponsorisées)
+        let logic = "https://neuf.logic-immo.com/recherche?localites=35401_2&nbRooms=2";
+        for old in ["0.8.3", "0.8.5", "0.7.9"] {
+            let r = crawl_extension_version_refusal(Some(old), logic).expect(old);
+            assert!(r.contains("0.8.6"), "{}", r);
+        }
+        for ok in ["0.8.6", "0.8.10", "0.9.0"] {
+            assert_eq!(crawl_extension_version_refusal(Some(ok), logic), None);
         }
         // La version minimale ne dépasse jamais celle de l'extension embarquée
         let embedded =
             parse_version_triplet(&embedded_extension_version()).expect("version embarquée");
         assert!(embedded >= MIN_CRAWL_EXTENSION_VERSION);
+        assert!(embedded >= MIN_LOGIC_IMMO_EXTENSION_VERSION);
     }
 
     #[test]
@@ -8656,6 +9527,200 @@ mod tests {
         assert_eq!(sanitize_program_name(Some(" ")), None);
     }
 
+    /// Les deux cartes de l'écran de l'utilisateur : « Programme Sylva » (Logic-Immo, capturée avant la v0.8.6 avec le
+    /// lieu du promoteur et le prix d'appel d'un studio) et « Sylva — T2 38.85 m² » (SeLoger Neuf, 1 lot T2).
+    fn sylva_pair(logic_days_ago: i64, seloger_days_ago: i64) -> (Listing, Listing) {
+        use maxence_immo_domain::PropertyType;
+        let mut logic = merge_fixture(
+            "logic-sylva",
+            "Logic-Immo Neuf",
+            PropertyType::NeufVefa,
+            "157000",
+            29.0,
+            "Programme Sylva",
+            "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225",
+            logic_days_ago,
+        );
+        logic.postal_code = "35136".to_string();
+        logic.commune = "Saint Jacques De La Lande".to_string();
+        logic.raw_address = Some("2 rue de la Pierre, 35136 Saint-Jacques-de-la-Lande".to_string());
+        logic.delivery_date = Some("2028-T4".to_string());
+        logic.rooms = Some(2);
+        let mut seloger = merge_fixture(
+            "seloger-sylva",
+            "SeLoger Neuf",
+            PropertyType::NeufVefa,
+            "188700",
+            38.85,
+            "Sylva — T2 38.85 m² · Bussy-Saint-Georges",
+            "https://www.selogerneuf.com/program/261405/",
+            seloger_days_ago,
+        );
+        seloger.postal_code = "77600".to_string();
+        seloger.commune = "Bussy-Saint-Georges".to_string();
+        seloger.program_name = Some("Sylva".to_string());
+        seloger.delivery_date = Some("4e trimestre 2028".to_string());
+        seloger.lots = vec![merge_lot("188700", 38.85, None, None)];
+        (logic, seloger)
+    }
+
+    #[test]
+    fn sylva_cards_from_logic_immo_and_seloger_neuf_are_merged_with_the_t2_price() {
+        for (logic_age, seloger_age) in [(5, 2), (2, 5)] {
+            let (mut logic, mut seloger) = sylva_pair(logic_age, seloger_age);
+            // Avant réparation : codes postaux différents, aucune fusion possible
+            let mut before = vec![logic.clone(), seloger.clone()];
+            let (_, removed) = merge_duplicate_listings(&mut before, Utc::now());
+            assert!(removed.is_empty());
+
+            // Réparation de « Reclasser tout » : lieu lu dans l'URL Logic-Immo, nom tiré du titre
+            let (fix, named) = repair_saved_programme_identity(&mut logic);
+            assert!(fix.contradicted && fix.changed);
+            assert!(named);
+            assert_eq!(logic.postal_code, "77600");
+            assert_eq!(logic.commune, "Bussy-Saint-Georges");
+            assert_eq!(logic.raw_address, None);
+            assert_eq!(logic.program_name.as_deref(), Some("Sylva"));
+            let (fix_seloger, _) = repair_saved_programme_identity(&mut seloger);
+            assert_eq!(fix_seloger, LogicImmoLocationFix::default());
+
+            let mut all = vec![logic.clone(), seloger.clone()];
+            let (kept, removed) = merge_duplicate_listings(&mut all, Utc::now());
+            assert_eq!(
+                removed.len(),
+                1,
+                "une seule fiche reste ({logic_age}/{seloger_age})"
+            );
+            let merged = &all[kept[0]];
+            // Prix et surface du lot T2, jamais le prix d'appel du studio (157 000 € pour 29 m²)
+            assert_eq!(merged.price, dd("188700"));
+            assert_eq!(merged.surface_m2, 38.85);
+            assert_eq!(merged.lots.len(), 1);
+            assert_eq!(merged.postal_code, "77600");
+            assert_eq!(merged.commune, "Bussy-Saint-Georges");
+            assert!(merged.title.starts_with("Sylva — T2 "), "{}", merged.title);
+            assert!(
+                merged.title.ends_with("· Bussy-Saint-Georges"),
+                "{}",
+                merged.title
+            );
+            if merged.id == "seloger-sylva" {
+                assert!(
+                    !merged.price_history.iter().any(|e| e.price == dd("157000")),
+                    "le prix d'appel du studio ne rejoint pas l'historique du programme"
+                );
+            }
+            let urls: Vec<&str> = merged
+                .url
+                .iter()
+                .map(String::as_str)
+                .chain(merged.alternate_urls.iter().map(String::as_str))
+                .collect();
+            assert_eq!(urls.len(), 2, "{urls:?}");
+        }
+    }
+
+    #[test]
+    fn a_capture_never_lowers_the_price_with_another_flat() {
+        use maxence_immo_domain::PropertyType;
+        // Programme neuf sans lots : un prix plus bas pour une autre surface (autre lot) ne remplace pas l'affiché
+        let mut prev = merge_fixture(
+            "p",
+            "SeLoger",
+            PropertyType::NeufVefa,
+            "215000",
+            41.0,
+            "T2 Neuf · 41 m² — Noisy-le-Grand",
+            "https://www.seloger.com/annonces/neuf/programme/noisy-le-grand-93/1.htm",
+            3,
+        );
+        let mut studio = listing_to_payload(&prev);
+        studio.source_portal = "Bien'ici".to_string();
+        studio.url = Some("https://www.bienici.com/annonce/vente/x".to_string());
+        studio.price = dd("157000");
+        studio.surface_m2 = 29.0;
+        studio.rooms = Some(1);
+        merge_capture_into_listing(&mut prev, &studio, &[], false, Some(Utc::now()));
+        assert_eq!((prev.price, prev.surface_m2), (dd("215000"), 41.0));
+        // Même logement (surface à 1 m² près) moins cher ailleurs : prix le plus bas retenu
+        let mut same_flat = studio.clone();
+        same_flat.price = dd("210000");
+        same_flat.surface_m2 = 40.6;
+        same_flat.rooms = Some(2);
+        merge_capture_into_listing(&mut prev, &same_flat, &[], false, Some(Utc::now()));
+        assert_eq!((prev.price, prev.surface_m2), (dd("210000"), 41.0));
+
+        // Fiche avec lots + capture T2 sans lots d'un autre portail : son T2 devient un lot, l'affiché suit le moins cher
+        let mut with_lots = merge_fixture(
+            "q",
+            "SeLoger Neuf",
+            PropertyType::NeufVefa,
+            "215000",
+            41.0,
+            "LE TRIANON — T2 41 m² · Noisy-le-Grand",
+            "https://www.selogerneuf.com/program/1/",
+            3,
+        );
+        with_lots.lots = vec![merge_lot("215000", 41.0, None, None)];
+        let mut t2 = listing_to_payload(&with_lots);
+        t2.source_portal = "Bien'ici".to_string();
+        t2.url = Some("https://www.bienici.com/annonce/vente/y".to_string());
+        t2.lots.clear();
+        t2.price = dd("205000");
+        t2.surface_m2 = 39.0;
+        t2.rooms = Some(2);
+        merge_capture_into_listing(&mut with_lots, &t2, &[], false, Some(Utc::now()));
+        assert_eq!(with_lots.lots.len(), 2);
+        assert_eq!(
+            (with_lots.price, with_lots.surface_m2),
+            (dd("205000"), 39.0)
+        );
+        assert_eq!(with_lots.title, "LE TRIANON — T2 39 m² · Noisy-le-Grand");
+        // Une capture sans lots d'un studio (1 pièce) ne devient jamais un lot T2
+        let mut studio_in = t2.clone();
+        studio_in.source_portal = "PAP".to_string();
+        studio_in.url = Some("https://www.pap.fr/annonces/appartement-z".to_string());
+        studio_in.price = dd("150000");
+        studio_in.surface_m2 = 25.0;
+        studio_in.rooms = Some(1);
+        merge_capture_into_listing(&mut with_lots, &studio_in, &[], false, Some(Utc::now()));
+        assert_eq!(with_lots.lots.len(), 2);
+        assert_eq!(with_lots.price, dd("205000"));
+
+        // Fiche sans lots + capture avec lots d'un autre portail : le T2 de la fiche reste parmi les lots
+        let mut no_lots = merge_fixture(
+            "r",
+            "SeLoger Neuf",
+            PropertyType::NeufVefa,
+            "195000",
+            40.0,
+            "LE TRIANON — T2 40 m² · Noisy-le-Grand",
+            "https://www.selogerneuf.com/program/2/",
+            3,
+        );
+        let mut lots_in = listing_to_payload(&no_lots);
+        lots_in.source_portal = "Logic-Immo Neuf".to_string();
+        lots_in.url = Some(
+            "https://neuf.logic-immo.com/programme-immobilier-noisy-le-grand-93160-9".to_string(),
+        );
+        let incoming = sanitize_listing_lots(
+            &[
+                merge_lot("199000", 39.5, None, None),
+                merge_lot("221000", 45.0, None, None),
+            ],
+            "Logic-Immo Neuf",
+        );
+        lots_in.price = dd("199000");
+        lots_in.surface_m2 = 39.5;
+        merge_capture_into_listing(&mut no_lots, &lots_in, &incoming, false, Some(Utc::now()));
+        assert_eq!(no_lots.lots.len(), 3);
+        assert_eq!((no_lots.price, no_lots.surface_m2), (dd("195000"), 40.0));
+        assert_eq!(
+            no_lots.lots[0].source_portal.as_deref(),
+            Some("SeLoger Neuf")
+        );
+    }
+
     #[test]
     fn a_price_drop_is_measured_portal_by_portal() {
         use maxence_immo_domain::PropertyType;
@@ -8843,6 +9908,219 @@ mod tests {
             .unwrap()
             .expect("URL alternative absorbée retrouvée");
         assert_eq!(found_alt.id, "seloger");
+    }
+
+    #[tokio::test]
+    async fn logic_immo_capture_merges_into_the_seloger_programme_with_its_own_location() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let crawl_jobs = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token.clone(),
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: crawl_jobs.clone(),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        crawl_jobs.write().await.insert(
+            "job-logic".to_string(),
+            logic_crawl_job(
+                "https://neuf.logic-immo.com/recherche?localites=5251_2,33052_2&nbRooms=2&order=selection",
+            ),
+        );
+        let app = build_router(state);
+        let post = |body: serde_json::Value, version: Option<&str>| {
+            let mut b = Request::builder()
+                .method(Method::POST)
+                .uri("/api/listings/ingest")
+                .header("host", "127.0.0.1:8787")
+                .header("x-maxence-client", "chrome-extension")
+                .header("x-local-token", token.as_str())
+                .header("content-type", "application/json");
+            if let Some(v) = version {
+                b = b.header("x-maxence-extension-version", v);
+            }
+            b.body(Body::from(body.to_string())).unwrap()
+        };
+        let text = |res: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&bytes).to_string()
+        };
+        let logic_url =
+            "https://neuf.logic-immo.com/programme-immobilier-bussy-saint-georges-77600-244391225";
+
+        // 1. SeLoger Neuf : Sylva, 1 lot T2
+        let res = app
+            .clone()
+            .oneshot(post(
+                serde_json::json!({
+                    "title": "Sylva — T2 38.85 m² · Bussy-Saint-Georges",
+                    "url": "https://www.selogerneuf.com/program/261405/",
+                    "source_portal": "SeLoger Neuf",
+                    "property_type": "neuf_vefa",
+                    "price": "188700",
+                    "surface_m2": 38.85,
+                    "rooms": 2,
+                    "bedrooms": 1,
+                    "commune": "Bussy-Saint-Georges",
+                    "postal_code": "77600",
+                    "annual_property_tax": "900",
+                    "delivery_date": "4e trimestre 2028",
+                    "program_name": "Sylva",
+                    "lots": [{"rooms": 2, "price": "188700", "surface_m2": 38.85}],
+                }),
+                Some("0.8.6"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 2. Fiche Logic-Immo : lieu du promoteur dans la capture (92200 Neuilly-sur-Seine), lots T2 détaillés
+        let logic_capture = |version_lots: bool| {
+            serde_json::json!({
+                "title": "Sylva — T2 40 m² · Neuilly-sur-Seine",
+                "url": format!("{}?xtor=AL-1", logic_url),
+                "source_portal": "Logic-Immo Neuf",
+                "property_type": "neuf_vefa",
+                "price": "192000",
+                "surface_m2": 40.0,
+                "rooms": 2,
+                "bedrooms": 1,
+                "commune": "Neuilly-sur-Seine",
+                "postal_code": "92200",
+                "raw_address": "5 Rue Beffroyx 92200 Neuilly-Sur-Seine",
+                "coord": {"lat": 48.885, "lon": 2.268},
+                "coord_is_exact": true,
+                "annual_property_tax": "900",
+                "delivery_date": "2028-T4",
+                "program_name": "SYLVA",
+                "lots": if version_lots {
+                    serde_json::json!([
+                        {"rooms": 2, "price": "188700", "surface_m2": 38.85},
+                        {"rooms": 2, "price": "192000", "surface_m2": 40.0}
+                    ])
+                } else {
+                    serde_json::json!([])
+                },
+            })
+        };
+        // Extension 0.8.5 : refusée (elle lisait l'adresse du promoteur et le prix « à partir de »)
+        let res = app
+            .clone()
+            .oneshot(post(logic_capture(true), Some("0.8.5")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text(res).await.contains("0.8.6"));
+        // Sans lot T2 : refusée
+        let res = app
+            .clone()
+            .oneshot(post(logic_capture(false), Some("0.8.6")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text(res).await.contains("aucun lot T2"));
+        assert_eq!(storage.list_listings().unwrap().len(), 1);
+
+        // Extension 0.8.6 avec lots : réunie à la fiche SeLoger, lieu de l'URL (77600), adresse du promoteur écartée
+        let res = app
+            .clone()
+            .oneshot(post(logic_capture(true), Some("0.8.6")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_str(&text(res).await).unwrap();
+        assert_eq!(body["created"], false);
+        assert_eq!(body["deduplicated"], true);
+        let all = storage.list_listings().unwrap();
+        assert_eq!(all.len(), 1);
+        let merged = &all[0];
+        assert_eq!(merged.postal_code, "77600");
+        assert_eq!(merged.commune, "Bussy-Saint-Georges");
+        assert_eq!(merged.raw_address, None);
+        assert_eq!(merged.lots.len(), 2, "lot commun compté une fois");
+        assert_eq!(merged.price, Decimal::from(188_700));
+        assert_eq!(merged.surface_m2, 38.85);
+        assert_eq!(merged.alternate_urls, vec![logic_url.to_string()]);
+
+        // 3. Pendant une collecte Logic-Immo (Bussy + Torcy), un programme de Roissy-en-Brie est refusé
+        let mut sponsored = logic_capture(true);
+        sponsored["url"] = serde_json::json!(
+            "https://neuf.logic-immo.com/programme-immobilier-roissy-en-brie-77680-77"
+        );
+        sponsored["program_name"] = serde_json::json!("Villa Harmonia");
+        sponsored["crawl_job_id"] = serde_json::json!("job-logic");
+        let res = app
+            .clone()
+            .oneshot(post(sponsored, Some("0.8.6")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text(res)
+            .await
+            .contains("hors des communes de la recherche"));
+
+        // 4. Capture sans lieu : réunie à la seule fiche du même programme, sinon refusée (jamais un lieu deviné)
+        let no_location = |name: &str, url: &str| {
+            serde_json::json!({
+                "title": format!("{} — T2 39 m² · ", name),
+                "url": url,
+                "source_portal": "Bien'ici",
+                "property_type": "neuf_vefa",
+                "price": "189500",
+                "surface_m2": 39.0,
+                "rooms": 2,
+                "bedrooms": 1,
+                "commune": "",
+                "postal_code": "",
+                "annual_property_tax": "900",
+                "description": "Programme neuf, appartements du studio au 4 pièces, livraison 2028.",
+                "program_name": name,
+            })
+        };
+        let res = app
+            .clone()
+            .oneshot(post(
+                no_location(
+                    "Sylva",
+                    "https://www.bienici.com/annonce/vente/programme-sylva",
+                ),
+                Some("0.8.6"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let all = storage.list_listings().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].postal_code, "77600");
+        assert_eq!(all[0].lots.len(), 3, "le T2 de Bien'ici rejoint les lots");
+        let res = app
+            .clone()
+            .oneshot(post(
+                no_location(
+                    "Les Hauts de Torcy",
+                    "https://www.bienici.com/annonce/vente/autre",
+                ),
+                Some("0.8.6"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text(res).await.contains("ne donne pas le lieu"));
+        assert_eq!(storage.list_listings().unwrap().len(), 1);
     }
 
     #[tokio::test]

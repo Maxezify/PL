@@ -250,9 +250,9 @@
       .map((w, idx) => (idx > 0 && smallWords.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
       .join('-')
       .replace(/^Paris-(\d+e)$/i, 'Paris $1')
-      .replace(/^Les-Lilas$/i, 'Les Lilas')
-      .replace(/^Le-Perreux/i, 'Le Perreux')
-      .replace(/^Le-Plessis/i, 'Le Plessis');
+      // « le-perreux-sur-marne » → « Le Perreux-sur-Marne », « l-hay-les-roses » → « L'Hay-les-Roses »
+      .replace(/^(Le|La|Les)-(?=[A-Z])/, '$1 ')
+      .replace(/^L-(?=[A-Z])/, "L'");
   }
 
   function extractLocationFromUrl(rawUrl) {
@@ -1988,6 +1988,277 @@
     };
   }
 
+  /** Slug d'URL d'un nom de commune : minuscules sans accents, mots séparés par des tirets. */
+  function communeSlug(name) {
+    return String(name || '')
+      .normalize('NFD')
+      .replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/œ/g, 'oe')
+      .replace(/æ/g, 'ae')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  /**
+   * Lieu d'une fiche programme Logic-Immo Neuf, lu dans son URL (`/programme-immobilier-<commune>-<code postal>-<id>`).
+   * C'est la seule localisation sûre de ces fiches : leur texte et leurs données structurées donnent aussi l'adresse du
+   * promoteur (« A propos de … — 5 rue …, 92200 Neuilly-sur-Seine »). `null` hors fiche programme Logic-Immo Neuf.
+   */
+  function logicImmoLocationFromUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      if (!hostMatches(u.hostname.toLowerCase(), 'neuf.logic-immo.com')) return null;
+      const path = u.pathname.toLowerCase().replace(/\/+$/, '');
+      if (!isLogicImmoNeufProgramPath(path)) return null;
+      const m = path.match(
+        /^\/programme-immobilier-([a-z0-9-]+?)-(\d{5})-(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+      );
+      if (!m || !isValidFrenchPostalCode(m[2])) return null;
+      const known = POSTAL_TO_COMMUNE[m[2]];
+      const commune = known && communeSlug(known) === m[1] ? known : prettifyCommuneSlug(m[1]);
+      return { postal_code: m[2], commune, slug: m[1] };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Retire du texte d'une fiche Logic-Immo Neuf les blocs du promoteur : « ESPACE 2 PROMOTION / Découvrir ce
+   * promoteur », « A propos de … » (nom, adresse du siège, « Voir la fiche du promoteur »), « Poser ma question au
+   * promoteur », « Proposé par … ». Leur adresse n'est jamais celle du programme.
+   */
+  function stripLogicImmoPromoterBlocks(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    const norm = (l) => String(l || '').replace(/\s+/g, ' ').trim();
+    const out = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = norm(lines[i]);
+      // « A propos de <promoteur> » … « Voir la fiche du promoteur » (8 lignes au plus) ; jamais « À propos de ce
+      // programme » (description du programme)
+      if (/^[àa]\s+propos\s+d(?:e|u|es|['’])\s*/i.test(l) && !/\b(?:ce|du|de\s+la|cette)\s+(?:programme|r[ée]sidence|projet|logement)\b/i.test(l)) {
+        let end = -1;
+        for (let j = i + 1; j < Math.min(lines.length, i + 9); j += 1) {
+          if (/^voir\s+la\s+fiche\s+du\s+promoteur$/i.test(norm(lines[j]))) {
+            end = j;
+            break;
+          }
+        }
+        if (end > 0) {
+          i = end;
+          continue;
+        }
+      }
+      if (/^(?:d[ée]couvrir\s+ce\s+promoteur|voir\s+la\s+fiche\s+du\s+promoteur)$/i.test(l)) {
+        // Nom du promoteur juste au-dessus (« ESPACE 2 PROMOTION »)
+        if (out.length && norm(out[out.length - 1]).length <= 60) out.pop();
+        continue;
+      }
+      if (/^poser\s+ma\s+question\s+au\s+promoteur$/i.test(l)) {
+        i += 1; // « Planning de livraison, rendez-vous en point de vente… »
+        continue;
+      }
+      if (/^propos[ée]\s+par$/i.test(l)) {
+        i += 1; // nom du promoteur
+        continue;
+      }
+      out.push(lines[i]);
+    }
+    return out.join('\n');
+  }
+
+  /**
+   * Texte des cartes d'AUTRES programmes affichées sur une fiche (sponsorisées, « programmes proches », autres
+   * programmes du promoteur) : chaque carte est le plus grand bloc autour d'un lien vers une autre fiche programme qui
+   * ne contient aucun autre programme. Leur prix et leurs typologies ne sont jamais ceux du programme ouvert.
+   */
+  function foreignProgrammeCardTexts(currentUrl, textOf = (el) => String(el.innerText || el.textContent || '')) {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return [];
+    const current = canonicalizeListingUrl(currentUrl);
+    const out = [];
+    const seenBlocks = new Set();
+    // Titre de la fiche ouverte : une carte d'un autre programme ne le contient jamais. Sans ce garde-fou, une fiche
+    // sans lien vers elle-même et une seule carte étrangère verrait tout son contenu (<main>) pris pour cette carte.
+    const pageTitle = document.querySelector('h1');
+    for (const a of document.querySelectorAll('a[href]')) {
+      if (!isIndividualListingHref(a.href)) continue;
+      const canon = canonicalizeListingUrl(a.href);
+      if (canon === current) continue;
+      let best = a;
+      for (let el = a, up = 0; el.parentElement && el.parentElement !== document.body && up < 10; up += 1) {
+        const parent = el.parentElement;
+        if (/^(?:MAIN|HTML)$/i.test(parent.tagName || '')) break;
+        if (pageTitle && typeof parent.contains === 'function' && parent.contains(pageTitle)) break;
+        if (String(parent.textContent || '').length > 2500) break;
+        const programmes = new Set(listingAnchorsWithin(parent).map((x) => canonicalizeListingUrl(x.href)));
+        if (programmes.size > 1 || programmes.has(current)) break;
+        best = parent;
+        el = parent;
+      }
+      if (seenBlocks.has(best)) continue;
+      seenBlocks.add(best);
+      const t = String(textOf(best) || '').trim();
+      if (t.length >= 3) out.push(t);
+    }
+    return out;
+  }
+
+  const LINE_BREAK_TAGS = new Set([
+    'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION',
+    'FIGURE', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'LI', 'MAIN', 'OL', 'P', 'SECTION',
+    'SUMMARY', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'TR', 'UL',
+  ]);
+
+  /**
+   * Texte d'un élément AVEC son contenu masqué (accordéon de lots replié, onglet non affiché), découpé en lignes comme
+   * `innerText` : un saut de ligne autour des blocs, « · » entre les cellules d'un tableau. Scripts et styles exclus.
+   */
+  function textWithLineBreaks(root, maxLen = 65000) {
+    const parts = [];
+    let len = 0;
+    const walk = (node) => {
+      if (len > maxLen || !node) return;
+      if (node.nodeType === 3) {
+        // Les espaces seuls comptent (« <span>2 pièces</span> <span>41 m²</span> ») : jamais de mots collés
+        const t = String(node.data || '').replace(/\s+/g, ' ');
+        if (t) {
+          parts.push(t);
+          len += t.length;
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME)$/.test(tag)) return;
+      const block = LINE_BREAK_TAGS.has(tag);
+      const cell = tag === 'TD' || tag === 'TH';
+      if (block) parts.push('\n');
+      for (const child of node.childNodes || []) walk(child);
+      if (block) parts.push('\n');
+      else if (cell) parts.push(' · ');
+    };
+    walk(root);
+    return parts
+      .join('')
+      .replace(/[ \t]*\n\s*/g, '\n')
+      .replace(/(?: · )+\n/g, '\n')
+      .trim();
+  }
+
+  /**
+   * Texte d'une fiche Logic-Immo Neuf prêt pour la lecture des lots : sans les cartes d'autres programmes ni les blocs
+   * du promoteur. `withHidden` : contenu masqué compris (lots dans un accordéon replié).
+   */
+  function logicImmoProgrammeText(rawUrl, withHidden) {
+    const textOf = withHidden
+      ? (el) => textWithLineBreaks(el)
+      : (el) => String(el.innerText || el.textContent || '');
+    let text = String(textOf(document.body || {}) || '').slice(0, 65000);
+    for (const cardText of foreignProgrammeCardTexts(rawUrl, textOf)) {
+      text = text.split(cardText).join('\n');
+    }
+    return stripLogicImmoPromoterBlocks(text);
+  }
+
+  /**
+   * Lots T2 (2 pièces) d'une fiche programme neuf lus dans le texte de la page, quelle que soit la mise en page :
+   * ligne de lot (« Lot A12 · 2 pièces · 41,5 m² · 2e étage · 199 000 € »), vignette (« T2 - 45 m² » puis « 235 700 € »),
+   * typologie dépliée (« 2 pièces · de 38 à 45 m² · à partir de 188 700 € », marquée `approx`).
+   * Jamais une fourchette de typologies (« Du 2 pièces au 4 pièces »), un studio ni un 3 pièces : chaque segment lu
+   * s'arrête à la typologie suivante. Renvoie les lots exacts s'il y en a, sinon les typologies, du moins cher au plus
+   * cher.
+   */
+  function parseNeufT2LotsFromText(text) {
+    const s = String(text || '').replace(/[   ]/g, ' ');
+    const TYPO_RE =
+      /\b(?:studios?|t[1-6]\b|f[1-6]\b|[1-6]\s?pi[èe]ces?\b|(?:une|deux|trois|quatre|cinq)\s+pi[èe]ces\b|appartement\s+[1-6]\s+pi[èe]ces?\b)/gi;
+    const isT2 = (m) => /^(?:t2|f2|2\s?pi[èe]ces?|deux\s+pi[èe]ces|appartement\s+2\s+pi[èe]ces?)$/i.test(m.trim());
+    const RANGE_RE = /\b(?:du|de)?\s*(?:studios?|t\d|f\d|\d\s?pi[èe]ces?)\s+(?:au|à|a)\s+(?:t\d|f\d|\d\s?pi[èe]ces?)\b/i;
+    const markers = [];
+    for (const m of s.matchAll(TYPO_RE)) markers.push({ start: m.index, end: m.index + m[0].length, t2: isT2(m[0]) });
+    const exact = [];
+    const approx = [];
+    const seen = new Set();
+    for (let k = 0; k < markers.length; k += 1) {
+      const mk = markers[k];
+      if (!mk.t2) continue;
+      const lineStart = s.lastIndexOf('\n', mk.start) + 1;
+      const lineEndRaw = s.indexOf('\n', mk.end);
+      const lineEnd = lineEndRaw < 0 ? s.length : lineEndRaw;
+      const line = s.slice(lineStart, lineEnd);
+      // Paragraphe descriptif (« Les 2 pièces offrent un séjour de 25 m²… ») : pas une ligne de lot
+      if (line.length > 180) continue;
+      // « Du 2 pièces au 4 pièces » : fourchette de typologies du programme
+      if (RANGE_RE.test(s.slice(Math.max(lineStart, mk.start - 12), Math.min(lineEnd, mk.end + 22)))) continue;
+      const prev = markers[k - 1];
+      const next = markers[k + 1];
+      const segStart = Math.max(lineStart, prev && prev.end <= mk.start ? prev.end : lineStart);
+      // Fin : typologie suivante, 5 lignes ou 260 caractères au plus
+      let segEnd = Math.min(s.length, mk.end + 260);
+      if (next) segEnd = Math.min(segEnd, next.start);
+      let nl = mk.end;
+      for (let n = 0; n < 5 && nl >= 0 && nl < segEnd; n += 1) nl = s.indexOf('\n', nl + 1);
+      if (nl > 0 && nl < segEnd) segEnd = nl;
+      const seg = s.slice(segStart, segEnd);
+
+      let price = null;
+      let fromPrice = false;
+      for (const pm of seg.matchAll(/(?:([àa]\s+partir\s+de|d[èe]s)\s+)?\b([1-9]\d{1,2}(?:[ .]\d{3})+|[1-9]\d{4,5})\s?€(?!\s*\/\s*(?:m|mois|an))/gi)) {
+        const before = seg.slice(Math.max(0, pm.index - 28), pm.index);
+        if (/(?:frais|[ée]conomi|d[ée]p[ôo]t|r[ée]servation|mensualit|loyer|soit|remise|r[ée]duction|charges?)\s*[^\d€]{0,12}$/i.test(before)) continue;
+        const n = parseInt(pm[2].replace(/[^\d]/g, ''), 10);
+        if (n >= 90000 && n <= 950000) {
+          price = n;
+          fromPrice = Boolean(pm[1]);
+          break;
+        }
+      }
+      if (price == null) continue;
+
+      let surface = null;
+      let rangeSurface = false;
+      const rangeM = seg.match(/(\d{2,3}(?:[.,]\d{1,2})?)\s?(?:m²|m2)?\s?(?:à|a|-|–)\s?(\d{2,3}(?:[.,]\d{1,2})?)\s?m[²2]/i);
+      if (rangeM) {
+        const lo = parseFloat(rangeM[1].replace(',', '.'));
+        const hi = parseFloat(rangeM[2].replace(',', '.'));
+        if (lo >= 25 && lo <= 95 && hi >= lo && hi <= 120) {
+          surface = lo;
+          rangeSurface = true;
+        }
+      }
+      if (surface == null) {
+        for (const sm of seg.matchAll(/(\d{2,3}(?:[.,]\d{1,2})?)\s?m[²2](?![\w])/gi)) {
+          const before = seg.slice(Math.max(0, sm.index - 18), sm.index);
+          // Surface d'un extérieur ou d'une annexe, jamais celle du logement
+          if (/(?:jardin|terrasse|balcon|loggia|cave|parking|ext[ée]rieur|s[ée]jour|pi[èe]ce\s+de\s+vie)\s*(?:de|:)?\s*$/i.test(before)) continue;
+          const v = parseFloat(sm[1].replace(',', '.'));
+          if (v >= 25 && v <= 95) {
+            surface = v;
+            break;
+          }
+        }
+      }
+      if (surface == null) continue;
+      const perM2 = price / surface;
+      if (perM2 < 1500 || perM2 > 15000) continue;
+      const key = `${price}|${surface}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lot = {
+        price,
+        surface_m2: surface,
+        rooms: 2,
+        floor: parseFloor(seg),
+        has_balcony: /\b(?:jardin|terrasse|balcon|loggia)\b/i.test(seg) ? true : null,
+        has_parking: /\b(?:parking|box|garage)\b/i.test(seg) ? true : null,
+        approx: fromPrice || rangeSurface,
+      };
+      (lot.approx ? approx : exact).push(lot);
+    }
+    const lots = (exact.length ? exact : approx).sort((a, b) => a.price - b.price || a.surface_m2 - b.surface_m2);
+    return lots;
+  }
+
   /**
    * Vérifie si une séquence de lettres isolées après un libellé DPE/GES est une échelle complète
    * ("A B C D E F G") plutôt que la classe active du logement.
@@ -2455,6 +2726,10 @@
       // SeLoger Neuf : « 20 programmes à proximité » (d'autres programmes, avec leurs propres badges BRS / TVA 5,5 %)
       /\n\s*(?:\d[\d   ]*\s*)?(?:autres\s+)?(?:programmes?|annonces?|biens?|logements?)(?:\s+neufs?)?\s+[àa]\s+proximit[ée]\s*\n/i,
       /\n\s*ces\s+(?:programmes|annonces|biens|logements)\s+se\s+(?:trouvent|situent)\s+[àa]\s+proximit[ée]\b/i,
+      // Logic-Immo Neuf : « Aucun résultat, découvrez les programmes proches de votre recherche », « Programmes proches »
+      /\n\s*aucun\s+r[ée]sultat\s*,?\s*d[ée]couvrez\b/i,
+      /\n\s*(?:d[ée]couvrez\s+(?:aussi\s+|[ée]galement\s+)?)?(?:les\s+)?programmes?\s+(?:neufs?\s+)?proches\b/i,
+      /\n\s*ces\s+programmes\s+(?:pourraient|peuvent)\s+vous\s+(?:int[ée]resser|plaire)\b/i,
     ];
     let cutAt = text.length;
     for (const re of cutMarkers) {
@@ -2489,16 +2764,41 @@
 
     const url = canonicalizeListingUrl(rawUrl);
     const ldObjects = parseJsonLd();
+    // Fiche programme Logic-Immo Neuf : lieu lu dans l'URL (jamais l'adresse du promoteur), lots T2 seulement
+    const logicLocation = logicImmoLocationFromUrl(rawUrl);
+    const isLogicImmoNeuf = Boolean(logicLocation);
 
-    if (isSearchOrIndexPage(rawUrl, rawTitleDom, ldObjects)) {
+    if (!isLogicImmoNeuf && isSearchOrIndexPage(rawUrl, rawTitleDom, ldObjects)) {
       return null;
     }
 
-    const bodyText = stripSimilarAdsSections((document.body?.innerText || '').slice(0, 65000));
+    // Logic-Immo Neuf : sans les cartes d'autres programmes (sponsorisées, « proches », du même promoteur) ni les
+    // blocs du promoteur
+    const pageText = isLogicImmoNeuf
+      ? logicImmoProgrammeText(rawUrl, false)
+      : (document.body?.innerText || '').slice(0, 65000);
+    const bodyText = stripSimilarAdsSections(pageText);
 
     const structured = extractFromNextData(rawUrl);
     if (structured.rejected_non_residential) {
       return null;
+    }
+    if (isLogicImmoNeuf) {
+      // Données structurées génériques de la page : prix « à partir de », adresse et coordonnées du promoteur possibles
+      Object.assign(structured, {
+        price: null,
+        surface_m2: null,
+        rooms: null,
+        floor: null,
+        postal_code: logicLocation.postal_code,
+        commune: logicLocation.commune,
+        district: '',
+        raw_address: null,
+        coord: null,
+        coord_is_exact: false,
+        location_locked: true,
+        is_new: true,
+      });
     }
 
     const isSelogerNeuf = /selogerneuf\.com/i.test(rawUrl);
@@ -2520,9 +2820,25 @@
       }
     }
 
+    // Logic-Immo Neuf : lots T2 lus sur la fiche (le prix « à partir de » du programme, souvent un studio, jamais)
+    let logicLots = isLogicImmoNeuf ? parseNeufT2LotsFromText(bodyText) : [];
+    if (isLogicImmoNeuf && !logicLots.some((l) => !l.approx)) {
+      // Lots repliés dans un accordéon (absents d'innerText) : seconde lecture avec le contenu masqué, gardée seulement
+      // si elle donne des lots exacts
+      const hiddenLots = parseNeufT2LotsFromText(stripSimilarAdsSections(logicImmoProgrammeText(rawUrl, true)));
+      if (hiddenLots.some((l) => !l.approx)) logicLots = hiddenLots;
+    }
+    if (isLogicImmoNeuf && !logicLots.length) {
+      return null;
+    }
+    const logicBest = logicLots[0] || null;
+
     let price = structured.price;
     if (isSelogerNeuf && !price && neufT2?.price) {
       price = neufT2.price;
+    }
+    if (isLogicImmoNeuf) {
+      price = logicBest.price;
     }
     if (!price && !isSelogerNeuf) {
       for (const obj of ldObjects) {
@@ -2544,6 +2860,9 @@
     let surface_m2 = structured.surface_m2;
     if (isSelogerNeuf && !surface_m2 && neufT2?.surface_m2) {
       surface_m2 = neufT2.surface_m2;
+    }
+    if (isLogicImmoNeuf) {
+      surface_m2 = logicBest.surface_m2;
     }
     if (!surface_m2 && !isSelogerNeuf) {
       for (const obj of ldObjects) {
@@ -2575,6 +2894,7 @@
     if (!price || !surface_m2 || !postal_code) return null;
     const hasImmoSignal =
       isSelogerNeuf ||
+      isLogicImmoNeuf ||
       /appartement|maison|pi[èe]ce|chambre|dpe|copropri[ée]t[ée]|achat|vente|programme neuf|premi[èe]re occupation|brs|vefa/i.test(
         `${rawTitle} ${bodyText.slice(0, 5000)}`
       );
@@ -2585,17 +2905,18 @@
     const eligibility_tags = parseEligibilityTags(bodyText, structured);
 
     const rooms =
-      (isSelogerNeuf && (structured.rooms || neufT2?.found))
+      isLogicImmoNeuf || (isSelogerNeuf && (structured.rooms || neufT2?.found))
         ? 2
         : structured.rooms ?? parseRooms(`${rawTitle} ${bodyText.slice(0, 6000)}`);
     const bedrooms =
-      (isSelogerNeuf && (structured.rooms === 2 || neufT2?.found))
+      isLogicImmoNeuf || (isSelogerNeuf && (structured.rooms === 2 || neufT2?.found))
         ? (structured.bedrooms ?? 1)
         : structured.bedrooms ?? parseBedrooms(`${rawTitle} ${bodyText.slice(0, 8000)}`);
-    const floor =
-      structured.floor ||
-      neufT2?.floor ||
-      parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
+    const floor = isLogicImmoNeuf
+      ? logicBest.floor
+      : structured.floor ||
+        neufT2?.floor ||
+        parseFloor(`${rawTitle} ${bodyText.slice(0, 6000)}`);
     const deliveryYearMatch = delivery_date ? delivery_date.match(/\b(202[5-9]|203\d)\b/) : null;
     const construction_year =
       structured.construction_year ||
@@ -2610,6 +2931,13 @@
     let coord_is_exact = Boolean(structured.coord_is_exact);
     if (!coord) {
       for (const obj of ldObjects) {
+        // Logic-Immo Neuf : seulement les coordonnées d'un objet situé dans la commune du programme (pas le promoteur)
+        if (isLogicImmoNeuf) {
+          const objCp = String(obj?.address?.postalCode || obj?.itemOffered?.address?.postalCode || '');
+          if (objCp !== postal_code || /organization|corporation|business|agent|person/i.test(String(obj?.['@type'] || ''))) {
+            continue;
+          }
+        }
         const geo = obj?.geo || obj?.itemOffered?.geo;
         if (geo?.latitude && geo?.longitude) {
           coord = { lat: Number(geo.latitude), lon: Number(geo.longitude) };
@@ -2628,7 +2956,7 @@
       ...structured,
       is_brs: Boolean(structured.is_brs || eligibility_tags.includes('BRS')),
       is_tva55: Boolean(structured.is_tva55 || eligibility_tags.includes('TVA 5,5%')),
-      is_new: Boolean(structured.is_new || isSelogerNeuf),
+      is_new: Boolean(structured.is_new || isSelogerNeuf || isLogicImmoNeuf),
     };
     let property_type = detectPropertyType(analysisText, rawTitle, rawUrl, structuredForType, construction_year);
     if (monthly_brs_fee && property_type !== 'neuf_brs') {
@@ -2637,9 +2965,12 @@
 
     // Nom du programme neuf (« LE TRIANON ») : titre de la fiche, et clé qui permet à l'application de reconnaître le
     // même programme publié sur un autre portail pour réunir les deux fiches.
-    const programName = isSelogerNeuf ? cleanProgrammeName(structured.program_name || h1 || '') : null;
+    const programName =
+      isSelogerNeuf || isLogicImmoNeuf
+        ? cleanProgrammeName((isSelogerNeuf && structured.program_name) || h1 || ogTitle || '')
+        : null;
     let title;
-    if (isSelogerNeuf) {
+    if (isSelogerNeuf || isLogicImmoNeuf) {
       const surfDisp = Math.abs(surface_m2 - Math.round(surface_m2)) < 0.05 ? `${Math.round(surface_m2)} m²` : `${surface_m2} m²`;
       const locName = commune || POSTAL_TO_COMMUNE[postal_code] || postal_code;
       if (programName) {
@@ -2688,7 +3019,9 @@
         ? Boolean(structured.has_balcony)
         : neufT2?.has_balcony !== null && neufT2?.has_balcony !== undefined
           ? Boolean(neufT2.has_balcony)
-          : Boolean(balconyFromText === true);
+          : logicBest?.has_balcony
+            ? true
+            : Boolean(balconyFromText === true);
     const has_elevator =
       structured.has_elevator !== null && structured.has_elevator !== undefined
         ? structured.has_elevator
@@ -2750,7 +3083,11 @@
       description: storedDescription,
       image_url: structured.image_url || document.querySelector('meta[property="og:image"]')?.content || null,
       // Tous les lots T2 du programme (SeLoger Neuf) : prix, surface, étage ; l'annonce garde le moins cher
-      lots: isSelogerNeuf ? buildNeufLotsPayload(structured.neuf_program?.t2Lots || structured.neuf_t2_lots) : [],
+      lots: isSelogerNeuf
+        ? buildNeufLotsPayload(structured.neuf_program?.t2Lots || structured.neuf_t2_lots)
+        : isLogicImmoNeuf
+          ? buildNeufLotsPayload(logicLots)
+          : [],
       program_name: programName,
     };
   }
@@ -2760,12 +3097,19 @@
    * description (« Appartement 2 pièces », un prix ou une surface). `null` sinon.
    */
   function cleanProgrammeName(raw) {
-    const name = String(raw || '')
+    let name = String(raw || '')
       .replace(/\s+/g, ' ')
       .replace(/\s*[\-|•]\s*SeLoger.*$/i, '')
       .replace(/\s*[\-|•]\s*Logic-?Immo.*$/i, '')
-      .replace(/^programme\s+(immobilier\s+)?neuf\s+/i, '')
       .trim();
+    // « Programme Sylva », « Programme immobilier neuf Villas Sohana à Noisy-le-Grand » (titre Logic-Immo Neuf)
+    if (/^programme\s/i.test(name)) {
+      name = name
+        .replace(/^programme\s+(?:immobilier\s+)?(?:neuf\s+)?/i, '')
+        .replace(/\s+[àa]\s+[A-ZÉÈÀÂÎÔ][^—·|]*$/, '')
+        .trim();
+      if (/^(?:neuf|immobilier)?$/i.test(name) || /^[àa]\s/i.test(name)) return null;
+    }
     if (name.length < 2 || name.length > 55) return null;
     if (/appartement|pi[èe]ces|€|m²/i.test(name)) return null;
     return name;
@@ -3071,13 +3415,23 @@
     /^(?:(?:\d+\s+)?(?:autres\s+)?(?:annonces?|programmes?|biens?|logements?)\s+)?(?:situ[ée]e?s?\s+)?(?:en\s+dehors|hors)\s+de\s+(?:votre|la)\s+(?:zone(?:\s+de\s+recherche)?|recherche|p[ée]rim[èe]tre)\s*[.:!]?$/i,
     /^ces\s+(?:annonces|programmes|biens|logements)\s+(?:peuvent|pourraient)\s+vous\s+(?:int[ée]resser|plaire)\s*[.:!]?$/i,
     /^vous\s+(?:aimerez|aimeriez|pourriez\s+aimer)\s+aussi\s*[.:!]?$/i,
+    // Logic-Immo Neuf, recherche sans résultat : « Aucun résultat, découvrez les programmes proches de votre recherche »
+    /^aucun(?:e)?\s+(?:r[ée]sultats?|programmes?|annonces?|biens?|logements?)(?:\s+(?:trouv[ée]e?s?|pour\s+(?:votre|cette)\s+recherche))?\s*[,.:;!–—-]?\s*(?:d[ée]couvrez|voici|consultez)\s+(?:les\s+|des\s+|nos\s+|ces\s+|d['’]autres\s+)?(?:autres\s+)?(?:programmes?|annonces?|biens?|logements?)(?:\s+neu(?:f|fs|ve|ves))?\s+(?:proches?|similaires?|[àa]\s+proximit[ée]|aux\s+alentours)(?:\s+de\s+(?:votre|la|cette)\s+recherche)?\s*[.:!]?$/i,
+    /^(?:d[ée]couvrez\s+)?(?:les\s+|des\s+|nos\s+|ces\s+|d['’]autres\s+)?(?:autres\s+)?(?:programmes?|annonces?|biens?|logements?)(?:\s+neu(?:f|fs|ve|ves))?\s+proches?\s+de\s+(?:votre|la|cette)\s+recherche\s*[.:!]?$/i,
   ];
-  const OUT_OF_SEARCH_HINT_RE = /proximit|similaire|alentours|environs|dehors|hors\s+de|pourraient|peuvent\s+vous|aimer/i;
+  // « Aucun résultat » seul (titre au-dessus des programmes proches) : n'est une limite que s'il est affiché
+  const NO_RESULT_HEADING_RE =
+    /^aucun(?:e)?\s+(?:r[ée]sultats?|programmes?|annonces?)(?:\s+(?:trouv[ée]e?s?|pour\s+(?:votre|cette)\s+recherche|ne\s+correspond\S*\s+[àa]\s+(?:votre|vos)\s+(?:recherche|crit[èe]res)))?\s*[,.:!]?$/i;
+  const OUT_OF_SEARCH_HINT_RE =
+    /proximit|similaire|alentours|environs|dehors|hors\s+de|pourraient|peuvent\s+vous|aimer|proche|aucun(?:e)?\s+(?:r[ée]sultat|programme|annonce|bien|logement)/i;
 
   // Libellé d'une carte payante : « Sponsorisé », « Annonce sponsorisée », « Publicité » (texte complet, court)
   const SPONSOR_LABEL_RE =
     /^[^a-zà-ÿ0-9]{0,3}(?:sponsoris[ée]e?s?|(?:annonces?|programmes?|contenus?|offres?|biens?)\s+sponsoris[ée]e?s?|publicit[ée]s?|annonces?\s+publicitaires?)\s*$/i;
   const SPONSOR_SECTION_RE = /^[^a-zà-ÿ0-9]{0,3}(?:annonces|programmes|contenus|offres|biens)\s+sponsoris[ée]e?s\s*$/i;
+  // Bandeau d'une carte payante Logic-Immo Neuf : « ⓘ Sponsorisé - Proche de BUSSY SAINT GEORGES » (texte complet)
+  const SPONSOR_NEAR_RE =
+    /^[^a-zà-ÿ0-9]{0,3}(?:sponsoris[ée]e?s?|publicit[ée]|annonce\s+sponsoris[ée]e)\s*[-–—:·•|,]?\s*(?:proches?\s+de|pr[èe]s\s+de|autour\s+de|[àa]\s+proximit[ée]\s+de|aux\s+alentours\s+de)\s+\S.{0,80}$/i;
 
   // « 4 programmes » (en-tête des résultats SeLoger Neuf, à côté de « 10 lots ») : nombre réel de résultats
   const ANNOUNCED_PROGRAMS_RE = /^(\d{1,5})\s+programmes?(?:\s+neufs?)?(?:\s*[·•,|-]?\s*\d{1,6}\s+lots?)?$/i;
@@ -3151,6 +3505,12 @@
       parseConstructionStage,
       parseEligibilityTags,
       parseSelogerNeufT2FromText,
+      parseNeufT2LotsFromText,
+      logicImmoLocationFromUrl,
+      stripLogicImmoPromoterBlocks,
+      foreignProgrammeCardTexts,
+      textWithLineBreaks,
+      cleanProgrammeName,
       detectPropertyType,
       matchesBuyTypeFilter,
       parseConstructionYear,
@@ -3163,6 +3523,8 @@
       analyzeSearchPageScope,
       isOutOfSearchHeadingText,
       isSponsorLabelText,
+      isSponsorNearText,
+      isNoResultHeadingText,
       parseAnnouncedProgramsText,
       shouldRunPassiveScan,
       buildNeufLotsPayload,
@@ -3413,6 +3775,43 @@
     return Boolean(t) && t.length <= 40 && SPONSOR_LABEL_RE.test(t);
   }
 
+  /** « Sponsorisé - Proche de BUSSY SAINT GEORGES » : bandeau d'une carte payante (texte complet, court). */
+  function isSponsorNearText(raw) {
+    const t = normalizeUiText(raw);
+    return Boolean(t) && t.length <= 120 && SPONSOR_NEAR_RE.test(t);
+  }
+
+  /** « Aucun résultat » seul : titre de page sans résultat (au-dessus des programmes proches). */
+  function isNoResultHeadingText(raw) {
+    const t = normalizeUiText(raw);
+    return Boolean(t) && t.length <= 90 && NO_RESULT_HEADING_RE.test(t);
+  }
+
+  /** Élément réellement affiché (un modèle masqué « Aucun résultat » d'un menu de saisie ne compte pas). */
+  function isRenderedElement(el) {
+    if (!el || typeof el.getClientRects !== 'function') return true;
+    return el.getClientRects().length > 0;
+  }
+
+  /**
+   * Bandeau sponsorisé posé À CÔTÉ de sa carte (frère précédent dans la liste) : renvoie les ancres de la carte qui
+   * le suit, si ce frère contient une seule fiche et que le bandeau lui-même n'en contient aucune.
+   */
+  function sponsoredSiblingCardAnchors(markerEl, stopEl) {
+    for (let cur = markerEl, up = 0; cur && cur !== stopEl && up < 8; up += 1, cur = cur.parentElement) {
+      if (listingAnchorsWithin(cur).length) return [];
+      if (normalizeUiText(cur.textContent).length > 160) return [];
+      const next = cur.nextElementSibling;
+      if (!next) continue;
+      const anchors = listingAnchorsWithin(next);
+      // « - Proche de … » dans un <span> voisin de « Sponsorisé » : on remonte jusqu'au bandeau entier
+      if (!anchors.length) continue;
+      const distinct = new Set(anchors.map((a) => canonicalizeListingUrl(a.href))).size;
+      return distinct === 1 ? anchors : [];
+    }
+    return [];
+  }
+
 
   function parseAnnouncedProgramsText(raw) {
     const m = normalizeUiText(raw).match(ANNOUNCED_PROGRAMS_RE);
@@ -3459,7 +3858,7 @@
    * - `sponsoredAnchors` : ancres des cartes portant un libellé « Sponsorisé » (ou un attribut sponsor) ; une carte
    *   = le plus petit bloc qui contient le libellé et UNE seule fiche. Un titre de section « Programmes sponsorisés »
    *   écarte sa section, jamais la page entière ;
-   * - `announcedResults` : nombre affiché « N programmes » avant ce bloc (SeLoger Neuf).
+   * - `announcedResults` : nombre affiché « N programmes » avant ce bloc (SeLoger Neuf, Logic-Immo Neuf).
    */
   function analyzeSearchPageScope() {
     const out = { boundary: null, boundaryText: '', sponsoredAnchors: new Set(), announcedResults: null };
@@ -3478,8 +3877,13 @@
       if (!data || data.length > 200 || !/[a-zà-ÿ]/i.test(data)) continue;
       const parent = node.parentElement;
       if (!parent || parent.closest('script, style, noscript, template')) continue;
-      if (isSponsorLabelText(data)) {
-        markers.push({ el: parent, section: SPONSOR_SECTION_RE.test(normalizeUiText(data)) });
+      if (isSponsorLabelText(data) || isSponsorNearText(data)) {
+        // « Sponsorisé » seul dans un <strong>, suivi de « - Proche de … » : bandeau de carte (1 ou 2 niveaux)
+        let near = isSponsorNearText(data);
+        for (let el = parent, up = 0; !near && el && up < 2; up += 1, el = el.parentElement) {
+          near = isSponsorNearText(el.textContent);
+        }
+        markers.push({ el: parent, section: SPONSOR_SECTION_RE.test(normalizeUiText(data)), near });
         continue;
       }
       if (!announcedEl && /programme/i.test(data) && !parent.closest(SKIP_SCOPE)) {
@@ -3514,7 +3918,7 @@
       for (let up = 0; el && up < 3; up += 1, el = el.parentElement) {
         const txt = normalizeUiText(el.textContent);
         if (txt.length > 140) break;
-        if (isOutOfSearchHeadingText(txt)) {
+        if (isOutOfSearchHeadingText(txt) || (isNoResultHeadingText(txt) && isRenderedElement(el))) {
           // Un texte identique À L'INTÉRIEUR d'une carte n'est pas un titre de section
           const blk = nearestListingBlock(el, 6);
           if (!blk || blk.distinct > 1) {
@@ -3528,7 +3932,7 @@
     for (const el of document.querySelectorAll(
       '[data-testid*="sponsor" i], [data-qa-id*="sponsor" i], [class*="sponsor" i], [aria-label*="sponsoris" i], [title*="sponsoris" i]'
     )) {
-      markers.push({ el, section: false });
+      markers.push({ el, section: false, near: false });
     }
     if (markers.length) {
       const pageListings = new Set(listingAnchorsWithin(body).map((a) => canonicalizeListingUrl(a.href))).size;
@@ -3537,6 +3941,9 @@
         if (!blk) continue;
         if (blk.distinct === 1 || (m.section && blk.distinct < pageListings)) {
           for (const a of blk.anchors) out.sponsoredAnchors.add(a);
+        } else if (m.near) {
+          // Bandeau « Sponsorisé - Proche de … » hors de la carte : la carte qui le suit immédiatement
+          for (const a of sponsoredSiblingCardAnchors(m.el, blk.el)) out.sponsoredAnchors.add(a);
         }
       }
     }
@@ -3549,6 +3956,9 @@
   function extractSearchResultCards(currentPage = 1, buyType = 'all', targetRooms = 2) {
     let filteredOutRooms = 0;
     const isSelogerNeufPage = /selogerneuf\.com$/i.test(window.location.hostname);
+    // Logic-Immo Neuf : « 7 programmes » en tête des résultats (filtre 2 pièces de la recherche)
+    const isLogicImmoNeufPage = /(?:^|\.)neuf\.logic-immo\.com$/i.test(window.location.hostname);
+    const readsAnnouncedCount = isSelogerNeufPage || isLogicImmoNeufPage;
     // Nettoyer d'éventuels marqueurs précédents
     document.querySelectorAll('[data-maxence-card-idx]').forEach((el) => {
       el.removeAttribute('data-maxence-card-idx');
@@ -3639,8 +4049,8 @@
       filteredOutNearby,
       filteredOutSponsored,
       outOfSearchHeading: scope.boundaryText || null,
-      // « 4 programmes » affiché en tête des résultats SeLoger Neuf (null si absent)
-      announcedResults: isSelogerNeufPage ? scope.announcedResults : null,
+      // « 4 programmes » affiché en tête des résultats SeLoger Neuf / Logic-Immo Neuf (null si absent)
+      announcedResults: readsAnnouncedCount ? scope.announcedResults : null,
     };
 
     // SeLoger Neuf : pagination exacte issue de l'état de la page (pas de clic hasardeux)
@@ -3678,7 +4088,7 @@
       filteredOutRooms,
       hasNextPage: hasHigherPage,
       nextPageHref,
-      expectedResults: isSelogerNeufPage ? scopeSummary.announcedResults : null,
+      expectedResults: readsAnnouncedCount ? scopeSummary.announcedResults : null,
     };
   }
 
@@ -3831,12 +4241,15 @@
     }
     if (!payload) {
       const isNeuf = /selogerneuf\.com/i.test(window.location.href);
+      const isLogic = Boolean(logicImmoLocationFromUrl(window.location.href));
       return {
         captcha: false,
         captured: false,
-        reason: isNeuf
-          ? 'Aucun lot T2 disponible dans ce programme'
-          : 'Annonce incomplète ou non exploitable',
+        reason: isLogic
+          ? 'Aucun lot T2 (2 pièces) lisible sur la fiche Logic-Immo — le prix « à partir de » du programme n\'est jamais utilisé'
+          : isNeuf
+            ? 'Aucun lot T2 disponible dans ce programme'
+            : 'Annonce incomplète ou non exploitable',
       };
     }
 

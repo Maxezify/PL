@@ -518,6 +518,8 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
     visitedUrls: new Set(),
     // Fiches de la recherche déjà retenues (toutes pages) : borne « N programmes » annoncée par le portail
     searchCardUrls: new Set(),
+    // Plus grand nombre « N programmes » annoncé par le portail pendant la collecte (null si jamais affiché)
+    announcedResults: null,
     stopRequested: false,
     windowClosed: false,
     finished: false,
@@ -601,6 +603,43 @@ function describeOutOfSearch(scanRes) {
   return parts.join(' · ');
 }
 
+/**
+ * Limite les cartes au nombre « N programmes » annoncé par le portail, toutes pages confondues. Sans nombre annoncé
+ * (`null` ou absent : SeLoger Ancien, Bien'ici, en-tête introuvable), rien n'est limité. Attention : Number(null)
+ * vaut 0 en JavaScript ; avant la v0.8.6, une page sans nombre annoncé perdait ainsi toutes ses cartes.
+ */
+function capCardsToAnnouncedCount(cards, expectedResults, alreadyCounted) {
+  const list = Array.isArray(cards) ? cards : [];
+  if (expectedResults == null || expectedResults === '') return { cards: list, extra: 0, expected: null };
+  const expected = Number(expectedResults);
+  if (!Number.isInteger(expected) || expected < 0) return { cards: list, extra: 0, expected: null };
+  const counted = alreadyCounted && typeof alreadyCounted.has === 'function' ? alreadyCounted : new Set();
+  let room = Math.max(0, expected - counted.size);
+  let extra = 0;
+  const kept = list.filter((c) => {
+    if (counted.has(c.url)) return true; // déjà comptée (page rechargée) : ignorée plus loin
+    if (room > 0) {
+      room -= 1;
+      return true;
+    }
+    extra += 1;
+    return false;
+  });
+  return { cards: kept, extra, expected };
+}
+
+/**
+ * Programmes annoncés par le portail (« 7 programmes ») mais jamais vus dans les pages parcourues (page suivante
+ * introuvable, limite de pages) : on le dit au lieu de laisser croire que la recherche est complète.
+ */
+function describeAnnouncedShortfall(ctx) {
+  const announced = Number(ctx?.announcedResults);
+  const seen = ctx?.searchCardUrls?.size || 0;
+  if (!Number.isInteger(announced) || announced <= seen) return '';
+  const missing = announced - seen;
+  return ` · le portail annonçait ${announced} programme${announced > 1 ? 's' : ''}, ${missing} non atteint${missing > 1 ? 's' : ''} (pages suivantes non parcourues)`;
+}
+
 async function runCrawlLoop(ctx) {
   const unlimitedListings = !ctx.job.max_listings || ctx.job.max_listings <= 0;
   const unlimitedPages = !ctx.job.max_pages || ctx.job.max_pages <= 0;
@@ -658,19 +697,12 @@ async function runCrawlLoop(ctx) {
     const filteredOut = scanRes.filteredOutRooms || 0;
     const outOfSearchNote = describeOutOfSearch(scanRes);
     // « 4 programmes » annoncés par le portail : jamais plus de fiches de la recherche que ce nombre (toutes pages)
-    const expected = Number(scanRes.expectedResults);
-    if (Number.isInteger(expected) && expected >= 0) {
-      let room = Math.max(0, expected - ctx.searchCardUrls.size);
-      let extra = 0;
-      cards = cards.filter((c) => {
-        if (ctx.searchCardUrls.has(c.url)) return true; // déjà comptée (page rechargée) : ignorée plus loin
-        if (room > 0) {
-          room -= 1;
-          return true;
-        }
-        extra += 1;
-        return false;
-      });
+    const capped = capCardsToAnnouncedCount(cards, scanRes.expectedResults, ctx.searchCardUrls);
+    if (capped.expected != null) {
+      const expected = capped.expected;
+      const extra = capped.extra;
+      cards = capped.cards;
+      ctx.announcedResults = Math.max(ctx.announcedResults ?? 0, expected);
       if (extra > 0) {
         await reportCrawlStatus(ctx, {
           current_action: `Page ${page} : le portail annonce ${expected} programme${expected > 1 ? 's' : ''} — ${extra} carte${extra > 1 ? 's' : ''} en trop ignorée${extra > 1 ? 's' : ''}.`,
@@ -893,7 +925,7 @@ async function runCrawlLoop(ctx) {
   } else {
     await reportCrawlStatus(ctx, {
       status: 'completed',
-      current_action: `Collecte terminée : ${newN} nouvelle${newN > 1 ? 's' : ''}${mergedSuffix} (${ctx.job.pages_done} page${ctx.job.pages_done > 1 ? 's' : ''}).`,
+      current_action: `Collecte terminée : ${newN} nouvelle${newN > 1 ? 's' : ''}${mergedSuffix} (${ctx.job.pages_done} page${ctx.job.pages_done > 1 ? 's' : ''})${describeAnnouncedShortfall(ctx)}.`,
     });
     await pushHud(ctx, ctx.searchTabId);
     if (ctx.job.close_when_done && !ctx.windowClosed) {

@@ -472,6 +472,59 @@ pub fn programme_name_from_title(title: &str) -> Option<String> {
     Some(left.to_string())
 }
 
+/// Nom du programme repris du titre d'une fiche de portail : « Programme Sylva », « Programme immobilier neuf Le
+/// Trianon à Villiers-sur-Marne » (titre des fiches Logic-Immo Neuf capturées avant la v0.8.6), ou le titre composé
+/// par l'extension (« LE TRIANON — T2 40 m² · Villiers-sur-Marne », voir [`programme_name_from_title`]). `None` pour un
+/// titre descriptif (« Programme neuf à Villiers-sur-Marne », « Appartement 2 pièces »).
+pub fn programme_name_from_portal_title(title: &str) -> Option<String> {
+    if let Some(name) = programme_name_from_title(title) {
+        return Some(name);
+    }
+    let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Nom du portail en fin de titre (« … - Logic-Immo », « … | SeLoger Neuf »)
+    let mut core = collapsed.as_str();
+    for sep in [" - ", " | ", " – ", " • "] {
+        if let Some((head, tail)) = core.rsplit_once(sep) {
+            let t = fold_lower_ascii(tail);
+            if t.contains("logic") || t.contains("seloger") || t.contains("immo") {
+                core = head;
+            }
+        }
+    }
+    let folded = fold_lower_ascii(core);
+    let mut rest_start = None;
+    for prefix in [
+        "programme immobilier neuf ",
+        "programme immobilier ",
+        "programme neuf ",
+        "programme ",
+    ] {
+        if folded.starts_with(prefix) {
+            rest_start = Some(prefix.chars().count());
+            break;
+        }
+    }
+    let rest: String = core.chars().skip(rest_start?).collect();
+    // « … à Villiers-sur-Marne » : la commune suit le nom (« Programme neuf à Villiers » : aucun nom)
+    let padded = format!(" {}", rest.trim());
+    let name = match padded.find(" à ") {
+        Some(idx) => padded[..idx].trim(),
+        None => padded.trim(),
+    };
+    if name.chars().count() < 2
+        || name.chars().count() > 80
+        || name.contains('€')
+        || name.contains("m²")
+        || name.contains('·')
+        || name.contains(" — ")
+    {
+        return None;
+    }
+    // Il faut un mot distinctif : « Programme neuf à Villiers » ne nomme aucun programme
+    normalize_programme_name(name, &[])?;
+    Some(name.to_string())
+}
+
 /// Années citées dans une date de livraison (« 4e trimestre 2027 » → 2027).
 fn delivery_years(raw: Option<&str>) -> Vec<u16> {
     raw.unwrap_or("")
@@ -487,7 +540,7 @@ fn listing_programme_key(name: Option<&str>, title: &str, communes: &[&str]) -> 
     name.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .or_else(|| programme_name_from_title(title))
+        .or_else(|| programme_name_from_portal_title(title))
         .and_then(|n| normalize_programme_name(&n, communes))
 }
 
@@ -569,6 +622,56 @@ pub fn is_same_programme(existing: &Listing, incoming: &IngestListingPayload) ->
             !same_portal && addr_match && same_number
         }
     }
+}
+
+/// Capture d'un programme neuf SANS lieu (code postal absent) : est-ce le programme d'une fiche déjà en base ?
+///
+/// Le lieu manque quand la fiche du portail ne le donne pas de façon sûre (jamais l'adresse du promoteur à la place) :
+/// la capture n'est gardée que si elle complète une fiche existante. Règles, plus strictes qu'avec un lieu :
+/// - neuf seulement, même formule, deux portails différents ;
+/// - même nom de programme distinctif, à l'identique (jamais un nom contenu dans l'autre) ;
+/// - adresses et années de livraison qui ne se contredisent pas.
+///
+/// L'appelant ne fusionne que si une seule fiche répond (deux programmes homonymes dans deux communes : aucune).
+pub fn is_same_programme_without_location(
+    existing: &Listing,
+    incoming: &IngestListingPayload,
+) -> bool {
+    use maxence_immo_domain::PropertyType;
+    if !incoming.postal_code.trim().is_empty()
+        || existing.property_type == PropertyType::Ancien
+        || incoming.property_type == PropertyType::Ancien
+        || existing.property_type != incoming.property_type
+        || existing
+            .source_portal
+            .trim()
+            .eq_ignore_ascii_case(incoming.source_portal.trim())
+    {
+        return false;
+    }
+    if addresses_conflict(
+        existing.raw_address.as_deref(),
+        incoming.raw_address.as_deref(),
+        &existing.commune,
+        &incoming.commune,
+    ) {
+        return false;
+    }
+    let (years_a, years_b) = (
+        delivery_years(existing.delivery_date.as_deref()),
+        delivery_years(incoming.delivery_date.as_deref()),
+    );
+    if let (Some(ya), Some(yb)) = (years_a.iter().max(), years_b.iter().max()) {
+        if ya.abs_diff(*yb) > 1 {
+            return false;
+        }
+    }
+    let communes = [existing.commune.as_str()];
+    let name_a =
+        listing_programme_key(existing.program_name.as_deref(), &existing.title, &communes);
+    let name_b =
+        listing_programme_key(incoming.program_name.as_deref(), &incoming.title, &communes);
+    matches!((name_a, name_b), (Some(a), Some(b)) if a == b)
 }
 
 fn contains_apartment_code(text: &str, code: &str) -> bool {
@@ -2012,6 +2115,134 @@ mod tests {
         assert!(!is_same_programme(&unnamed, &no_number));
         let unnamed_same_portal = neuf_capture("SeLoger Neuf", None, Some("12 rue de la Gare"));
         assert!(!is_same_programme(&unnamed, &unnamed_same_portal));
+    }
+
+    #[test]
+    fn programme_names_are_read_from_portal_titles() {
+        // Titre des fiches Logic-Immo Neuf capturées avant la v0.8.6 (écran de l'utilisateur : « Programme Sylva »)
+        assert_eq!(
+            programme_name_from_portal_title("Programme Sylva").as_deref(),
+            Some("Sylva")
+        );
+        assert_eq!(
+            programme_name_from_portal_title(
+                "Programme immobilier neuf Villas Sohana à Noisy-le-Grand"
+            )
+            .as_deref(),
+            Some("Villas Sohana")
+        );
+        assert_eq!(
+            programme_name_from_portal_title("Programme Le Trianon - Logic-Immo Neuf").as_deref(),
+            Some("Le Trianon")
+        );
+        // Titre composé par l'extension
+        assert_eq!(
+            programme_name_from_portal_title("Sylva — T2 38.85 m² · Bussy-Saint-Georges")
+                .as_deref(),
+            Some("Sylva")
+        );
+        // Titres descriptifs : aucun nom
+        assert_eq!(
+            programme_name_from_portal_title("Programme neuf à Villiers-sur-Marne"),
+            None
+        );
+        assert_eq!(
+            programme_name_from_portal_title("Programme immobilier neuf"),
+            None
+        );
+        assert_eq!(
+            programme_name_from_portal_title("T2 Neuf · 40 m² — Villiers-sur-Marne"),
+            None
+        );
+        assert_eq!(
+            programme_name_from_portal_title("Appartement 2 pièces"),
+            None
+        );
+        assert_eq!(
+            programme_name_from_portal_title("Programme 2 pièces 45 m²"),
+            None
+        );
+    }
+
+    #[test]
+    fn sylva_seen_on_logic_immo_and_seloger_neuf_is_one_programme() {
+        // Les deux cartes de l'écran de l'utilisateur, une fois le lieu Logic-Immo lu dans l'URL (77600) :
+        // fiche Logic-Immo sans nom de programme enregistré (titre « Programme Sylva »), prix d'appel d'un studio.
+        let mut seloger = neuf_listing(
+            "SeLoger Neuf",
+            "Sylva — T2 38.85 m² · Bussy-Saint-Georges",
+            None,
+        );
+        seloger.program_name = Some("Sylva".to_string());
+        seloger.postal_code = "77600".to_string();
+        seloger.commune = "Bussy-Saint-Georges".to_string();
+        seloger.delivery_date = Some("4e trimestre 2028".to_string());
+        let mut logic = neuf_capture("Logic-Immo Neuf", None, None);
+        logic.title = "Programme Sylva".to_string();
+        logic.price = dec!(157000);
+        logic.surface_m2 = 29.0;
+        logic.postal_code = "77600".to_string();
+        logic.commune = "Bussy-Saint-Georges".to_string();
+        logic.delivery_date = Some("2028-T4".to_string());
+        assert!(is_same_programme(&seloger, &logic));
+
+        // Avant la correction : code postal du promoteur (35136) → jamais rapprochées
+        let mut promoter_cp = logic.clone();
+        promoter_cp.postal_code = "35136".to_string();
+        promoter_cp.commune = "Saint-Jacques-de-la-Lande".to_string();
+        assert!(!is_same_programme(&seloger, &promoter_cp));
+    }
+
+    #[test]
+    fn programme_without_location_merges_only_into_a_single_named_card() {
+        let mut seloger = neuf_listing(
+            "SeLoger Neuf",
+            "Sylva — T2 38.85 m² · Bussy-Saint-Georges",
+            None,
+        );
+        seloger.program_name = Some("Sylva".to_string());
+        seloger.postal_code = "77600".to_string();
+        seloger.commune = "Bussy-Saint-Georges".to_string();
+        let mut capture = neuf_capture("Logic-Immo Neuf", Some("SYLVA"), None);
+        capture.postal_code = String::new();
+        capture.commune = String::new();
+        assert!(is_same_programme_without_location(&seloger, &capture));
+
+        // Lieu connu : la règle avec code postal s'applique, pas celle-ci
+        let mut located = capture.clone();
+        located.postal_code = "77600".to_string();
+        assert!(!is_same_programme_without_location(&seloger, &located));
+        // Même portail, autre nom, nom contenu, autre formule, livraison éloignée, adresse contraire : jamais
+        let mut same_portal = capture.clone();
+        same_portal.source_portal = "SeLoger Neuf".to_string();
+        assert!(!is_same_programme_without_location(&seloger, &same_portal));
+        let mut other = capture.clone();
+        other.program_name = Some("Sylvana".to_string());
+        assert!(!is_same_programme_without_location(&seloger, &other));
+        let mut contained = capture.clone();
+        contained.program_name = Some("Sylva Parc".to_string());
+        assert!(!is_same_programme_without_location(&seloger, &contained));
+        let mut brs = capture.clone();
+        brs.property_type = PropertyType::NeufBrs;
+        assert!(!is_same_programme_without_location(&seloger, &brs));
+        let mut late = capture.clone();
+        late.delivery_date = Some("2031".to_string());
+        assert!(!is_same_programme_without_location(&seloger, &late));
+        let mut seloger_addr = seloger.clone();
+        seloger_addr.raw_address = Some("12 rue de la Gare".to_string());
+        let mut far = capture.clone();
+        far.raw_address = Some("88 avenue Foch".to_string());
+        assert!(!is_same_programme_without_location(&seloger_addr, &far));
+        // Sans nom : jamais
+        let mut unnamed = capture.clone();
+        unnamed.program_name = None;
+        assert!(!is_same_programme_without_location(&seloger, &unnamed));
+        // L'ancien : jamais
+        let mut ancien = seloger.clone();
+        ancien.property_type = PropertyType::Ancien;
+        let mut ancien_in = capture.clone();
+        ancien_in.property_type = PropertyType::Ancien;
+        assert!(!is_same_programme_without_location(&ancien, &ancien_in));
     }
 
     #[test]
