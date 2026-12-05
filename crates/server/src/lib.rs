@@ -818,7 +818,7 @@ async fn api_sync_isochrones(
     }
 
     let walk_minutes = profile.max_walk_minutes.clamp(5, 15);
-    let state_bg = state.clone();
+    let state_bg = state;
 
     tokio::spawn(async move {
         struct ResetFlag(Arc<AtomicBool>);

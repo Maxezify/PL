@@ -4110,14 +4110,28 @@
 
     const isCaptcha = hud.status === 'paused_captcha';
     const isPaused = hud.status === 'paused' || isCaptcha;
-    const accent = isCaptcha ? '#E5A50A' : hud.status === 'completed' ? '#2EC27E' : '#DFB675';
+    // Collecte close : plus de Pause/Arrêter (« Arrêter » changeait une collecte terminée en « arrêtée »)
+    const isOver = hud.status === 'completed' || hud.status === 'stopped' || hud.status === 'error';
+    const accent = isCaptcha
+      ? '#E5A50A'
+      : hud.status === 'completed'
+        ? '#2EC27E'
+        : hud.status === 'error'
+          ? '#E5484D'
+          : hud.status === 'stopped'
+            ? '#94A3B8'
+            : '#DFB675';
     const label = isCaptcha
       ? 'VÉRIFICATION HUMAINE REQUISE'
       : hud.status === 'paused'
         ? 'COLLECTE EN PAUSE'
         : hud.status === 'completed'
           ? 'COLLECTE TERMINÉE'
-          : 'COLLECTE ASSISTÉE EN COURS';
+          : hud.status === 'error'
+            ? 'COLLECTE INTERROMPUE'
+            : hud.status === 'stopped'
+              ? 'COLLECTE ARRÊTÉE'
+              : 'COLLECTE ASSISTÉE EN COURS';
 
     const capStr = hud.max_listings > 0
       ? `${hud.captured_count || 0}/${hud.max_listings}`
@@ -4147,15 +4161,20 @@
         <div class="msg">${escHtml(hud.current_action || '')}</div>
         <div class="btns">
           ${
-            isPaused
-              ? `<button class="btn-resume" id="hud-resume">Reprendre</button>`
-              : `<button class="btn-pause" id="hud-pause">Pause</button>`
+            isOver
+              ? `<button class="btn-pause" id="hud-close">Fermer</button>`
+              : `${
+                  isPaused
+                    ? `<button class="btn-resume" id="hud-resume">Reprendre</button>`
+                    : `<button class="btn-pause" id="hud-pause">Pause</button>`
+                }
+          <button class="btn-stop" id="hud-stop">Arrêter</button>`
           }
-          <button class="btn-stop" id="hud-stop">Arrêter</button>
         </div>
       </div>
     `;
 
+    host.shadowRoot.getElementById('hud-close')?.addEventListener('click', () => host.remove());
     host.shadowRoot.getElementById('hud-resume')?.addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'CRAWL_HUD_ACTION', action: 'resume' });
     });

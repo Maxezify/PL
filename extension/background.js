@@ -1,5 +1,6 @@
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:8787';
 
+// Collecte en cours, en mémoire seulement : perdue à chaque arrêt du service worker (voir « COLLECTE INTERROMPUE »)
 let activeCrawl = null;
 
 async function updateBadge(enabled) {
@@ -301,6 +302,164 @@ function isCrawlWindowTab(tab) {
   );
 }
 
+/* ---------- COLLECTE INTERROMPUE : le service worker MV3 peut être arrêté à tout moment ----------
+ * Chrome arrête le service worker après ~30 s sans activité, et en démarre un neuf quand l'extension est rechargée ou
+ * mise à jour, ou au redémarrage du navigateur. `activeCrawl` (mémoire) disparaît alors et la boucle de collecte
+ * s'arrête sans prévenir : sans trace, l'application affichait « En cours » indéfiniment et le bandeau de la fenêtre
+ * de collecte restait figé. Chaque collecte laisse donc une trace dans chrome.storage.local (qui survit à ces arrêts,
+ * contrairement à chrome.storage.session, vidé au rechargement) ; au démarrage suivant du service worker, une trace
+ * sans collecte vivante est close dans l'application (« error » + motif) et sur le bandeau. Une clé par collecte :
+ * l'effacement d'une trace ne peut jamais toucher celle d'une collecte plus récente.
+ */
+const CRAWL_RECORD_PREFIX = 'crawlRecord:';
+// Au-delà, l'application a forcément redémarré (collectes gardées en mémoire) : rien à clore
+const CRAWL_RECORD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const INTERRUPTED_CRAWL_REASON =
+  'Chrome a arrêté l’extension pendant la collecte (arrêt automatique après inactivité, rechargement ou mise à jour de l’extension, redémarrage du navigateur). Les fiches déjà enregistrées sont conservées ; relancez la collecte depuis l’application.';
+// Motif enregistré dans l'application ; le bandeau, déjà titré « COLLECTE INTERROMPUE », n'affiche que la raison
+const INTERRUPTED_CRAWL_MESSAGE = `Collecte interrompue : ${INTERRUPTED_CRAWL_REASON}`;
+
+function isActiveCrawlStatus(status) {
+  return status === 'pending' || status === 'running' || status === 'paused' || status === 'paused_captcha';
+}
+
+async function rememberCrawl(ctx) {
+  try {
+    await chrome.storage.local.set({
+      [CRAWL_RECORD_PREFIX + ctx.job.id]: {
+        base: ctx.base,
+        windowId: ctx.windowId,
+        startedAt: Date.now(),
+      },
+    });
+  } catch (_) {}
+}
+
+async function forgetCrawl(jobId) {
+  try {
+    await chrome.storage.local.remove(CRAWL_RECORD_PREFIX + jobId);
+  } catch (_) {}
+}
+
+/** Bandeau de la fenêtre de collecte restée ouverte : « COLLECTE INTERROMPUE » au lieu d'un « en cours » figé. */
+async function showInterruptedHud(windowId, job) {
+  if (typeof windowId !== 'number') return;
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ windowId });
+  } catch (_) {
+    return; // fenêtre déjà fermée
+  }
+  const hud = {
+    status: 'error',
+    captured_count: job?.captured_count || 0,
+    merged_count: job?.merged_count || 0,
+    max_listings: job?.max_listings || 0,
+    current_page: job?.current_page || 1,
+    max_pages: job?.max_pages || 0,
+    current_action: INTERRUPTED_CRAWL_REASON,
+  };
+  for (const tab of tabs) {
+    if (!isCapturableUrl(tab.url)) continue;
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: 'CRAWL_HUD_UPDATE', hud });
+    } catch (_) {
+      // Extension rechargée : le script de la page appartient à l'ancienne instance et ne répond plus. On remplace
+      // seulement le texte de son bandeau, sans réinjecter tout le script (qui relancerait la capture automatique).
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: replaceStaleCrawlHud,
+          args: [INTERRUPTED_CRAWL_REASON],
+        });
+      } catch (_) {}
+    }
+  }
+}
+
+/** Exécutée dans la page : remplace le contenu d'un bandeau de collecte orphelin (sans HTML interprété). */
+function replaceStaleCrawlHud(message) {
+  const host = document.getElementById('maxence-immo-crawl-hud');
+  const root = host && host.shadowRoot;
+  if (!root) return false;
+  root.replaceChildren();
+  const box = document.createElement('div');
+  box.style.cssText =
+    'font-family:-apple-system,Segoe UI,sans-serif;background:#101E30;color:#F6F5F0;padding:12px 15px;border-radius:12px;border-left:4px solid #E5484D;box-shadow:0 14px 34px rgba(0,0,0,0.34);width:360px;font-size:12.5px;line-height:1.4;';
+  const kicker = document.createElement('div');
+  kicker.style.cssText = 'font-size:10.5px;font-weight:800;letter-spacing:0.06em;color:#E5484D;margin-bottom:5px;';
+  kicker.textContent = 'COLLECTE INTERROMPUE';
+  const msg = document.createElement('div');
+  msg.style.cssText = 'color:#CBD5E1;font-size:12px;margin-bottom:9px;';
+  msg.textContent = message;
+  const close = document.createElement('button');
+  close.textContent = 'Fermer';
+  close.style.cssText =
+    'border:none;border-radius:7px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer;background:rgba(255,255,255,0.14);color:#fff;';
+  close.addEventListener('click', () => host.remove());
+  box.append(kicker, msg, close);
+  root.append(box);
+  return true;
+}
+
+/**
+ * Clôt une collecte dont la boucle est morte avec un ancien service worker. Renvoie true quand la trace peut être
+ * effacée (collecte close, déjà terminée ou inconnue de l'application) ; false si l'application est injoignable
+ * (nouvel essai au prochain démarrage du service worker).
+ */
+async function closeInterruptedCrawl(jobId, record) {
+  const base = String(record?.base || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+  const url = `${base}/api/crawl/${encodeURIComponent(jobId)}`;
+  let job = null;
+  let settled = false;
+  try {
+    const resp = await fetch(url, { headers: await getAuthHeaders() });
+    if (resp.ok) {
+      job = (await resp.json())?.job || null;
+      // Déjà terminée, ou arrêtée depuis l'application avant le réveil : rien à clore
+      if (!job || !isActiveCrawlStatus(job.status)) return true;
+      const post = await fetch(`${url}/status`, {
+        method: 'POST',
+        headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ status: 'error', current_action: INTERRUPTED_CRAWL_MESSAGE }),
+      });
+      settled = post.ok;
+      if (post.ok) job = await post.json().catch(() => job);
+    } else {
+      // 404 : application redémarrée, la collecte n'existe plus ; 426 : refusée et close par l'application
+      settled = resp.status < 500;
+    }
+  } catch (_) {
+    // Application fermée : la collecte est morte quand même, le bandeau le dit tout de suite
+  }
+  await showInterruptedHud(record?.windowId, job);
+  return settled;
+}
+
+async function recoverInterruptedCrawls() {
+  let stored = {};
+  try {
+    stored = (await chrome.storage.local.get(null)) || {};
+  } catch (_) {
+    return;
+  }
+  for (const [key, record] of Object.entries(stored)) {
+    if (!key.startsWith(CRAWL_RECORD_PREFIX)) continue;
+    const jobId = key.slice(CRAWL_RECORD_PREFIX.length);
+    // Collecte démarrée par CE service worker (message de lancement reçu au réveil) : bien vivante
+    if (activeCrawl && activeCrawl.job.id === jobId) continue;
+    const age = Date.now() - Number(record?.startedAt);
+    if (!jobId || !(age >= 0 && age < CRAWL_RECORD_MAX_AGE_MS)) {
+      await forgetCrawl(jobId);
+      continue;
+    }
+    if (await closeInterruptedCrawl(jobId, record)) await forgetCrawl(jobId);
+  }
+}
+
+// Démarrage du service worker : aucune boucle de collecte ne peut survivre à l'instance précédente
+recoverInterruptedCrawls().catch(() => {});
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -525,13 +684,17 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
     finished: false,
   };
   activeCrawl = ctx;
+  // Trace persistante (après `activeCrawl` : un réveil concurrent qui la lit voit la collecte vivante)
+  await rememberCrawl(ctx);
 
-  runCrawlLoop(ctx).catch(async (err) => {
-    await reportCrawlStatus(ctx, {
-      status: 'error',
-      current_action: `Erreur collecte : ${err.message || String(err)}`,
-    });
-  });
+  runCrawlLoop(ctx)
+    .catch(async (err) => {
+      await reportCrawlStatus(ctx, {
+        status: 'error',
+        current_action: `Erreur collecte : ${err.message || String(err)}`,
+      });
+    })
+    .finally(() => forgetCrawl(jobId));
 }
 
 function buildFallbackNextPageUrl(rawUrl, nextPage) {

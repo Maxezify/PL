@@ -504,3 +504,146 @@ test('collecte : le nombre annoncé limite les cartes, son absence ne les vide j
     ' · le portail annonçait 7 programmes, 2 non atteints (pages suivantes non parcourues)'
   );
 });
+
+/* ---------- Collecte interrompue (service worker MV3 arrêté en pleine collecte) ---------- */
+
+/** background.js avec un stockage local réel (en mémoire), un fetch et des onglets simulés. */
+function loadBackgroundWith({ fetchImpl, tabsQuery = async () => [], sendMessage = async () => ({ ok: true }) }) {
+  const store = {};
+  const inert = new Proxy(function () {}, {
+    get: (_t, prop) => (prop === 'then' ? undefined : inert),
+    apply: () => Promise.resolve({}),
+  });
+  const local = {
+    get: async (keys) => {
+      if (keys === null || keys === undefined) return { ...store };
+      const list = Array.isArray(keys) ? keys : [keys];
+      return Object.fromEntries(list.filter((k) => k in store).map((k) => [k, store[k]]));
+    },
+    set: async (items) => {
+      Object.assign(store, items);
+    },
+    remove: async (keys) => {
+      for (const k of [].concat(keys)) delete store[k];
+    },
+  };
+  const area = (overrides) => new Proxy({}, { get: (_t, p) => (p in overrides ? overrides[p] : inert) });
+  const chrome = area({
+    storage: area({ local }),
+    runtime: area({ getManifest: () => ({ version: '0.0.0-test' }) }),
+    tabs: area({ query: tabsQuery, sendMessage }),
+  });
+  const sandbox = { URL, URLSearchParams, console, setTimeout, clearTimeout, chrome, fetch: fetchImpl };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync(new URL('../background.js', import.meta.url), 'utf8'), sandbox);
+  return { B: sandbox, store, run: (code) => vm.runInContext(code, sandbox) };
+}
+
+const jsonResponse = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+test('collecte interrompue : une trace sans collecte vivante est close dans l’application, le bandeau prévenu', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body });
+    if (init.method === 'POST') return jsonResponse(200, { id: 'j1', status: 'error', captured_count: 3 });
+    return jsonResponse(200, { job: { id: 'j1', status: 'running', captured_count: 3 } });
+  };
+  const huds = [];
+  const { B, store } = loadBackgroundWith({
+    fetchImpl,
+    tabsQuery: async ({ windowId }) =>
+      windowId === 7
+        ? [
+            { id: 70, url: 'https://www.selogerneuf.com/recherche?localities=1' },
+            { id: 71, url: 'chrome://newtab/' },
+          ]
+        : [],
+    sendMessage: async (tabId, msg) => {
+      huds.push({ tabId, msg });
+      return { ok: true };
+    },
+  });
+  await B.recoverInterruptedCrawls(); // démarrage : aucune trace
+  assert.equal(calls.length, 0);
+
+  store['crawlRecord:j1'] = { base: 'http://127.0.0.1:8787/', windowId: 7, startedAt: Date.now() - 60_000 };
+  await B.recoverInterruptedCrawls();
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.url}`),
+    ['GET http://127.0.0.1:8787/api/crawl/j1', 'POST http://127.0.0.1:8787/api/crawl/j1/status']
+  );
+  const body = JSON.parse(calls[1].body);
+  assert.equal(body.status, 'error');
+  assert.match(body.current_action, /^Collecte interrompue/);
+  assert.equal('crawlRecord:j1' in store, false, 'trace effacée');
+  // Seuls les onglets de portail de la fenêtre de collecte reçoivent le bandeau
+  assert.deepEqual(huds.map((h) => h.tabId), [70]);
+  assert.equal(huds[0].msg.type, 'CRAWL_HUD_UPDATE');
+  assert.equal(huds[0].msg.hud.status, 'error');
+  assert.equal(huds[0].msg.hud.captured_count, 3);
+});
+
+test('collecte interrompue : chaque réponse de l’application décide si la trace est gardée', async () => {
+  const fresh = () => ({ base: 'http://127.0.0.1:8787', windowId: 7, startedAt: Date.now() - 5_000 });
+  const cases = [
+    // [cas, réponse du GET, trace gardée ?, POST attendu ?, bandeau ?]
+    ['déjà arrêtée depuis l’application', () => jsonResponse(200, { job: { status: 'stopped' } }), false, false, false],
+    ['déjà terminée', () => jsonResponse(200, { job: { status: 'completed' } }), false, false, false],
+    ['en pause (captcha) au moment de l’arrêt', () => jsonResponse(200, { job: { status: 'paused_captcha' } }), false, true, true],
+    ['application redémarrée (404)', () => jsonResponse(404, null), false, false, true],
+    ['extension refusée par l’application (426)', () => jsonResponse(426, null), false, false, true],
+    ['erreur de l’application (500) : nouvel essai', () => jsonResponse(500, null), true, false, true],
+    [
+      'application fermée : nouvel essai au prochain réveil',
+      () => {
+        throw new TypeError('Failed to fetch');
+      },
+      true,
+      false,
+      true,
+    ],
+  ];
+  for (const [label, getResponse, kept, expectPost, expectHud] of cases) {
+    const methods = [];
+    let hudCount = 0;
+    const { B, store } = loadBackgroundWith({
+      fetchImpl: async (_url, init = {}) => {
+        methods.push(init.method || 'GET');
+        if (init.method === 'POST') return jsonResponse(200, { status: 'error' });
+        return getResponse();
+      },
+      tabsQuery: async () => [{ id: 1, url: 'https://www.seloger.com/list.htm' }],
+      sendMessage: async () => {
+        hudCount += 1;
+        return { ok: true };
+      },
+    });
+    store['crawlRecord:j2'] = fresh();
+    await B.recoverInterruptedCrawls();
+    assert.equal('crawlRecord:j2' in store, kept, `${label} : trace`);
+    assert.equal(methods.includes('POST'), expectPost, `${label} : clôture`);
+    assert.equal(hudCount > 0, expectHud, `${label} : bandeau`);
+  }
+});
+
+test('collecte interrompue : trace trop ancienne oubliée, collecte vivante jamais touchée', async () => {
+  let fetches = 0;
+  const { B, store, run } = loadBackgroundWith({
+    fetchImpl: async () => {
+      fetches += 1;
+      return jsonResponse(200, { job: { status: 'running' } });
+    },
+  });
+  // Plus de 24 h : l'application a redémarré depuis (collectes en mémoire), rien à clore
+  store['crawlRecord:old'] = { base: 'http://127.0.0.1:8787', windowId: 3, startedAt: Date.now() - 25 * 3600_000 };
+  store['crawlRecord:garbage'] = 'pas un objet';
+  // Collecte démarrée par ce service worker (message de lancement reçu au réveil) : bien vivante
+  store['crawlRecord:live'] = { base: 'http://127.0.0.1:8787', windowId: 4, startedAt: Date.now() };
+  run("activeCrawl = { job: { id: 'live' } };");
+  store.enabled = true; // clé ordinaire, ignorée
+  await B.recoverInterruptedCrawls();
+  assert.equal(fetches, 0);
+  assert.deepEqual(Object.keys(store).sort(), ['crawlRecord:live', 'enabled']);
+});
