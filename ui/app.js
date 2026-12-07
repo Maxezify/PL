@@ -4398,8 +4398,12 @@
     profileFormEl.addEventListener('input', updateOwnerChargesPreview);
     profileFormEl.addEventListener('change', updateOwnerChargesPreview);
 
-    // Aide au calcul du revenu mensuel : (net habituel × 12 + 13e mois + primes annuelles) ÷ 12.
+    // Aide au calcul du revenu mensuel : (net habituel × 12 + 13e mois + prime de vacances + autres primes) ÷ 12.
     // Les champs de l'aide n'ont pas d'attribut name : ils ne sont jamais envoyés avec le profil.
+    // Prime de vacances versée en mai : 1 % du salaire global de la période du 1er juin au 31 mai (salaire de base
+    // + 13e mois). Elle supporte les mêmes cotisations que le salaire : calculée sur les montants nets, elle reste
+    // à quelques euros du bulletin de mai.
+    const VACATION_BONUS_RATE = 0.01;
     const incomeHelper = () => {
       const val = (id) => {
         const raw = $(id).value;
@@ -4412,19 +4416,24 @@
       const thirteenth = parts[0] + parts[1];
       const bonus = val('#income-helper-bonus') ?? 0;
       if (monthly == null || monthly <= 0) return null;
-      const result = Math.round(((monthly * 12 + thirteenth + bonus) / 12) * 100) / 100;
-      return { monthly, parts, thirteenth, bonus, result };
+      const base = monthly * 12 + thirteenth;
+      const vacation = $('#income-helper-vacation').checked ? Math.round(base * VACATION_BONUS_RATE * 100) / 100 : 0;
+      const result = Math.round(((base + vacation + bonus) / 12) * 100) / 100;
+      return { monthly, parts, thirteenth, base, vacation, bonus, result };
     };
     const renderIncomeHelper = () => {
       const r = incomeHelper();
       $('#income-helper-apply').disabled = !r;
       const both = Boolean(r && r.parts[0] > 0 && r.parts[1] > 0);
       const thirteenthTxt = !r || !r.thirteenth ? '' : both ? ` + (${fmtNum(r.parts[0], 2)} + ${fmtNum(r.parts[1], 2)})` : ` + ${fmtNum(r.thirteenth, 2)}`;
+      const vacationTxt = r && r.vacation ? ` + ${fmtNum(r.vacation, 2)} de prime de vacances (1 % de ${fmtNum(r.base, 2)})` : '';
+      const bonusTxt = r && r.bonus ? ` + ${fmtNum(r.bonus, 2)} d’autres primes` : '';
       $('#income-helper-result').textContent = r
-        ? `${fmtNum(r.monthly, 2)} × 12${thirteenthTxt}${r.bonus ? ` + ${fmtNum(r.bonus, 2)}` : ''}, divisé par 12 = ${fmtNum(r.result, 2)} € par mois`
+        ? `${fmtNum(r.monthly, 2)} × 12${thirteenthTxt}${vacationTxt}${bonusTxt}, divisé par 12 = ${fmtNum(r.result, 2)} € par mois`
         : 'Saisissez au moins votre net avant impôt d’un mois habituel.';
     };
     for (const id of ['#income-helper-monthly', '#income-helper-13th', '#income-helper-13th-2', '#income-helper-bonus']) $(id).addEventListener('input', renderIncomeHelper);
+    $('#income-helper-vacation').addEventListener('change', renderIncomeHelper);
     $('#income-helper').addEventListener('toggle', renderIncomeHelper);
     $('#income-helper-apply').addEventListener('click', () => {
       const r = incomeHelper();

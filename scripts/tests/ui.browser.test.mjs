@@ -213,6 +213,8 @@ test('profil : 13e mois versé en deux fois, l’aide additionne les deux versem
   await page.click('#nav-finance');
   await page.click('#income-helper summary');
   assert.ok(await page.isDisabled('#income-helper-apply'), 'rien à appliquer tant que le salaire est vide');
+  // Ce test porte sur le 13e mois seul : la prime de vacances, comptée d'office, est testée à part
+  await page.uncheck('#income-helper-vacation');
   await page.fill('#income-helper-monthly', '2400');
   await page.fill('#income-helper-13th', '1200');
   await page.fill('#income-helper-13th-2', '1200');
@@ -235,6 +237,50 @@ test('profil : 13e mois versé en deux fois, l’aide additionne les deux versem
   await page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
   assert.equal(Number(saved.monthly_net_before_tax), 2600);
   assert.deepEqual(Object.keys(saved).filter((k) => /helper|13th/i.test(k)), [], 'les champs de l’aide ne partent jamais');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('profil : la prime de vacances (1 % du salaire de l’année, 13e mois compris) est comptée d’office', { skip: SKIP, timeout: 60000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await page.click('#nav-finance');
+  await page.click('#income-helper summary');
+  assert.ok(await page.isChecked('#income-helper-vacation'), 'case cochée par défaut');
+  await page.fill('#income-helper-monthly', '2400');
+  await page.fill('#income-helper-13th', '1200');
+  await page.fill('#income-helper-13th-2', '1200');
+  const text = async () => (await page.textContent('#income-helper-result')).replace(/\s+/g, ' ');
+  // (2 400 × 12 + 2 400) × 1 % = 312 € ; (28 800 + 2 400 + 312) ÷ 12 = 2 626 €
+  let result = await text();
+  assert.match(result, /2 400 × 12 \+ \(1 200 \+ 1 200\) \+ 312 de prime de vacances \(1 % de 31 200\)/, result);
+  assert.match(result, /= 2 626 €/, result);
+  // Autres primes : ajoutées en plus, sans entrer dans la base de la prime de vacances
+  await page.fill('#income-helper-bonus', '600');
+  result = await text();
+  assert.match(result, /\+ 312 de prime de vacances \(1 % de 31 200\) \+ 600 d’autres primes/, result);
+  assert.match(result, /= 2 676 €/, result);
+  await page.fill('#income-helper-bonus', '');
+  // Sans 13e mois : 1 % de 12 mois de salaire
+  await page.fill('#income-helper-13th', '');
+  await page.fill('#income-helper-13th-2', '');
+  assert.match(await text(), /2 400 × 12 \+ 288 de prime de vacances \(1 % de 28 800\), divisé par 12 = 2 424 €/);
+  // Case décochée : plus de prime
+  await page.uncheck('#income-helper-vacation');
+  assert.match(await text(), /2 400 × 12, divisé par 12 = 2 400 €/);
+  await page.check('#income-helper-vacation');
+  await page.fill('#income-helper-13th', '2400');
+
+  let saved = null;
+  await page.route('**/api/profile', async (route) => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+    await route.continue();
+  });
+  await page.click('#income-helper-apply');
+  assert.equal(Number(await page.inputValue('#profile-form [name="monthly_net_before_tax"]')), 2626);
+  await page.click('#btn-save-profile');
+  await page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
+  assert.equal(Number(saved.monthly_net_before_tax), 2626);
+  assert.deepEqual(Object.keys(saved).filter((k) => /helper|13th|vacation|vacances/i.test(k)), [], 'seul le revenu mensuel est enregistré');
   assert.deepEqual(errors, []);
   await ctx.close();
 });

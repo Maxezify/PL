@@ -630,3 +630,12 @@ test('PTZ après 2027 : prolongation votée par le Sénat présentée comme non 
   assert.match(w, /2030/, 'l’alerte signale la prolongation possible sans la présenter comme acquise');
   assert.match(w, /pas encore définitive/);
 });
+
+test('prime de vacances : la feuille de route explique le 1 % et l’aide qui le calcule', () => {
+  const m = R.buildRoadmap(baseInput());
+  const s = step(m, 'profil-officiel');
+  const all = [...s.details, ...s.actions].join(' ');
+  assert.match(all, /prime de vacances/);
+  assert.match(all, /1 % du salaire de l’année, 13e mois compris/);
+  assert.match(all, /2 626 €/, 'exemple chiffré : 2 400 € par mois, 13e mois de 2 400 €');
+});
