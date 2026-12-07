@@ -4388,6 +4388,39 @@
     profileFormEl.addEventListener('input', updateOwnerChargesPreview);
     profileFormEl.addEventListener('change', updateOwnerChargesPreview);
 
+    // Aide au calcul du revenu mensuel : (net habituel × 12 + 13e mois + primes annuelles) ÷ 12.
+    // Les champs de l'aide n'ont pas d'attribut name : ils ne sont jamais envoyés avec le profil.
+    const incomeHelper = () => {
+      const val = (id) => {
+        const raw = $(id).value;
+        const n = Number(raw);
+        return raw === '' || !Number.isFinite(n) || n < 0 ? null : n;
+      };
+      const monthly = val('#income-helper-monthly');
+      const thirteenth = val('#income-helper-13th') ?? 0;
+      const bonus = val('#income-helper-bonus') ?? 0;
+      if (monthly == null || monthly <= 0) return null;
+      const result = Math.round(((monthly * 12 + thirteenth + bonus) / 12) * 100) / 100;
+      return { monthly, thirteenth, bonus, result };
+    };
+    const renderIncomeHelper = () => {
+      const r = incomeHelper();
+      $('#income-helper-apply').disabled = !r;
+      $('#income-helper-result').textContent = r
+        ? `${fmtNum(r.monthly, 2)} × 12${r.thirteenth ? ` + ${fmtNum(r.thirteenth, 2)}` : ''}${r.bonus ? ` + ${fmtNum(r.bonus, 2)}` : ''}, divisé par 12 = ${fmtNum(r.result, 2)} € par mois`
+        : 'Saisissez au moins votre net avant impôt d’un mois habituel.';
+    };
+    for (const id of ['#income-helper-monthly', '#income-helper-13th', '#income-helper-bonus']) $(id).addEventListener('input', renderIncomeHelper);
+    $('#income-helper').addEventListener('toggle', renderIncomeHelper);
+    $('#income-helper-apply').addEventListener('click', () => {
+      const r = incomeHelper();
+      if (!r) return;
+      const field = profileFormEl.monthly_net_before_tax;
+      field.value = r.result.toFixed(2);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(`Revenu mensuel reporté : ${fmtNum(r.result, 2)} €. Enregistrez le profil pour recalculer.`, 'ok');
+    });
+
     profileFormEl.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!state.data) return;

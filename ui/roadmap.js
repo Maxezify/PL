@@ -14,8 +14,14 @@
  *  - Offre de prêt : maintenue 30 jours au moins, acceptée au plus tôt le 11e jour (réflexion de 10 jours),
  *    caduque si la vente n'est pas conclue dans les 4 mois de l'acceptation ; refuser une offre ne coûte aucun
  *    frais d'étude ; refus d'un prêt d'au moins 10 % du capital = dégagement des autres prêts.
- *  - Avant-contrat : rétractation 10 jours ; condition suspensive de prêt d'au moins 1 mois ; une clause imposant
- *    le dépôt de la demande sous 10 jours ajoute aux exigences légales (Cass. 3e civ. 12/02/2014).
+ *  - Avant-contrat : rétractation 10 jours ; condition suspensive de prêt d'au moins 1 mois à compter de la signature
+ *    (60 jours conseillés ici) ; une clause imposant le dépôt de la demande sous 10 jours ajoute aux exigences
+ *    légales (Cass. 3e civ. 12/02/2014).
+ *  - Chronologie (vérifiée le 07/12/2026, ANIL « Les grandes étapes d'un achat immobilier », economie.gouv.fr) : avant
+ *    la recherche, seulement l'accord de principe et l'attestation de financement, qui n'engagent pas la banque ; la
+ *    demande de prêt se dépose avec l'avant-contrat, pièce obligatoire du dossier ; d'où mise en concurrence, prêt
+ *    Action Logement (dossier avec l'avant-contrat) et délégation d'assurance pendant la condition suspensive. La
+ *    fiche standardisée d'information sur l'assurance est remise dès la première simulation.
  *  - VEFA : dépôt de garantie ≤ 5 % si l'acte de vente est signé dans l'année, ≤ 2 % entre 1 et 2 ans, 0 au-delà,
  *    sur un compte spécial au nom de l'acheteur ; restitué notamment si le prêt est refusé, si le prix dépasse
  *    de plus de 5 % le prix prévisionnel révisé ou si la valeur baisse de plus de 10 % (sous 3 mois) ; appels de
@@ -45,7 +51,35 @@
   const ECO_PTZ_OFFER_DEADLINE = '2027-12-31';
   const M15_SUD_OPENING = '2027-10-01';
   const DEFAULT_LEAD_DAYS = 210;
-  const MIN_LEAD_DAYS = 120;
+  /** En dessous : budget validé (1 mois) + recherche + 100 jours entre l'offre acceptée et l'acte ne tiennent pas. */
+  const MIN_LEAD_DAYS = 150;
+  /**
+   * Calendrier type de l'achat, en jours avant la signature de l'acte (T). Ordre réel (ANIL, economie.gouv.fr) :
+   * la banque confirme le budget avant la recherche (accord de principe, sans engagement), puis offre d'achat
+   * acceptée, avant-contrat, et seulement ensuite la demande de prêt, dont l'avant-contrat est une pièce obligatoire.
+   */
+  const SCHEDULE = {
+    offerAccepted: 100,
+    preContract: 90,
+    /** Demandes de prêt et d'Action Logement déposées avec l'avant-contrat. */
+    loanFiled: 80,
+    /** Réponses écrites des banques : 2 à 3 semaines après le dépôt. */
+    bankProposals: 62,
+    bankDecision: 60,
+    /** Une semaine laissée à la banque actuelle pour s'aligner. */
+    bankNegotiation: 53,
+    newBankAgreement: 52,
+    notaryUpdate: 50,
+    /** Délégation d'assurance demandée : la banque a 10 jours ouvrés pour répondre, avant l'émission de l'offre. */
+    delegation: 50,
+    loanOfferIssued: 35,
+    /** Acceptation au plus tôt le 11e jour après la réception de l'offre. */
+    loanOfferAccepted: 24,
+    /** Délai de la condition suspensive de prêt conseillé (minimum légal : 1 mois). */
+    loanConditionDays: 60,
+  };
+  /** Budget validé avant la recherche, en jours après la date de départ. */
+  const PRE_SEARCH_DUE = { alCheck: 14, bankMeeting: 21, attestation: 30 };
   /** Fin annoncée des offres « premier achat » de la Caisse d'Épargne et du Crédit Agricole d'Île-de-France. */
   const IDF_FIRST_BUYER_OFFERS_END = '2026-12-31';
   /** Entrée en vigueur des grilles tarifaires 2027 (La Banque Postale, LCL). */
@@ -311,9 +345,9 @@
     const targetIsDefault = !parseIso(progress.target_date);
     const lead = daysBetween(today, target);
     if (lead < MIN_LEAD_DAYS) {
-      warnings.push(`Date cible dans ${lead} jours : c’est trop court. Comptez au moins 3 mois entre l’offre acceptée et l’acte, plus le temps de recherche. Repoussez la date ou attendez-vous à courir.`);
+      warnings.push(`Date cible dans ${lead} jours : c’est trop court. Comptez environ 1 mois pour faire valider votre budget par la banque, le temps de trouver le bien, puis un peu plus de 3 mois entre l’offre acceptée et l’acte. Repoussez la date ou attendez-vous à courir.`);
     }
-    const loanOfferIssued = addDays(target, -35);
+    const loanOfferIssued = addDays(target, -SCHEDULE.loanOfferIssued);
     if (usesPtz && loanOfferIssued > PTZ_OFFER_DEADLINE) {
       warnings.push(`Avec une signature le ${fmtDate(target)}, l’offre de prêt serait émise vers le ${fmtDate(loanOfferIssued)}, après la fin du PTZ (offres émises jusqu’au ${fmtDate(PTZ_OFFER_DEADLINE)}). Avancez la date cible ou sortez le PTZ du plan.`);
     }
@@ -420,14 +454,17 @@
 
   function buildKeyDates(c) {
     const T = c.target;
+    const S = SCHEDULE;
+    const preContract = addDays(T, -S.preContract);
     const list = [
       { date: c.today, label: 'Aujourd’hui', kind: 'info', detail: 'Point de départ de la feuille de route.' },
-      { date: addDays(c.start, 45), label: 'Accord de principe bancaire écrit', kind: 'milestone', detail: 'Sans lui, aucune offre d’achat crédible.' },
-      { date: addDays(T, -100), label: 'Offre d’achat acceptée', kind: 'milestone', detail: 'Au plus tard, pour tenir la date cible.' },
-      { date: addDays(T, -90), label: 'Avant-contrat signé', kind: 'milestone', detail: 'Compromis (ancien) ou contrat de réservation (neuf, BRS). Puis 10 jours de rétractation.' },
-      { date: addDays(T, -80), label: 'Dossier de prêt complet déposé', kind: 'milestone', detail: 'Déposez vite et gardez la preuve datée : c’est elle qui vous protège si le prêt est refusé.' },
-      { date: addDays(T, -35), label: 'Émission de l’offre de prêt', kind: 'milestone', detail: `Maintenue 30 jours au moins. Le PTZ retiendra votre revenu fiscal de référence ${c.offerYear - 2} (avis d’imposition ${c.offerYear - 1}).` },
-      { date: addDays(T, -24), label: 'Acceptation de l’offre de prêt', kind: 'milestone', detail: 'Pas avant le 11e jour suivant la réception (délai de réflexion légal de 10 jours).' },
+      { date: addDays(c.start, PRE_SEARCH_DUE.attestation), label: 'Accord de principe et attestation de financement', kind: 'milestone', detail: 'Avant votre première offre d’achat : ils prouvent au vendeur que vous pouvez financer. Ils n’engagent pas la banque ; la vraie demande de prêt se fera avec l’avant-contrat.' },
+      { date: addDays(T, -S.offerAccepted), label: 'Offre d’achat acceptée', kind: 'milestone', detail: 'Au plus tard, pour tenir la date cible.' },
+      { date: preContract, label: 'Avant-contrat signé', kind: 'milestone', detail: 'Compromis ou promesse (ancien), contrat de réservation (neuf, BRS). 10 jours de rétractation ; le délai de la condition de prêt court dès la signature.' },
+      { date: addDays(T, -S.loanFiled), label: 'Demandes de prêt déposées avec l’avant-contrat', kind: 'milestone', detail: 'Banque actuelle, deux concurrentes, un courtier et Action Logement, la même semaine. Gardez la preuve datée : c’est elle qui vous protège si le prêt est refusé.' },
+      { date: addDays(T, -S.loanOfferIssued), label: 'Émission de l’offre de prêt', kind: 'milestone', detail: `Maintenue 30 jours au moins. Le PTZ retiendra votre revenu fiscal de référence ${c.offerYear - 2} (avis d’imposition ${c.offerYear - 1}).` },
+      { date: addDays(preContract, S.loanConditionDays), label: `Fin du délai de la condition de prêt (${S.loanConditionDays} jours)`, kind: 'deadline', detail: 'Si l’offre de prêt n’est pas émise d’ici là, demandez au notaire un avenant de prolongation, signé par le vendeur, avant cette date.' },
+      { date: addDays(T, -S.loanOfferAccepted), label: 'Acceptation de l’offre de prêt', kind: 'milestone', detail: 'Pas avant le 11e jour suivant la réception (délai de réflexion légal de 10 jours).' },
       {
         date: IDF_FIRST_BUYER_OFFERS_END,
         label: 'Fin annoncée des offres « premier achat » en Île-de-France',
@@ -445,21 +482,22 @@
       { date: M15_SUD_OPENING, label: 'Mise en service visée de la M15 Sud', kind: 'info', detail: 'Automne 2027, calendrier déjà repoussé plusieurs fois.' },
     ];
     if (c.picked.primary !== 'ancien' || (c.P && c.P.key !== 'ancien')) {
-      list.push({ date: addDays(PTZ_OFFER_DEADLINE, -92), label: 'Dernier moment confortable pour l’avant-contrat avec PTZ', kind: 'deadline', detail: 'Il faut environ 3 mois entre l’avant-contrat et l’émission de l’offre de prêt.' });
+      const contractToOffer = S.preContract - S.loanOfferIssued;
+      list.push({ date: addDays(PTZ_OFFER_DEADLINE, -(contractToOffer + 21)), label: 'Dernier moment confortable pour l’avant-contrat avec PTZ', kind: 'deadline', detail: `Comptez environ ${contractToOffer} jours entre l’avant-contrat et l’émission de l’offre de prêt (demandes, mise en concurrence, aides, assurance), plus 3 semaines de marge.` });
       list.push({ date: PTZ_OFFER_DEADLINE, label: 'Fin du PTZ (offres émises)', kind: 'deadline', detail: 'Prolongation au-delà de 2027 annoncée mais pas votée à ce jour.' });
     }
     list.push({ date: ECO_PTZ_OFFER_DEADLINE, label: 'Fin de l’Éco-PTZ (offres émises)', kind: 'deadline', detail: 'Utile pour l’ancien à rénover.' });
     const b = c.bank;
     if (b.decision === 'negotiate' || b.decision === 'switch') {
       list.push({
-        date: addDays(c.start, 50),
+        date: addDays(T, -S.bankDecision),
         label: `Présenter l’offre ${b.bestName} à ${b.referenceName}`,
         kind: 'milestone',
         detail: b.breakEven != null ? `Objectif : ${fmtPct(b.breakEven)} au plus, à conditions identiques.` : 'Objectif : égaler le coût de l’offre concurrente (frais, garantie, assurance).',
       });
     }
     if (b.decision === 'switch') {
-      list.push({ date: addDays(c.start, 60), label: `Accord écrit de ${b.bestName}`, kind: 'milestone', detail: 'Seulement si votre banque refuse de s’aligner. Gardez son accord comme solution de repli jusqu’à l’offre de prêt.' });
+      list.push({ date: addDays(T, -S.newBankAgreement), label: `Accord écrit de ${b.bestName}`, kind: 'milestone', detail: 'Seulement si votre banque refuse de s’aligner. Gardez sa proposition comme solution de repli jusqu’à l’offre de prêt de la nouvelle banque.' });
     }
     return list.filter((d) => d.date >= c.today).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   }
@@ -572,9 +610,12 @@
 
   function buildPhases(c) {
     const T = c.target;
+    const S = SCHEDULE;
     const R = c.R;
     const P = c.P;
     const B = c.bank;
+    // Achat sur plan (neuf ou BRS) en piste principale ou parallèle
+    const offPlan = R.key !== 'ancien' || Boolean(P && P.key !== 'ancien');
     const ref = B.referenceName;
     const best = B.bestName || 'la nouvelle banque';
     const switching = B.decision === 'switch';
@@ -642,11 +683,11 @@
             due: addDays(c.start, 5),
             why: 'Toutes les enveloppes, gares et alertes de l’application en dépendent. Un chiffre approximatif fausse tout le reste.',
             details: [
-              'Les banques retiennent le revenu net avant impôt sur le revenu. Les primes ne comptent que si elles reviennent chaque année et sont prouvées ; une prime exceptionnelle est en général écartée.',
+              'Les banques retiennent le revenu net avant impôt sur le revenu : la ligne « Net à payer avant impôt sur le revenu » de vos bulletins. Un 13e mois prévu par votre contrat de travail (ou votre convention collective) compte : comme il n’est versé qu’une fois par an, la banque le divise par 12 et l’ajoute à votre net mensuel. Les primes ne comptent que si elles reviennent chaque année et sont prouvées ; une prime exceptionnelle est en général écartée.',
               'Pour le PTZ, les ressources retenues sont le plus élevé de deux montants : votre revenu fiscal de référence de l’année N-2 et le coût total de l’opération divisé par 9. L’application fait déjà ce calcul : c’est pourquoi un bien plus cher peut réduire ou supprimer votre PTZ même si vos revenus n’ont pas changé.',
             ],
             actions: [
-              'Revenu net avant impôt : moyenne des 12 derniers mois (primes régulières comprises, 13e mois lissé).',
+              'Revenu mensuel net avant impôt : votre net habituel d’un mois sans prime, plus votre 13e mois divisé par 12 (exemple : 2 400 € par mois et un 13e mois de 2 400 € donnent 2 400 + 200 = 2 600 €). Une prime versée chaque année se compte de la même façon, divisée par 12.',
               'Impôt prélevé à la source, crédits en cours, loyer actuel : chiffres exacts des relevés.',
               `Revenu fiscal de référence : votre offre de prêt sera émise vers ${fmtMonth(c.loanOfferIssued)}, le PTZ retiendra donc le RFR ${ptzRfrYear} (avis d’imposition ${ptzRfrYear + 1}).`,
               'Contrôler dans l’onglet Crédit l’éligibilité de chaque piste et la raison de chaque refus.',
@@ -683,7 +724,7 @@
             why: 'Un dossier complet le jour du rendez-vous fait gagner 2 à 3 semaines.',
             details: [
               'Pièces habituelles : pièce d’identité, justificatif de domicile, 2 derniers avis d’imposition, 3 derniers bulletins de salaire (et celui de décembre pour le cumul annuel), contrat de travail ou attestation employeur, 3 derniers relevés de tous vos comptes, relevés d’épargne, tableaux d’amortissement des crédits en cours, puis l’avant-contrat une fois le bien trouvé.',
-              'Préparez un seul jeu de pièces : il servira à La Banque Postale, aux banques concurrentes, au courtier et à Action Logement. Envoyer le même dossier la même semaine à tous permet de comparer des propositions faites au même moment, sur les mêmes chiffres.',
+              'Préparez un seul jeu de pièces : il servira d’abord à l’accord de principe de La Banque Postale, puis, avec l’avant-contrat, aux demandes de prêt chez La Banque Postale, les banques concurrentes et le courtier, et à la demande Action Logement. Envoyer alors le même dossier la même semaine à tous permet de comparer des propositions faites au même moment, sur les mêmes chiffres.',
             ],
             actions: [
               `Cocher les pièces au fur et à mesure dans l’onglet Crédit${docsInfo}.`,
@@ -698,33 +739,65 @@
       },
       {
         id: 'p2',
-        title: 'Financement verrouillé',
-        window: { start: addDays(c.start, 7), end: addDays(c.start, 45) },
-        goal: 'Un accord de principe écrit, au meilleur taux, avec toutes les aides intégrées.',
+        title: 'Budget validé par la banque',
+        window: { start: addDays(c.start, 7), end: addDays(c.start, PRE_SEARCH_DUE.attestation) },
+        goal: 'Connaître votre plafond réel et rendre vos offres d’achat crédibles, sans rien signer.',
         intro: [
-          'Vous allez transformer une estimation en engagement écrit. L’accord de principe n’oblige pas encore la banque à prêter (seule l’offre de prêt l’engage), mais il fixe le montant, la durée et le montage qu’elle est prête à défendre, et il rend vos offres d’achat crédibles.',
-          'C’est aussi maintenant que les aides se jouent : PTZ, prêt Action Logement et assurance déléguée doivent figurer dans le plan de financement dès le départ. Les ajouter après l’offre de prêt oblige à refaire tout le montage.',
+          'Avant de chercher, faites confirmer votre budget par une banque. À ce stade, elle étudie votre capacité d’emprunt, pas encore un bien : elle vous remet un accord de principe et une attestation de financement. Ni l’un ni l’autre ne l’engage (seule l’offre de prêt le fera), mais ils fixent jusqu’où vous pouvez aller et prouvent au vendeur que votre achat est finançable.',
+          'La vraie demande de prêt viendra plus tard, une fois votre offre d’achat acceptée et l’avant-contrat signé : l’avant-contrat est une pièce obligatoire de toute demande de prêt. C’est à ce moment-là, pendant le délai de la condition suspensive, que vous mettrez les banques en concurrence, déposerez la demande de prêt Action Logement et ferez valider votre assurance déléguée (chapitre « Financement »).',
         ],
         steps: [
+          {
+            id: 'action-logement-droits',
+            title: alEligible ? 'Vérifier votre droit au prêt Action Logement avant de compter dessus' : 'Vérifier l’accès au prêt Action Logement',
+            kind: 'check',
+            due: addDays(c.start, PRE_SEARCH_DUE.alCheck),
+            why: alEligible
+              ? planAl > 0
+                ? `Votre budget compte sur ${fmtEur(planAl)} de prêt Action Logement : si vous n’y avez pas droit, votre plafond baisse d’autant.`
+                : 'Votre plan actuel n’intègre pas de prêt Action Logement : vérifiez si votre projet y ouvre droit avant de fixer votre budget.'
+              : 'Le prêt est réservé aux salariés du secteur privé (entreprise de 10 salariés ou plus) : vérifiez si votre situation a changé.',
+            details: [
+              'Le prêt Action Logement est accordé par Action Logement, pas par la banque, sous des conditions d’employeur et de ressources qu’Action Logement fixe et peut faire évoluer. Le test d’éligibilité en ligne ne vaut pas accord : il sert seulement à savoir si vous pouvez compter sur ce prêt dans votre budget de recherche.',
+              'La demande elle-même se fera plus tard : elle se complète avec l’avant-contrat (compromis ou contrat de réservation) et le plan de financement, donc après votre offre d’achat acceptée.',
+            ],
+            actions: alEligible
+              ? [
+                  'Faire le test d’éligibilité sur votre espace Action Logement : employeur, ressources, type de projet (neuf, PSLA et BRS sont couverts, l’ancien a des conditions propres).',
+                  'Si le test est négatif, décocher « Salarié privé (entreprise ≥ 10 salariés) » dans le profil : vos budgets seront recalculés sans ce prêt.',
+                  'Ne pas déposer de demande maintenant : sans avant-contrat, elle ne peut pas être complète.',
+                ]
+              : [
+                  'Si vous êtes désormais salarié d’une entreprise privée de 10 salariés ou plus : faire le test d’éligibilité sur votre espace Action Logement, puis cocher « Salarié privé (entreprise ≥ 10 salariés) » dans le profil si le test est positif.',
+                  'Sinon, rien à faire : vos budgets sont déjà calculés sans ce prêt.',
+                ],
+            proof: 'Résultat du test d’éligibilité, conservé.',
+            pitfalls: ['Compter sur un prêt Action Logement sans avoir vérifié vos droits : votre budget de recherche serait surestimé d’autant.'],
+            links: [{ label: 'Prêt accession — Action Logement', url: 'https://www.actionlogement.fr/le-pret-accession' }],
+            tab: 'finance',
+          },
           {
             id: 'rdv-banque',
             title: 'Rendez-vous La Banque Postale : accord de principe écrit',
             kind: 'must',
-            due: addDays(c.start, 30),
-            why: 'Sans accord de principe écrit, vos offres d’achat ne pèsent rien et vous ne connaissez pas votre vrai plafond.',
+            due: addDays(c.start, PRE_SEARCH_DUE.bankMeeting),
+            why: 'Avant de chercher, il vous faut un plafond confirmé par une banque : c’est lui qui borne vos recherches, et sans lui vos offres d’achat ne pèsent rien.',
             details: [
+              'À ce stade, la banque étudie votre capacité d’emprunt, pas encore un bien. L’accord de principe n’engage pas la banque et ses taux sont indicatifs : ils seront fixés dans l’offre de prêt, après l’avant-contrat. Il fixe en revanche le montant, la durée et le montage qu’elle est prête à défendre.',
               'Ce que publie La Banque Postale : prêt habitat à taux fixe de 24 à 300 mois ; modulation des échéances sans frais, avec au moins 12 mois entre deux modulations ; frais de dossier de la grille 2026-2027 : 1 % du prêt, minimum 500 €, PTZ sans frais de dossier. Si le conseiller réduit ces frais, notez le montant écrit dans le profil (case « frais de dossier négociés ») : l’application cessera d’appliquer la grille.',
               'Le taux d’usure est le TAEG maximal autorisé, fixé chaque trimestre par la Banque de France. Si votre TAEG, assurance et garantie comprises, le dépasse, la banque ne peut pas légalement prêter : c’est pourquoi l’application le contrôle pour chaque piste.',
             ],
             actions: [
               'Apporter le Dossier Faisabilité LBP généré par l’application (onglet Crédit).',
               `Montage à faire chiffrer : ${fmtRoute(R)}${P ? `, et en parallèle ${fmtRoute(P)}` : ''} ; prêt principal + PTZ + Action Logement le cas échéant, sur ${c.years} ans.`,
-              'Demander par écrit : taux nominal, TAEG, assurance (taux, quotité), garantie (Crédit Logement ou hypothèque), frais de dossier, mensualité, coût total.',
-              'Négocier : frais de dossier à 0 €, indemnités de remboursement anticipé supprimées en cas de vente (mobilité), modulation des échéances, transférabilité du prêt.',
+              'Demander par écrit : montant maximal, durée, taux indicatif, TAEG, assurance (taux, quotité), garantie (Crédit Logement ou hypothèque), frais de dossier, mensualité.',
+              'Demander la fiche standardisée d’information sur l’assurance emprunteur : la banque doit la remettre dès la première simulation. Elle liste les garanties exigées et servira à faire chiffrer une assurance déléguée.',
+              'Demander ce que la banque accepte d’écrire au contrat : frais de dossier réduits, pas d’indemnités de remboursement anticipé en cas de vente, modulation des échéances, transfert du prêt. La négociation viendra avec l’avant-contrat, face aux propositions concurrentes.',
               'Faire confirmer le respect de la règle HCSF : 35 % maximum, assurance comprise.',
+              'Facultatif : demander à un courtier une étude de votre capacité d’emprunt pour recouper ce plafond.',
             ],
             proof: 'Accord de principe ou simulation signée par le conseiller.',
-            pitfalls: ['Se contenter d’une simulation orale.', 'Comparer des offres sur le taux nominal au lieu du coût total.'],
+            pitfalls: ['Se contenter d’une simulation orale.', 'Prendre le taux de l’accord de principe pour acquis : seul celui de l’offre de prêt compte, et les taux peuvent bouger d’ici là.'],
             links: [
               { label: 'Prêt habitat à taux fixe (La Banque Postale)', url: 'https://www.labanquepostale.fr/particulier/emprunter/financement-logement-et-travaux/pret-habitat-taux-fixe.html' },
               { label: 'Taux d’usure (Banque de France)', url: 'https://www.banque-france.fr/' },
@@ -732,10 +805,390 @@
             tab: 'finance',
           },
           {
+            id: 'attestation-financement',
+            title: 'Obtenir une attestation de financement',
+            kind: 'must',
+            due: addDays(c.start, PRE_SEARCH_DUE.attestation),
+            why: 'C’est la pièce qui transforme une offre d’achat en offre crédible.',
+            details: [
+              'Une attestation de financement n’est pas une offre de prêt : elle indique que la banque a étudié votre situation et qu’elle est disposée à financer un achat jusqu’à un certain montant, sous réserve du bien. Elle rassure le vendeur et vous place devant un acheteur qui n’a encore vu aucune banque.',
+              'Quand c’est possible, faites-la établir au montant de chaque offre plutôt qu’à votre plafond : vous ne révélez pas jusqu’où vous pouvez monter.',
+            ],
+            actions: [
+              'La demander à La Banque Postale après l’accord de principe.',
+              `Montant à faire attester : ${fmtEur(R.maxPrice)} (piste ${R.label})${P ? ` et ${fmtEur(P.maxPrice)} (piste ${P.label})` : ''}.`,
+              'La joindre à chaque offre d’achat, et la renouveler tous les 3 mois tant que vous cherchez.',
+            ],
+            proof: 'Attestation datée de moins de 3 mois.',
+            pitfalls: ['La présenter comme un accord de prêt : elle n’engage pas la banque, et le vendeur le sait.'],
+          },
+        ],
+      },
+      {
+        id: 'p3',
+        title: 'Ciblage et chasse',
+        window: { start: addDays(c.start, 14), end: addDays(T, -S.offerAccepted) },
+        goal: 'Devenir l’acheteur qui connaît le mieux 3 quartiers et qui répond le plus vite.',
+        intro: [
+          'Le marché du T2 autour des gares se gagne à la connaissance du terrain et à la vitesse. Un acheteur qui a visité 15 biens dans le même quartier sait en 10 minutes si un prix est bon ; celui qui disperse ses recherches sur 10 communes ne le sait jamais.',
+          'Cette phase dure jusqu’à l’offre acceptée et repose sur trois routines : des alertes lues chaque matin, des visites menées avec la même méthode, et un registre où chaque bien est noté à froid. Vous pouvez la commencer pendant que la banque étudie votre budget : repérez et visitez, mais ne faites aucune offre avant d’avoir l’attestation de financement.',
+        ],
+        steps: [
+          {
+            id: 'gares-prioritaires',
+            title: 'Choisir 3 gares prioritaires et 2 de repli',
+            kind: 'must',
+            due: addDays(c.start, 14),
+            why: 'Concentrer vos visites sur 3 secteurs vous apprend les prix rue par rue en quelques semaines : vous reconnaîtrez une bonne affaire en 10 minutes.',
+            details: [
+              'Le score des gares sert à trier, pas à décider : seul le trajet réel, fait à l’heure où vous le ferez tous les jours, dit si une gare vous convient.',
+              'Les fourchettes Q1–Q3 encadrent la moitié centrale des ventes DVF de T2 autour de la gare. Un bien sous le premier quartile mérite un appel immédiat, mais aussi une explication (travaux, étage, DPE, copropriété).',
+            ],
+            actions: [
+              ...c.primaryStations.map((o, i) => `Priorité ${i + 1} : ${stationLine(o)}.`),
+              ...c.backupStations.map((o) => `Repli : ${stationLine(o)}.`),
+              'Faire le trajet porte-à-porte jusqu’au travail un jour de semaine à 8 h 15 depuis chaque gare.',
+              'Lire la note de vigilance de chaque gare sur la carte (bruit aérien, inondation, marché étroit).',
+            ],
+            proof: 'Les 3 gares marquées dans vos favoris de recherche.',
+            pitfalls: ['Disperser les visites sur 10 communes : vous ne saurez jamais si un prix est bon.'],
+          },
+          {
+            id: 'alertes',
+            title: 'Alertes quotidiennes sur tous les portails',
+            kind: 'must',
+            due: addDays(c.start, 14),
+            why: 'Les annonces au juste prix partent en 48 heures. Être le premier à appeler vaut une négociation.',
+            details: [
+              'Une alerte ne sert que si elle est lue : fixez une heure chaque matin, traitez les nouvelles annonces avant toute autre chose et appelez pour celles qui passent vos critères. Un agent rappelle d’abord l’acheteur qui a déjà son attestation de financement.',
+            ],
+            actions: [
+              `Onglet Rechercher : ouvrir les recherches préréglées (T2, budget ${fmtEur(R.maxPrice)}, au moins ${fmtM2(c.profile.min_surface_m2)}) sur SeLoger, SeLoger Neuf, Bien’ici et Logic-Immo Neuf, et créer une alerte e-mail sur chacune.`,
+              'Laisser l’extension Chrome sur ON : chaque annonce consultée est scorée automatiquement.',
+              'Routine : 10 minutes chaque matin, et appel dans l’heure pour toute annonce sous le 1er quartile DVF de la gare.',
+            ],
+            proof: '4 alertes actives.',
+            pitfalls: [],
+            tab: 'search',
+          },
+          {
+            id: 'protocole-visite',
+            title: 'Appliquer le protocole de visite',
+            kind: 'must',
+            due: addDays(c.start, 21),
+            why: 'Une visite de 20 minutes sans méthode rate les défauts qui coûtent cher.',
+            details: [
+              'Dans l’ancien en copropriété (loi Carrez) : si la surface réelle est inférieure de plus de 5 % à celle indiquée dans l’acte, vous pouvez demander une baisse de prix proportionnelle dans l’année qui suit la signature. Mesurer dès la visite évite la surprise et donne un argument de négociation.',
+              'DPE : depuis le 1er janvier 2025, un logement classé G ne peut plus être proposé à la location comme logement décent, et les logements F suivront en 2028. Cela ne vous empêche pas d’y habiter, mais pèse sur le prix et sur la revente.',
+            ],
+            actions: [
+              'Mesurer vous-même la surface au télémètre laser et la comparer à la surface Carrez annoncée.',
+              'Bruit : visiter en semaine en fin de journée, fenêtres fermées puis ouvertes.',
+              'Humidité : traces au plafond, odeurs, moisissures derrière les meubles, ventilation présente et fonctionnelle.',
+              'Électricité (tableau, différentiel 30 mA), eau chaude (âge du ballon ou de la chaudière), fenêtres (double vitrage).',
+              'DPE : lettre, date et cohérence avec le chauffage réel ; montant des charges et de la taxe foncière.',
+              'Parties communes : état de la cage d’escalier, de la toiture visible, de la façade.',
+            ],
+            proof: 'Fiche de visite remplie dans les notes de l’annonce.',
+            pitfalls: ['Visiter un samedi ensoleillé seulement.'],
+            tab: 'listings',
+          },
+          {
+            id: 'neuf-programmes',
+            title: 'Se positionner sur les programmes neufs, TVA 5,5 % et BRS',
+            kind: 'must',
+            routes: ['neuf', 'brs'],
+            parallelToo: true,
+            due: addDays(c.start, 30),
+            why: 'Les meilleurs lots partent avant même la publication en ligne, auprès des inscrits.',
+            details: [
+              'TVA à 5,5 % : réservée à la résidence principale d’un ménage sous plafonds de ressources, pour un logement situé dans un quartier prioritaire de la politique de la ville ou dans le périmètre prévu autour, ou vendu en BRS. Le promoteur connaît la situation de son programme : exigez qu’il l’écrive.',
+              'BRS : vous achetez les droits sur le logement à un prix encadré, l’organisme de foncier solidaire garde le terrain et vous facture une redevance mensuelle. Les ressources sont plafonnées et la revente se fait à un prix encadré, à un ménage lui aussi sous plafonds.',
+            ],
+            actions: [
+              'Lister les programmes à moins de 10 minutes à pied de vos gares cibles (SeLoger Neuf, sites des promoteurs).',
+              'TVA 5,5 % : exiger du promoteur la confirmation écrite que l’adresse est éligible (quartier prioritaire ou proximité) et vos plafonds de ressources.',
+              'BRS : s’inscrire auprès des organismes de foncier solidaire d’Île-de-France et des services habitat des mairies ciblées ; demander les prochaines commercialisations.',
+              'Pour chaque programme : prix par lot, date de livraison contractuelle, garantie financière d’achèvement, frais de notaire réduits, place de parking incluse ou non.',
+            ],
+            proof: 'Inscriptions confirmées par écrit.',
+            pitfalls: ['Croire la plaquette : seuls la notice descriptive et le plan du lot engagent le promoteur.'],
+          },
+          {
+            id: 'registre-visites',
+            title: 'Tenir le registre des biens vus',
+            kind: 'must',
+            due: addDays(T, -(S.offerAccepted + 10)),
+            why: 'Comparer à froid évite les achats sur un coup de cœur.',
+            details: [
+              'Le registre devient votre référence de prix personnelle : après une dizaine de visites, vous savez ce que valent une cuisine refaite, un 4e sans ascenseur ou un DPE E dans vos quartiers. C’est aussi ce qui permet de justifier une offre basse auprès d’un agent.',
+            ],
+            actions: [
+              `Statut de chaque annonce à jour dans l’onglet Annonces (${c.visited} visitée${c.visited > 1 ? 's' : ''}, ${c.favourites} favori${c.favourites > 1 ? 's' : ''} à ce jour).`,
+              'Noter après chaque visite : points forts, défauts, travaux estimés, prix maximal que vous paieriez.',
+            ],
+            proof: 'Au moins 10 biens visités et notés avant la première offre.',
+            pitfalls: [],
+            tab: 'listings',
+          },
+          {
+            id: 'docs-copro',
+            title: 'Exiger les documents de copropriété AVANT l’offre',
+            kind: 'bold',
+            routes: ['ancien'],
+            parallelToo: true,
+            due: addDays(T, -(S.offerAccepted + 6)),
+            why: 'Les gros travaux votés ou à venir changent le vrai prix du bien de plusieurs milliers d’euros.',
+            details: [
+              'Ces documents devront de toute façon être annexés à la promesse de vente (procès-verbaux des assemblées des 3 dernières années, charges, fiche synthétique, fonds de travaux, plan pluriannuel s’il existe) : les obtenir avant l’offre vous permet d’en tenir compte dans le prix, au lieu de les découvrir à la signature.',
+              'Un fonds de travaux faible face à un plan pluriannuel chargé annonce des appels de fonds : chiffrez votre quote-part (en tantièmes) et retirez-la de votre prix plafond.',
+            ],
+            actions: [
+              'Demander les 3 derniers procès-verbaux d’assemblée générale, le budget et les charges annuelles, le carnet d’entretien.',
+              'Demander le projet de plan pluriannuel de travaux (ou le diagnostic technique global) et le montant du fonds de travaux.',
+              'Vérifier l’immatriculation au registre national des copropriétés.',
+              'Signaux d’alarme : ravalement ou toiture à voter, impayés importants, procédure contre la copropriété, syndic qui change souvent.',
+            ],
+            proof: 'Documents reçus et lus pour chaque bien sur lequel vous faites une offre.',
+            pitfalls: ['Découvrir un ravalement de 8 000 € dans le PV d’AG remis le jour du compromis.'],
+            links: [{ label: 'Registre des copropriétés', url: 'https://www.registre-coproprietes.gouv.fr/' }],
+          },
+        ],
+      },
+      {
+        id: 'p4',
+        title: 'Offre et négociation',
+        window: { start: addDays(T, -(S.offerAccepted + 20)), end: addDays(T, -S.offerAccepted) },
+        goal: 'Acheter au bon prix, avec des faits, sans dépasser votre plafond.',
+        intro: [
+          'Une offre d’achat écrite et acceptée vous engage, vous et le vendeur, sur le prix. Vous gardez le délai de rétractation de 10 jours qui suivra l’avant-contrat, mais revenir sur une offre acceptée crée des conflits : n’en faites que pour un bien que vous achèteriez vraiment à ce prix.',
+          'Dans le neuf et en BRS, la négociation porte moins sur le prix affiché que sur le lot, les frais et les options. Dans tous les cas, votre prix plafond se fixe avant la visite décisive, au calme, avec le plan de financement sous les yeux.',
+        ],
+        steps: [
+          {
+            id: 'prix-plafond',
+            title: 'Calculer votre prix plafond avant la contre-visite',
+            kind: 'must',
+            due: addDays(T, -(S.offerAccepted + 5)),
+            why: 'Le prix maximal se décide au calme, pas devant le vendeur.',
+            details: [
+              'Le prix plafond n’est pas le budget maximal de la banque : c’est le prix au-delà duquel ce bien précis cesse d’être une bonne affaire pour vous, travaux, charges et taxe foncière compris. Il peut être bien inférieur à votre budget.',
+            ],
+            actions: [
+              'Onglet Annonces : ouvrir le plan de financement du bien (taux d’endettement, reste à vivre, mensualité tout compris).',
+              'Comparer le prix au m² aux ventes DVF de la gare : médiane, 1er et 3e quartiles.',
+              'Fixer trois prix : offre d’ouverture, prix cible, prix plafond au-delà duquel vous partez.',
+            ],
+            proof: 'Les trois prix notés dans l’annonce.',
+            pitfalls: ['Oublier les travaux et la hausse de charges dans le prix plafond.'],
+            tab: 'listings',
+          },
+          {
+            id: 'negocier-faits',
+            title: 'Négocier avec des faits écrits',
+            kind: 'bold',
+            routes: ['ancien'],
+            parallelToo: true,
+            due: addDays(T, -(S.offerAccepted + 2)),
+            why: 'Une baisse demandée avec des preuves s’obtient ; une baisse demandée « parce que » se refuse.',
+            details: [
+              'Les ventes DVF publiées par l’État sont des prix réellement payés, pas des prix affichés. Comparez-vous à des ventes récentes de la même rue ou de la même résidence, à surface et étage proches.',
+            ],
+            actions: [
+              'Joindre les ventes DVF comparables (même rue ou même résidence) depuis app.dvf.etalab.gouv.fr.',
+              'DPE F ou G : joindre un devis de travaux pour gagner une classe et le déduire du prix.',
+              'Signaler les travaux votés ou annoncés, la durée de mise en vente, les défauts relevés.',
+              'Joindre l’attestation de financement : vous êtes l’acheteur sans risque.',
+            ],
+            proof: 'Offre écrite argumentée.',
+            pitfalls: ['Annoncer son budget maximal à l’agent immobilier.'],
+            links: [{ label: 'Ventes DVF (Etalab)', url: 'https://app.dvf.etalab.gouv.fr/' }],
+          },
+          {
+            id: 'offre-ecrite',
+            title: 'Faire une offre d’achat écrite et encadrée',
+            kind: 'must',
+            routes: ['ancien'],
+            parallelToo: true,
+            due: addDays(T, -S.offerAccepted),
+            why: 'Une offre acceptée engage les deux parties sur le prix : elle se prépare.',
+            details: [
+              'Aucune somme ne peut vous être demandée avec une offre d’achat : un engagement d’acheter accompagné d’un versement est nul (article 1589-1 du Code civil). Le dépôt de garantie ne se verse qu’à l’avant-contrat, au séquestre du notaire.',
+            ],
+            actions: [
+              'Indiquer le prix, une validité courte (5 à 7 jours), la condition d’obtention du prêt et la date souhaitée de signature.',
+              'Joindre l’attestation de financement de moins de 3 mois.',
+              'N’envoyer une offre que pour un bien que vous achèteriez vraiment à ce prix.',
+            ],
+            proof: 'Offre signée par le vendeur.',
+            pitfalls: [],
+          },
+          {
+            id: 'reservation-choix',
+            title: 'Choisir le lot et négocier avec le promoteur',
+            kind: 'must',
+            routes: ['neuf', 'brs'],
+            tab: 'vefa',
+            due: addDays(T, -S.offerAccepted),
+            why: 'Dans le neuf, la négociation porte sur le lot, les frais et les options plus que sur le prix affiché.',
+            details: [
+              'Un promoteur accepte plus facilement des frais de notaire offerts, une remise sur la place de parking ou des options qu’une baisse du prix affiché, qui servirait de référence aux autres acheteurs du programme. En fin de commercialisation, les derniers lots se négocient davantage.',
+            ],
+            actions: [
+              'Comparer 3 lots : étage, orientation, vis-à-vis, nuisances du chantier voisin.',
+              'Négocier les frais de notaire offerts, une place de parking, des options (cuisine, revêtements) ou la prise en charge des intérêts intercalaires par le promoteur, à demander comme geste commercial.',
+              'Vérifier que le prix entre dans votre enveloppe, frais et intérêts intercalaires compris : saisissez le prix et la date de livraison du lot dans le simulateur « Achat sur plan ».',
+            ],
+            proof: 'Proposition écrite du promoteur.',
+            pitfalls: ['Choisir un lot au rez-de-chaussée sur rue sans l’avoir vu à l’échelle du quartier.'],
+          },
+        ],
+      },
+      {
+        id: 'p5',
+        title: 'Avant-contrat',
+        window: { start: addDays(T, -S.offerAccepted), end: addDays(T, -(S.preContract - 10)) },
+        goal: 'Un avant-contrat qui vous protège si le prêt ou le bien pose problème.',
+        intro: [
+          'L’avant-contrat (compromis ou promesse dans l’ancien, contrat de réservation dans le neuf et en BRS) est le document qui vous protège. Ce qui n’y est pas écrit ne vous protège pas : condition de prêt chiffrée, montant et sort du dépôt de garantie, date de signature.',
+          'Vous disposez ensuite de 10 jours pour vous rétracter sans motif ni frais, à compter du lendemain de la première présentation de la lettre recommandée qui vous le notifie (ou de sa remise en main propre). Dès la signature, l’horloge du prêt démarre aussi : la condition suspensive vous laisse au moins un mois, le minimum légal, pour obtenir l’offre de prêt. Demandez 60 jours : c’est le temps de déposer les demandes, de mettre les banques en concurrence et d’intégrer les aides (chapitre suivant, « Financement »).',
+        ],
+        steps: [
+          {
+            id: 'notaire',
+            title: 'Choisir votre propre notaire',
+            kind: 'bold',
+            due: addDays(T, -(S.preContract + 8)),
+            why: 'Sans surcoût : les deux notaires se partagent les émoluments. Le vôtre défend vos intérêts et relit l’avant-contrat.',
+            details: [
+              'Les émoluments des notaires sont fixés par un tarif réglementé : en avoir deux ne coûte pas plus cher à l’acheteur. Le vôtre vérifie l’avant-contrat avant que vous le signiez, suit les pièces d’urbanisme et de copropriété, et coordonne la date de signature avec votre banque.',
+            ],
+            actions: ['Désigner votre notaire dès l’offre acceptée et lui transmettre l’offre et les documents reçus.'],
+            proof: 'Coordonnées du notaire transmises au vendeur ou au promoteur.',
+            pitfalls: [],
+          },
+          {
+            id: 'conditions-suspensives',
+            title: 'Verrouiller les conditions suspensives',
+            kind: 'must',
+            routes: ['ancien'],
+            parallelToo: true,
+            due: addDays(T, -S.preContract),
+            why: 'C’est votre assurance de récupérer le dépôt de garantie si la banque refuse.',
+            details: [
+              'Le Code de la consommation impose qu’un achat financé par un prêt soit conclu sous la condition suspensive de son obtention, pour au moins un mois. Si le prêt est refusé alors que vous avez demandé un prêt conforme à la clause, l’avant-contrat tombe et le dépôt de garantie vous est rendu.',
+              'Si plusieurs prêts financent l’achat, le refus de l’un d’eux, s’il représente au moins 10 % du capital emprunté, vous dégage aussi des autres prêts déjà accordés.',
+            ],
+            actions: [
+              `Condition de prêt : montant maximal ${fmtEur(c.routes.ancien.borrowed || R.borrowed)}, taux maximal égal au taux de votre accord de principe, actualisé au jour de la signature, + 0,30 point, durée ${c.years} ans, délai d’obtention de ${S.loanConditionDays} jours (minimum légal : 1 mois ; l’usage va de 45 à 60 jours).`,
+              'Si la clause fixe un délai pour déposer les demandes de prêt, vérifier qu’il vous laisse au moins 10 jours : votre dossier est déjà prêt, il n’y manque que l’avant-contrat.',
+              'Viser des prêts « auprès de tout établissement de crédit » sans nommer une banque : vous restez libre d’en changer jusqu’à l’offre.',
+              'Citer explicitement le PTZ et le prêt Action Logement si votre plan en dépend.',
+              'Dépôt de garantie : aucun plafond légal dans l’ancien (usage : 5 à 10 %) ; négocier 5 % au plus, versé au séquestre du notaire, jamais au vendeur.',
+              'Délai de rétractation : 10 jours à compter du lendemain de la première présentation de la lettre recommandée qui vous notifie l’avant-contrat (ou de sa remise en main propre).',
+            ],
+            proof: 'Avant-contrat relu par votre notaire.',
+            pitfalls: ['Demander un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas et le vendeur pourrait garder le dépôt.'],
+          },
+          {
+            id: 'contrat-reservation',
+            title: 'Contrat de réservation : les contrôles du neuf et du BRS',
+            kind: 'must',
+            routes: ['neuf', 'brs'],
+            tab: 'vefa',
+            due: addDays(T, -S.preContract),
+            why: 'Le contrat de réservation fixe le prix, la date de livraison et ce que vous recevrez.',
+            details: [
+              'Le dépôt de garantie est versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Vous disposez de 10 jours pour vous rétracter après la remise du contrat, sans motif ni pénalité.',
+              'Le dépôt vous est rendu sans retenue notamment si le prêt prévu au contrat est refusé, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de sa valeur par rapport à ce qui était prévu. La restitution doit intervenir dans les 3 mois de votre demande.',
+              'Pendant le chantier, vous ne remboursez pas encore le crédit : la banque verse les fonds au promoteur à chaque appel, et vous payez seulement des intérêts intercalaires sur les sommes déjà versées, plus l’assurance emprunteur. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence, après la livraison. Tant que vous êtes locataire, ils s’ajoutent à votre loyer. Ils ne sont pas compris dans le TAEG de l’offre (service-public.fr) : chiffrez-les à part avec le simulateur.',
+            ],
+            actions: [
+              'Dépôt de garantie légal : au plus 5 % du prix si l’acte de vente est signé dans l’année, 2 % s’il l’est entre 1 et 2 ans, rien au-delà.',
+              'Notice descriptive et plan du lot annexés ; surface habitable ; parking inclus ou non.',
+              'Date de livraison ferme ; clause pénale fixant les pénalités de retard (sans elle, aucune pénalité n’est due d’office) ; liste des causes légitimes de report.',
+              'Garantie financière d’achèvement mentionnée.',
+              'Appels de fonds plafonnés : 35 % aux fondations, 70 % hors d’eau, 95 % à l’achèvement, solde à la livraison.',
+              'Chiffrer avec le simulateur « Achat sur plan » ce que vous paierez jusqu’aux clés : intérêts intercalaires, assurance et loyer, mois par mois.',
+              'Faire écrire au contrat les prêts prévus (montants, durée, taux maximal), comme pour une condition suspensive : la demande de prêt suit aussitôt (chapitre « Financement »).',
+              'BRS : agrément de l’organisme de foncier solidaire, plafonds de ressources, montant de la redevance et formule de revente.',
+            ],
+            proof: 'Contrat de réservation relu par votre notaire.',
+            pitfalls: ['Signer sans notice descriptive détaillée.'],
+            links: [
+              { label: 'Contrat de réservation en VEFA (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F2963' },
+              { label: 'Acheter sur plan (ANIL)', url: 'https://www.anil.org/votre-besoin/acheter/types-dachat/achat-sur-plan/' },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'p6',
+        title: 'Financement',
+        window: { start: addDays(T, -S.preContract), end: c.loanOfferIssued },
+        goal: 'La meilleure offre de prêt, aides et assurance comprises, avant la fin de la condition suspensive.',
+        intro: [
+          'L’avant-contrat signé est la pièce qui manquait : les banques peuvent maintenant étudier votre projet réel (prix, bien, plan de financement) et s’engager. Le délai de la condition suspensive court depuis la signature de l’avant-contrat, sans attendre la fin de la rétractation : tout ce chapitre doit tenir dedans. D’où la règle : déposer toutes les demandes la même semaine.',
+          'C’est aussi maintenant que se jouent les aides et l’assurance : le PTZ et le prêt Action Logement doivent figurer dans le plan de financement, et l’assurance déléguée être validée, avant que la banque n’émette son offre. Les ajouter après obligerait à faire réémettre l’offre et retarderait la signature.',
+        ],
+        steps: [
+          {
+            id: 'dossier-pret',
+            title: 'Déposer les demandes de prêt avec l’avant-contrat, vite et avec preuve',
+            kind: 'must',
+            due: addDays(T, -S.loanFiled),
+            why: 'En cas de refus, c’est la preuve d’une demande rapide et conforme à la clause qui vous permet de récupérer le dépôt de garantie.',
+            details: [
+              'L’avant-contrat est une pièce obligatoire de la demande de prêt : c’est pourquoi la demande proprement dite se fait maintenant, et non avant la recherche. Votre dossier est prêt depuis la phase Fondations ; il n’y manquait que l’avant-contrat signé.',
+              'La Cour de cassation a jugé (3e chambre civile, 12 février 2014) qu’une clause imposant de déposer la demande de prêt dans les 10 jours de l’avant-contrat ajoute aux exigences légales, et qu’une demande adressée à un courtier vaut demande de prêt. Ne jouez pas pour autant avec les délais : un dépôt rapide et prouvé reste votre meilleure protection.',
+            ],
+            actions: [
+              `Envoyer le même dossier, avec l’avant-contrat signé, à ${ref}, à deux autres banques et à un courtier, la même semaine : des propositions faites au même moment, sur les mêmes chiffres, sont comparables.`,
+              'Demander exactement le prêt décrit dans la condition suspensive : montant au plus égal, même durée, taux au plus égal au taux maximal.',
+              ...(offPlan
+                ? [
+                    'Achat sur plan : demander que l’apport paie les premiers appels de fonds, puis le PTZ avant le prêt principal, et le faire écrire dans l’offre.',
+                    'Achat sur plan : différé total (intérêts ajoutés au capital) seulement si le loyer et les intérêts intercalaires cumulés dépassent votre budget, car il coûte plus cher au total.',
+                  ]
+                : []),
+              'Garder la preuve de chaque dépôt (e-mail ou courrier daté) et chaque réponse écrite, accord comme refus.',
+            ],
+            proof: 'Accusés de réception datés des banques et du courtier.',
+            pitfalls: [
+              'Attendre la fin du délai de rétractation pour déposer : le délai de la condition suspensive court déjà depuis la signature.',
+              'Demander un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas et le vendeur pourrait garder le dépôt.',
+            ],
+            tab: 'banks',
+          },
+          ...(alEligible
+            ? [
+                {
+                  id: 'action-logement',
+                  title: 'Déposer la demande de prêt Action Logement avec l’avant-contrat',
+                  kind: 'must',
+                  due: addDays(T, -S.loanFiled),
+                  why: `Jusqu’à 30 000 € à 1 % en zone A, cumulable avec le PTZ : il remplace la partie la plus chère du prêt principal. ${R.actionLogement > 0 ? `Votre plan en piste ${R.label} en intègre ${fmtEur(R.actionLogement)}.` : P && P.actionLogement > 0 ? `Votre piste parallèle ${P.label} en intègre ${fmtEur(P.actionLogement)} ; votre piste ${R.label} n’en intègre pas.` : 'Votre plan actuel n’en intègre pas : vérifiez si votre projet y ouvre droit.'}`,
+                  details: [
+                    'Le prêt Action Logement est accordé par Action Logement, pas par la banque, mais il entre dans le plan de financement et dans le calcul d’endettement de la banque principale : son accord doit arriver avant que la banque n’émette son offre.',
+                    'La demande se fait en ligne et se complète avec l’avant-contrat (compromis ou contrat de réservation) et le plan de financement. Action Logement demande à recevoir le dossier complet plusieurs semaines avant la signature chez le notaire (30 jours ouvrés selon sa page de présentation) : déposez-le dans la semaine de l’avant-contrat et vérifiez le délai en vigueur sur votre espace.',
+                    'Ses conditions (montant, taux, entreprises éligibles, plafonds de ressources) sont fixées par Action Logement et peuvent évoluer : vérifiez-les sur votre espace le jour de la demande.',
+                  ],
+                  actions: [
+                    'Déposer la demande sur votre espace Action Logement dans la semaine qui suit la signature de l’avant-contrat, avec l’avant-contrat, l’attestation employeur et le plan de financement.',
+                    'Vérifier chaque pièce avant l’envoi : une fois le dossier transmis, il ne peut plus être modifié en ligne.',
+                    'Transmettre l’accord écrit à la banque dès réception, avant l’émission de son offre.',
+                  ],
+                  proof: 'Accord écrit d’Action Logement, transmis à la banque.',
+                  pitfalls: ['Attendre l’accord de la banque pour déposer : la réponse d’Action Logement arriverait après l’offre de prêt, qu’il faudrait faire réémettre.'],
+                  links: [{ label: 'Prêt accession — Action Logement', url: 'https://www.actionlogement.fr/le-pret-accession' }],
+                },
+              ]
+            : []),
+          {
             id: 'concurrence-banques',
             title: 'Mettre La Banque Postale en concurrence : 2 banques + 1 courtier',
             kind: 'bold',
-            due: addDays(c.start, 40),
+            due: addDays(T, -S.bankProposals),
             why: c.saving10bp > 0 ? `Chaque 0,10 point vaut ${fmtEur(c.saving10bp)} d’intérêts sur votre prêt principal.` : 'Une offre concurrente écrite est le seul levier qui fait baisser un taux.',
             details: [
               'Les conditions publiques diffèrent nettement d’un réseau à l’autre : frais de dossier de 1 % du prêt avec un minimum de 400 € au CIC, 500 € à La Banque Postale et 850 € chez LCL ; prêts jeunes à taux zéro à la Caisse d’Épargne Île-de-France et à la Banque Populaire ; garantie Crédit Logement (en partie restituée en fin de prêt) ou caution propre au réseau. L’onglet Banques résume ces différences, sources officielles à l’appui.',
@@ -743,83 +1196,49 @@
               'Faire jouer la concurrence ne vous engage à rien : une demande de prêt n’est pas un contrat, et refuser une offre de prêt ne coûte rien (ni la banque ni un intermédiaire ne peut alors vous demander de frais d’étude).',
             ],
             actions: [
-              'Envoyer le même dossier PDF à deux autres banques et à un courtier, la même semaine.',
+              'Relancer chaque banque une semaine après le dépôt : comptez 2 à 3 semaines pour obtenir une réponse écrite.',
               'Partir de l’annuaire de l’onglet Banques : pour chaque réseau, ce que disent ses grilles officielles, les questions à poser et une offre type à pré-remplir.',
               ...(c.usesPtz && under36
-                ? ['Moins de 36 ans avec PTZ : demander les prêts jeunes à taux zéro — Primo Jeunes de la Caisse d’Épargne Île-de-France (jusqu’à 20 000 €, annoncé jusqu’au 31/12/2026) et PTZ+X de la Banque Populaire (jusqu’à 25 000 €, sans date de fin publiée).']
+                ? [`Moins de 36 ans avec PTZ : demander les prêts jeunes à taux zéro — Primo Jeunes de la Caisse d’Épargne Île-de-France (jusqu’à 20 000 €, annoncé jusqu’au 31/12/2026${addDays(T, -S.loanFiled) > IDF_FIRST_BUYER_OFFERS_END ? ' : demandez s’il a été reconduit' : ''}) et PTZ+X de la Banque Populaire (jusqu’à 25 000 €, sans date de fin publiée).`]
                 : []),
               'Saisir chaque proposition écrite dans l’onglet Banques : il calcule le coût réel (frais de changement compris), le verdict et le taux exact à obtenir de La Banque Postale pour égaler la meilleure offre.',
               'Suivre ensuite le chapitre « Changer de banque ? » : décision, négociation, puis changement seulement s’il vaut l’effort.',
             ],
             proof: 'Au moins 2 propositions écrites saisies dans l’onglet Banques.',
-            pitfalls: ['Accepter une domiciliation des revenus ou des produits annexes sans les chiffrer.'],
+            pitfalls: ['Accepter une domiciliation des revenus ou des produits annexes sans les chiffrer.', 'Comparer des propositions sur le taux nominal au lieu du coût total.'],
             tab: 'banks',
           },
           {
-            id: 'action-logement',
-            title: alEligible ? 'Demander le prêt Action Logement (30 000 € à 1 %)' : 'Vérifier l’accès au prêt Action Logement',
-            kind: alEligible ? 'must' : 'check',
-            due: addDays(c.start, 45),
-            why: alEligible
-              ? `Jusqu’à 30 000 € à 1 % en zone A, cumulable avec le PTZ : il remplace la partie la plus chère du prêt principal. ${R.actionLogement > 0 ? `Votre plan en piste ${R.label} en intègre ${fmtEur(R.actionLogement)}.` : P && P.actionLogement > 0 ? `Votre piste parallèle ${P.label} en intègre ${fmtEur(P.actionLogement)} ; votre piste ${R.label} n’en intègre pas.` : 'Votre plan actuel n’en intègre pas : vérifiez si votre projet y ouvre droit.'}`
-              : 'Le prêt est réservé aux salariés du secteur privé (entreprise de 10 salariés ou plus) : vérifiez si votre situation a changé.',
-            details: [
-              'Le prêt Action Logement est accordé par Action Logement, pas par la banque, mais il entre dans le plan de financement et dans le calcul d’endettement de la banque principale. D’où l’importance de le demander avant que la banque n’émette son offre.',
-              'Ses conditions (montant, taux, entreprises éligibles, plafonds de ressources) sont fixées par Action Logement et peuvent évoluer : vérifiez-les sur votre espace le jour de la demande.',
-            ],
-            actions: [
-              'Créer votre espace sur actionlogement.fr et vérifier l’éligibilité de votre projet : neuf, PSLA et BRS sont couverts, l’ancien a des conditions propres.',
-              'Obtenir l’attestation employeur et vérifier les plafonds de ressources.',
-              'Déposer la demande AVANT l’émission de l’offre de prêt : la banque doit l’intégrer au plan de financement.',
-            ],
-            proof: 'Accord écrit d’Action Logement.',
-            pitfalls: ['Le déposer après l’offre bancaire : il faudrait refaire tout le plan de financement.'],
-            links: [{ label: 'Prêt accession — Action Logement', url: 'https://www.actionlogement.fr/le-pret-accession' }],
-          },
-          {
             id: 'assurance-delegation',
-            title: 'Faire chiffrer une délégation d’assurance emprunteur',
+            title: 'Faire valider une assurance emprunteur déléguée avant l’offre',
             kind: 'bold',
-            due: addDays(c.start, 45),
+            due: addDays(T, -S.delegation),
             why: c.insuranceSaving > 0 ? `Écart de taux dans votre profil : au moins ${fmtEur(c.insuranceSaving)} d’économie sur la durée du prêt.` : 'L’assurance représente souvent le deuxième coût du crédit après les intérêts.',
             details: [
               'La banque peut exiger une assurance emprunteur, mais pas vous imposer la sienne : un contrat d’un autre assureur doit être accepté s’il offre des garanties équivalentes à ses critères, listés dans sa fiche standardisée d’information. Un refus doit être motivé par écrit.',
               'Comparez le coût total sur la durée, à quotité égale, et regardez comment la cotisation est calculée : sur le capital initial (montant fixe) ou sur le capital restant dû (montant qui baisse avec le temps).',
             ],
             actions: [
-              'Demander deux devis d’assurance individuelle, à garanties équivalentes à celles exigées par la banque (fiche standardisée d’information).',
+              'Repartir de la fiche standardisée d’information de la banque retenue : elle liste ses critères d’équivalence.',
+              'Faire établir au moins deux propositions d’assurance individuelle à ces critères, au montant et à la durée exacts du prêt demandé.',
               'Loi Lemoine : pas de questionnaire de santé si votre part assurée est inférieure ou égale à 200 000 € et que le prêt se termine avant vos 60 ans.',
-              'La banque doit répondre sous 10 jours ouvrés et ne peut pas modifier le taux du prêt en échange.',
+              'Déposer la demande auprès de la banque avant l’émission de l’offre : elle doit répondre sous 10 jours ouvrés, motiver un refus, et ne peut pas modifier le taux du prêt en échange.',
             ],
             proof: 'Attestation d’équivalence de garanties acceptée par la banque.',
-            pitfalls: ['Comparer des quotités différentes : à deux emprunteurs, comparez à quotité identique.'],
-          },
-          {
-            id: 'attestation-financement',
-            title: 'Obtenir une attestation de financement',
-            kind: 'bold',
-            due: addDays(c.start, 45),
-            why: 'C’est la pièce qui transforme une offre d’achat en offre crédible.',
-            details: [
-              'Une attestation de financement n’est pas une offre de prêt : elle indique que la banque a étudié votre situation et qu’elle est disposée à financer un achat jusqu’à un certain montant, sous réserve du bien. Elle rassure le vendeur et vous place devant un acheteur qui n’a encore vu aucune banque.',
-              'Quand c’est possible, faites-la établir au montant de chaque offre plutôt qu’à votre plafond : vous ne révélez pas jusqu’où vous pouvez monter.',
+            pitfalls: [
+              'Comparer des quotités différentes : à deux emprunteurs, comparez à quotité identique.',
+              'Faire valider la délégation après l’émission de l’offre : l’offre devra être modifiée, ce qui retarde la signature.',
             ],
-            actions: [
-              `Montant à faire attester : ${fmtEur(R.maxPrice)} (piste ${R.label})${P ? ` et ${fmtEur(P.maxPrice)} (piste ${P.label})` : ''}.`,
-              'La renouveler tous les 3 mois tant que vous cherchez.',
-            ],
-            proof: 'Attestation datée de moins de 3 mois.',
-            pitfalls: [],
           },
         ],
       },
       {
-        id: 'p2-banque',
+        id: 'p6-banque',
         title: 'Changer de banque ?',
-        window: { start: addDays(c.start, 30), end: switching ? addDays(T, -10) : addDays(c.start, 50) },
+        window: { start: addDays(T, -S.bankProposals), end: switching ? addDays(T, -10) : addDays(T, -S.bankNegotiation) },
         goal: 'Décider avec des chiffres, négocier d’abord, et changer sans perdre ni temps ni aide si cela vaut l’effort.',
         intro: [
-          `Rester à ${ref} n’est pas une obligation : n’importe quelle banque peut financer votre achat, et aucune ne peut vous imposer d’y transférer vos revenus sans contrepartie écrite. Ce chapitre vous aide à trancher, puis, si le changement vaut l’effort, à le mener en parallèle des autres phases, au rythme de votre achat.`,
+          `Rester à ${ref} n’est pas une obligation : n’importe quelle banque peut financer votre achat, et aucune ne peut vous imposer d’y transférer vos revenus sans contrepartie écrite. Ce chapitre se joue après l’avant-contrat, pendant le délai de la condition suspensive : c’est quand les banques font des propositions écrites sur votre projet réel que vous pouvez comparer, négocier, puis changer si le gain le justifie.`,
           'Le bon critère n’est pas le taux affiché mais le coût réel sur la durée pendant laquelle vous garderez le bien : intérêts, assurance, garantie (nette de ce qui est restitué), frais de dossier, frais de compte et indemnités de remboursement anticipé à la revente. L’onglet Banques fait ce calcul au centime pour chaque offre écrite.',
           bankVerdictIntro(B),
         ],
@@ -828,7 +1247,7 @@
             id: 'banque-decision',
             title: 'Trancher : rester, négocier ou changer de banque',
             kind: 'must',
-            due: addDays(c.start, 45),
+            due: addDays(T, -S.bankDecision),
             why: decisionWhy,
             details: [
               'Le seuil retenu par l’application est de 0,5 % du capital emprunté, avec un minimum de 1 000 € : en dessous, le temps passé, la nouvelle garantie, l’ouverture d’un compte et le risque de retarder la vente pèsent plus lourd que le gain. Ce n’est pas une règle légale mais une marge de prudence : un gain plus faible peut valoir le changement si l’offre est aussi plus souple.',
@@ -851,7 +1270,7 @@
             id: 'banque-negocier',
             title: `Faire s’aligner ${ref} avec l’offre écrite`,
             kind: 'bold',
-            due: addDays(c.start, 50),
+            due: addDays(T, -S.bankNegotiation),
             why: negotiable
               ? `Le comparateur calcule le taux exact à obtenir : ${fmtPct(B.breakEven)} au plus chez ${ref}, à conditions identiques, pour égaler ${best}.`
               : 'Une offre concurrente écrite est l’argument le plus efficace pour obtenir un meilleur taux ou des frais réduits, même si vous ne comptez pas changer.',
@@ -877,41 +1296,41 @@
           },
           sw({
             id: 'banque-accord-nouvelle',
-            title: `Obtenir l’accord écrit de ${best}`,
+            title: `Retenir ${best} et obtenir son accord écrit sur le montage exact`,
             kind: 'must',
-            due: addDays(c.start, 60),
-            why: 'On ne change de banque qu’avec un accord écrit en main, jamais sur une simulation : c’est lui qui servira de base à vos offres d’achat et à l’avant-contrat.',
+            due: addDays(T, -S.newBankAgreement),
+            why: 'On ne change de banque qu’avec un accord écrit en main, jamais sur une simulation : c’est lui qui lance l’émission de l’offre de prêt par la nouvelle banque.',
             details: [
-              `Un accord de principe n’engage pas la banque : seule l’offre de prêt le fait. Tant que vous ne l’avez pas, l’accord de ${ref} reste votre solution de repli.`,
+              `Un accord n’engage pas encore la banque : seule l’offre de prêt le fait. Tant que vous ne l’avez pas, la proposition de ${ref} reste votre solution de repli.`,
               'La garantie change souvent avec la banque. Crédit Logement intervient pour ses banques partenaires (dont La Banque Postale, BNP Paribas, Société Générale, LCL, CIC, Crédit Agricole et Crédit Mutuel) et restitue une partie de sa participation en fin de prêt ; les Caisses d’Épargne et les Banques Populaires n’en font pas partie et s’appuient sur d’autres cautions (CEGC dans l’exemple officiel de la Caisse d’Épargne Île-de-France, CASDEN pour les agents publics). Coût et part restituée diffèrent : vérifiez la garantie de chaque offre.',
             ],
             actions: [
-              `Envoyer à ${best} le dossier complet et demander un accord de principe écrit sur le même montage, sur ${c.years} ans : piste ${R.label}, ${montage(R)}${P && P.eligible ? ` ; piste ${P.label}, ${montage(P)}` : ''}.`,
+              `Confirmer à ${best} que vous retenez sa proposition et lui demander un accord écrit sur le montage exact de votre avant-contrat, sur ${c.years} ans (selon le bien retenu : piste ${R.label}, ${montage(R)}${P && P.eligible ? ` ; piste ${P.label}, ${montage(P)}` : ''}).`,
               ...(c.usesPtz ? ['Faire confirmer par écrit qu’elle distribue le PTZ : seuls les établissements ayant signé une convention avec l’État le peuvent, et aucun n’est obligé de l’accorder.'] : []),
               'Demander quelle garantie elle prendra (Crédit Logement, caution de son réseau, hypothèque) et son coût exact, puis corriger l’offre dans l’onglet Banques si besoin.',
-              'Demander une attestation de financement à son nom pour vos offres d’achat.',
             ],
-            proof: 'Accord de principe et attestation de financement de la nouvelle banque.',
+            proof: 'Accord écrit de la nouvelle banque sur le montage de l’avant-contrat.',
             pitfalls: [`Annoncer votre départ à ${ref} avant d’avoir l’offre de prêt de la nouvelle banque : gardez deux solutions jusqu’au bout.`],
             tab: 'banks',
           }),
           sw({
             id: 'banque-notaire',
-            title: 'Prévenir le notaire et garder une condition de prêt ouverte à toute banque',
+            title: 'Prévenir le notaire du changement de banque',
             kind: 'must',
-            due: addDays(T, -90),
-            why: 'L’avant-contrat doit vous laisser libre de choisir le prêteur jusqu’à l’offre : une condition suspensive qui ne vise qu’une banque complique le changement et la preuve de vos démarches.',
+            due: addDays(T, -S.notaryUpdate),
+            why: 'Le notaire doit savoir quelle banque finance l’achat : c’est elle qui lui versera les fonds, et il vérifie que le prêt obtenu correspond à la condition suspensive de l’avant-contrat.',
             details: [
-              'La loi impose une condition suspensive de prêt d’au moins un mois ; prévoyez 45 à 60 jours pour absorber l’instruction par une nouvelle banque. Si l’offre tarde, demandez au notaire un avenant de prolongation, signé par le vendeur, avant l’expiration du délai.',
+              'Si la condition suspensive vise des prêts « auprès de tout établissement de crédit » (étape « Verrouiller les conditions suspensives »), changer de banque ne pose aucun problème tant que le prêt reste conforme à la clause : montant au plus égal, même durée, taux au plus égal au taux maximal. Si l’offre de la nouvelle banque risque d’arriver après l’échéance de la condition, demandez au notaire un avenant de prolongation, signé par le vendeur, avant l’expiration du délai.',
             ],
             actions: [
-              'Demander au notaire une condition suspensive portant sur un ou plusieurs prêts « auprès de tout établissement de crédit », avec montant maximal, durée et taux maximal réalistes.',
-              'Lister tous les prêts du plan de financement (prêt principal, PTZ, Action Logement) avec leurs montants.',
               `Donner au notaire les coordonnées de ${best} : c’est elle qui lui versera les fonds le jour de l’acte.`,
+              'Vérifier avec lui que le prêt de la nouvelle banque respecte la clause (montant, durée, taux maximal).',
+              'Si la clause ne vise qu’une banque, lui en parler tout de suite : un avenant signé par le vendeur peut être nécessaire.',
+              'Lister tous les prêts du plan de financement (prêt principal, PTZ, Action Logement) avec leurs montants.',
               'Conserver chaque demande et chaque réponse écrite des banques sollicitées.',
             ],
-            proof: 'Avant-contrat relu par votre notaire, sans banque imposée dans la condition de prêt.',
-            pitfalls: ['Demander un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas.'],
+            proof: 'Notaire informé par écrit, coordonnées de la nouvelle banque transmises.',
+            pitfalls: ['Demander à la nouvelle banque un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas.'],
           }),
           ...(c.usesPtz || usesAl
             ? [
@@ -919,7 +1338,7 @@
                   id: 'banque-aides',
                   title: aidsTitle,
                   kind: 'must',
-                  due: addDays(T, -80),
+                  due: addDays(T, -S.notaryUpdate),
                   why: 'Ces prêts aidés entrent dans le plan de financement et dans le calcul d’endettement de la banque principale : un changement de banque doit les reprendre à l’identique.',
                   details: [
                     'Le PTZ est accordé par la banque, dans la limite fixée par la réglementation (coût de l’opération, zone, revenus) : son montant ne dépend pas de la banque, mais sa distribution, si. Le prêt Action Logement est accordé par Action Logement lui-même ; la banque principale l’intègre à son calcul d’endettement (35 % au plus, assurance comprise).',
@@ -938,7 +1357,7 @@
             id: 'banque-assurance',
             title: 'Faire valider l’assurance déléguée par la nouvelle banque',
             kind: 'must',
-            due: addDays(T, -45),
+            due: addDays(T, -S.delegation),
             why: `L’équivalence de garanties s’apprécie au regard des critères de chaque banque : l’accord obtenu chez ${ref} ne vaut pas pour ${best}.`,
             details: [
               'La règle est la même partout : la banque peut exiger une assurance emprunteur, pas vous imposer son contrat. Chacune choisit ses critères d’équivalence dans une liste commune établie par le Comité consultatif du secteur financier (CCSF) et les rend publics.',
@@ -955,13 +1374,13 @@
             id: 'banque-offre',
             title: `Contrôler et accepter l’offre de prêt de ${best}`,
             kind: 'must',
-            due: addDays(T, -24),
+            due: addDays(T, -S.loanOfferAccepted),
             why: 'L’offre de prêt est le seul document qui engage la banque : c’est elle, et non la simulation, qu’il faut comparer une dernière fois.',
             details: [
               'Si l’offre arrive plus tard que prévu, demandez tout de suite au notaire un avenant prolongeant la condition suspensive, avant qu’elle n’expire. Une fois acceptée, l’offre tombe si la vente n’est pas signée dans les 4 mois ; seuls des frais d’étude limités peuvent alors vous être réclamés.',
             ],
             actions: [
-              'Comparer l’offre à la fiche d’information standardisée européenne et à l’accord de principe : taux, TAEG, assurance, garantie, frais, indemnités de remboursement anticipé, clauses de souplesse.',
+              'Comparer l’offre à la fiche d’information standardisée européenne et à l’accord écrit de la banque : taux, TAEG, assurance, garantie, frais, indemnités de remboursement anticipé, clauses de souplesse.',
               'Saisir les chiffres définitifs dans l’onglet Banques : le verdict doit rester « Changer ».',
               'Respecter les délais : offre maintenue 30 jours au moins, acceptation au plus tôt le 11e jour après réception.',
               `Si ${ref} vous a aussi envoyé une offre, la laisser expirer ou la refuser par écrit : aucun frais d’étude ne peut vous être demandé.`,
@@ -993,324 +1412,9 @@
         ],
       },
       {
-        id: 'p3',
-        title: 'Ciblage et chasse',
-        window: { start: addDays(c.start, 14), end: addDays(T, -100) },
-        goal: 'Devenir l’acheteur qui connaît le mieux 3 quartiers et qui répond le plus vite.',
-        intro: [
-          'Le marché du T2 autour des gares se gagne à la connaissance du terrain et à la vitesse. Un acheteur qui a visité 15 biens dans le même quartier sait en 10 minutes si un prix est bon ; celui qui disperse ses recherches sur 10 communes ne le sait jamais.',
-          'Cette phase dure jusqu’à l’offre acceptée et repose sur trois routines : des alertes lues chaque matin, des visites menées avec la même méthode, et un registre où chaque bien est noté à froid.',
-        ],
-        steps: [
-          {
-            id: 'gares-prioritaires',
-            title: 'Choisir 3 gares prioritaires et 2 de repli',
-            kind: 'must',
-            due: addDays(c.start, 14),
-            why: 'Concentrer vos visites sur 3 secteurs vous apprend les prix rue par rue en quelques semaines : vous reconnaîtrez une bonne affaire en 10 minutes.',
-            details: [
-              'Le score des gares sert à trier, pas à décider : seul le trajet réel, fait à l’heure où vous le ferez tous les jours, dit si une gare vous convient.',
-              'Les fourchettes Q1–Q3 encadrent la moitié centrale des ventes DVF de T2 autour de la gare. Un bien sous le premier quartile mérite un appel immédiat, mais aussi une explication (travaux, étage, DPE, copropriété).',
-            ],
-            actions: [
-              ...c.primaryStations.map((o, i) => `Priorité ${i + 1} : ${stationLine(o)}.`),
-              ...c.backupStations.map((o) => `Repli : ${stationLine(o)}.`),
-              'Faire le trajet porte-à-porte jusqu’au travail un jour de semaine à 8 h 15 depuis chaque gare.',
-              'Lire la note de vigilance de chaque gare sur la carte (bruit aérien, inondation, marché étroit).',
-            ],
-            proof: 'Les 3 gares marquées dans vos favoris de recherche.',
-            pitfalls: ['Disperser les visites sur 10 communes : vous ne saurez jamais si un prix est bon.'],
-          },
-          {
-            id: 'alertes',
-            title: 'Alertes quotidiennes sur tous les portails',
-            kind: 'must',
-            due: addDays(c.start, 10),
-            why: 'Les annonces au juste prix partent en 48 heures. Être le premier à appeler vaut une négociation.',
-            details: [
-              'Une alerte ne sert que si elle est lue : fixez une heure chaque matin, traitez les nouvelles annonces avant toute autre chose et appelez pour celles qui passent vos critères. Un agent rappelle d’abord l’acheteur qui a déjà son financement.',
-            ],
-            actions: [
-              `Onglet Rechercher : ouvrir les recherches préréglées (T2, budget ${fmtEur(R.maxPrice)}, au moins ${fmtM2(c.profile.min_surface_m2)}) sur SeLoger, SeLoger Neuf, Bien’ici et Leboncoin, et créer une alerte e-mail sur chacune.`,
-              'Laisser l’extension Chrome sur ON : chaque annonce consultée est scorée automatiquement.',
-              'Routine : 10 minutes chaque matin, et appel dans l’heure pour toute annonce sous le 1er quartile DVF de la gare.',
-            ],
-            proof: '4 alertes actives.',
-            pitfalls: [],
-            tab: 'search',
-          },
-          {
-            id: 'neuf-programmes',
-            title: 'Se positionner sur les programmes neufs, TVA 5,5 % et BRS',
-            kind: 'must',
-            routes: ['neuf', 'brs'],
-            parallelToo: true,
-            due: addDays(c.start, 30),
-            why: 'Les meilleurs lots partent avant même la publication en ligne, auprès des inscrits.',
-            details: [
-              'TVA à 5,5 % : réservée à la résidence principale d’un ménage sous plafonds de ressources, pour un logement situé dans un quartier prioritaire de la politique de la ville ou dans le périmètre prévu autour, ou vendu en BRS. Le promoteur connaît la situation de son programme : exigez qu’il l’écrive.',
-              'BRS : vous achetez les droits sur le logement à un prix encadré, l’organisme de foncier solidaire garde le terrain et vous facture une redevance mensuelle. Les ressources sont plafonnées et la revente se fait à un prix encadré, à un ménage lui aussi sous plafonds.',
-            ],
-            actions: [
-              'Lister les programmes à moins de 10 minutes à pied de vos gares cibles (SeLoger Neuf, sites des promoteurs).',
-              'TVA 5,5 % : exiger du promoteur la confirmation écrite que l’adresse est éligible (quartier prioritaire ou proximité) et vos plafonds de ressources.',
-              'BRS : s’inscrire auprès des organismes de foncier solidaire d’Île-de-France et des services habitat des mairies ciblées ; demander les prochaines commercialisations.',
-              'Pour chaque programme : prix par lot, date de livraison contractuelle, garantie financière d’achèvement, frais de notaire réduits, place de parking incluse ou non.',
-            ],
-            proof: 'Inscriptions confirmées par écrit.',
-            pitfalls: ['Croire la plaquette : seuls la notice descriptive et le plan du lot engagent le promoteur.'],
-          },
-          {
-            id: 'protocole-visite',
-            title: 'Appliquer le protocole de visite',
-            kind: 'must',
-            due: addDays(c.start, 21),
-            why: 'Une visite de 20 minutes sans méthode rate les défauts qui coûtent cher.',
-            details: [
-              'Dans l’ancien en copropriété (loi Carrez) : si la surface réelle est inférieure de plus de 5 % à celle indiquée dans l’acte, vous pouvez demander une baisse de prix proportionnelle dans l’année qui suit la signature. Mesurer dès la visite évite la surprise et donne un argument de négociation.',
-              'DPE : depuis le 1er janvier 2025, un logement classé G ne peut plus être proposé à la location comme logement décent, et les logements F suivront en 2028. Cela ne vous empêche pas d’y habiter, mais pèse sur le prix et sur la revente.',
-            ],
-            actions: [
-              'Mesurer vous-même la surface au télémètre laser et la comparer à la surface Carrez annoncée.',
-              'Bruit : visiter en semaine en fin de journée, fenêtres fermées puis ouvertes.',
-              'Humidité : traces au plafond, odeurs, moisissures derrière les meubles, ventilation présente et fonctionnelle.',
-              'Électricité (tableau, différentiel 30 mA), eau chaude (âge du ballon ou de la chaudière), fenêtres (double vitrage).',
-              'DPE : lettre, date et cohérence avec le chauffage réel ; montant des charges et de la taxe foncière.',
-              'Parties communes : état de la cage d’escalier, de la toiture visible, de la façade.',
-            ],
-            proof: 'Fiche de visite remplie dans les notes de l’annonce.',
-            pitfalls: ['Visiter un samedi ensoleillé seulement.'],
-            tab: 'listings',
-          },
-          {
-            id: 'docs-copro',
-            title: 'Exiger les documents de copropriété AVANT l’offre',
-            kind: 'bold',
-            routes: ['ancien'],
-            parallelToo: true,
-            due: addDays(T, -100),
-            why: 'Les gros travaux votés ou à venir changent le vrai prix du bien de plusieurs milliers d’euros.',
-            details: [
-              'Ces documents devront de toute façon être annexés à la promesse de vente (procès-verbaux des assemblées des 3 dernières années, charges, fiche synthétique, fonds de travaux, plan pluriannuel s’il existe) : les obtenir avant l’offre vous permet d’en tenir compte dans le prix, au lieu de les découvrir à la signature.',
-              'Un fonds de travaux faible face à un plan pluriannuel chargé annonce des appels de fonds : chiffrez votre quote-part (en tantièmes) et retirez-la de votre prix plafond.',
-            ],
-            actions: [
-              'Demander les 3 derniers procès-verbaux d’assemblée générale, le budget et les charges annuelles, le carnet d’entretien.',
-              'Demander le projet de plan pluriannuel de travaux (ou le diagnostic technique global) et le montant du fonds de travaux.',
-              'Vérifier l’immatriculation au registre national des copropriétés.',
-              'Signaux d’alarme : ravalement ou toiture à voter, impayés importants, procédure contre la copropriété, syndic qui change souvent.',
-            ],
-            proof: 'Documents reçus et lus pour chaque bien sur lequel vous faites une offre.',
-            pitfalls: ['Découvrir un ravalement de 8 000 € dans le PV d’AG remis le jour du compromis.'],
-            links: [{ label: 'Registre des copropriétés', url: 'https://www.registre-coproprietes.gouv.fr/' }],
-          },
-          {
-            id: 'registre-visites',
-            title: 'Tenir le registre des biens vus',
-            kind: 'must',
-            due: addDays(T, -100),
-            why: 'Comparer à froid évite les achats sur un coup de cœur.',
-            details: [
-              'Le registre devient votre référence de prix personnelle : après une dizaine de visites, vous savez ce que valent une cuisine refaite, un 4e sans ascenseur ou un DPE E dans vos quartiers. C’est aussi ce qui permet de justifier une offre basse auprès d’un agent.',
-            ],
-            actions: [
-              `Statut de chaque annonce à jour dans l’onglet Annonces (${c.visited} visitée${c.visited > 1 ? 's' : ''}, ${c.favourites} favori${c.favourites > 1 ? 's' : ''} à ce jour).`,
-              'Noter après chaque visite : points forts, défauts, travaux estimés, prix maximal que vous paieriez.',
-            ],
-            proof: 'Au moins 10 biens visités et notés avant la première offre.',
-            pitfalls: [],
-            tab: 'listings',
-          },
-        ],
-      },
-      {
-        id: 'p4',
-        title: 'Offre et négociation',
-        window: { start: addDays(T, -120), end: addDays(T, -100) },
-        goal: 'Acheter au bon prix, avec des faits, sans dépasser votre plafond.',
-        intro: [
-          'Une offre d’achat écrite et acceptée vous engage, vous et le vendeur, sur le prix. Vous gardez le délai de rétractation de 10 jours qui suivra l’avant-contrat, mais revenir sur une offre acceptée crée des conflits : n’en faites que pour un bien que vous achèteriez vraiment à ce prix.',
-          'Dans le neuf et en BRS, la négociation porte moins sur le prix affiché que sur le lot, les frais et les options. Dans tous les cas, votre prix plafond se fixe avant la visite décisive, au calme, avec le plan de financement sous les yeux.',
-        ],
-        steps: [
-          {
-            id: 'prix-plafond',
-            title: 'Calculer votre prix plafond avant la contre-visite',
-            kind: 'must',
-            due: addDays(T, -105),
-            why: 'Le prix maximal se décide au calme, pas devant le vendeur.',
-            details: [
-              'Le prix plafond n’est pas le budget maximal de la banque : c’est le prix au-delà duquel ce bien précis cesse d’être une bonne affaire pour vous, travaux, charges et taxe foncière compris. Il peut être bien inférieur à votre budget.',
-            ],
-            actions: [
-              'Onglet Annonces : ouvrir le plan de financement du bien (taux d’endettement, reste à vivre, mensualité tout compris).',
-              'Comparer le prix au m² aux ventes DVF de la gare : médiane, 1er et 3e quartiles.',
-              'Fixer trois prix : offre d’ouverture, prix cible, prix plafond au-delà duquel vous partez.',
-            ],
-            proof: 'Les trois prix notés dans l’annonce.',
-            pitfalls: ['Oublier les travaux et la hausse de charges dans le prix plafond.'],
-            tab: 'listings',
-          },
-          {
-            id: 'negocier-faits',
-            title: 'Négocier avec des faits écrits',
-            kind: 'bold',
-            routes: ['ancien'],
-            parallelToo: true,
-            due: addDays(T, -102),
-            why: 'Une baisse demandée avec des preuves s’obtient ; une baisse demandée « parce que » se refuse.',
-            details: [
-              'Les ventes DVF publiées par l’État sont des prix réellement payés, pas des prix affichés. Comparez-vous à des ventes récentes de la même rue ou de la même résidence, à surface et étage proches.',
-            ],
-            actions: [
-              'Joindre les ventes DVF comparables (même rue ou même résidence) depuis app.dvf.etalab.gouv.fr.',
-              'DPE F ou G : joindre un devis de travaux pour gagner une classe et le déduire du prix.',
-              'Signaler les travaux votés ou annoncés, la durée de mise en vente, les défauts relevés.',
-              'Joindre l’attestation de financement : vous êtes l’acheteur sans risque.',
-            ],
-            proof: 'Offre écrite argumentée.',
-            pitfalls: ['Annoncer son budget maximal à l’agent immobilier.'],
-            links: [{ label: 'Ventes DVF (Etalab)', url: 'https://app.dvf.etalab.gouv.fr/' }],
-          },
-          {
-            id: 'offre-ecrite',
-            title: 'Faire une offre d’achat écrite et encadrée',
-            kind: 'must',
-            routes: ['ancien'],
-            parallelToo: true,
-            due: addDays(T, -100),
-            why: 'Une offre acceptée engage les deux parties sur le prix : elle se prépare.',
-            details: [
-              'Aucune somme ne peut vous être demandée avec une offre d’achat : un engagement d’acheter accompagné d’un versement est nul (article 1589-1 du Code civil). Le dépôt de garantie ne se verse qu’à l’avant-contrat, au séquestre du notaire.',
-            ],
-            actions: [
-              'Indiquer le prix, une validité courte (5 à 7 jours), la condition d’obtention du prêt et la date souhaitée de signature.',
-              'N’envoyer une offre que pour un bien que vous achèteriez vraiment à ce prix.',
-            ],
-            proof: 'Offre signée par le vendeur.',
-            pitfalls: [],
-          },
-          {
-            id: 'reservation-choix',
-            title: 'Choisir le lot et négocier avec le promoteur',
-            kind: 'must',
-            routes: ['neuf', 'brs'],
-            tab: 'vefa',
-            due: addDays(T, -100),
-            why: 'Dans le neuf, la négociation porte sur le lot, les frais et les options plus que sur le prix affiché.',
-            details: [
-              'Un promoteur accepte plus facilement des frais de notaire offerts, une remise sur la place de parking ou des options qu’une baisse du prix affiché, qui servirait de référence aux autres acheteurs du programme. En fin de commercialisation, les derniers lots se négocient davantage.',
-            ],
-            actions: [
-              'Comparer 3 lots : étage, orientation, vis-à-vis, nuisances du chantier voisin.',
-              'Négocier les frais de notaire offerts, une place de parking, des options (cuisine, revêtements) ou la prise en charge des intérêts intercalaires par le promoteur, à demander comme geste commercial.',
-              'Vérifier que le prix entre dans votre enveloppe, frais et intérêts intercalaires compris : saisissez le prix et la date de livraison du lot dans le simulateur « Achat sur plan ».',
-            ],
-            proof: 'Proposition écrite du promoteur.',
-            pitfalls: ['Choisir un lot au rez-de-chaussée sur rue sans l’avoir vu à l’échelle du quartier.'],
-          },
-        ],
-      },
-      {
-        id: 'p5',
-        title: 'Avant-contrat',
-        window: { start: addDays(T, -100), end: addDays(T, -80) },
-        goal: 'Un avant-contrat qui vous protège si le prêt ou le bien pose problème.',
-        intro: [
-          'L’avant-contrat (compromis ou promesse dans l’ancien, contrat de réservation dans le neuf et en BRS) est le document qui vous protège. Ce qui n’y est pas écrit ne vous protège pas : condition de prêt chiffrée, montant et sort du dépôt de garantie, date de signature.',
-          'Vous disposez ensuite de 10 jours pour vous rétracter sans motif ni frais, à compter du lendemain de la première présentation de la lettre recommandée qui vous le notifie (ou de sa remise en main propre). Puis l’horloge du prêt démarre : la condition suspensive vous laisse au moins un mois, le minimum légal (prévoyez plutôt 45 à 60 jours), pour obtenir l’offre de prêt.',
-        ],
-        steps: [
-          {
-            id: 'notaire',
-            title: 'Choisir votre propre notaire',
-            kind: 'bold',
-            due: addDays(T, -98),
-            why: 'Sans surcoût : les deux notaires se partagent les émoluments. Le vôtre défend vos intérêts et relit l’avant-contrat.',
-            details: [
-              'Les émoluments des notaires sont fixés par un tarif réglementé : en avoir deux ne coûte pas plus cher à l’acheteur. Le vôtre vérifie l’avant-contrat avant que vous le signiez, suit les pièces d’urbanisme et de copropriété, et coordonne la date de signature avec votre banque.',
-            ],
-            actions: ['Désigner votre notaire dès l’offre acceptée et lui transmettre l’offre et les documents reçus.'],
-            proof: 'Coordonnées du notaire transmises au vendeur ou au promoteur.',
-            pitfalls: [],
-          },
-          {
-            id: 'conditions-suspensives',
-            title: 'Verrouiller les conditions suspensives',
-            kind: 'must',
-            routes: ['ancien'],
-            parallelToo: true,
-            due: addDays(T, -90),
-            why: 'C’est votre assurance de récupérer le dépôt de garantie si la banque refuse.',
-            details: [
-              'Le Code de la consommation impose qu’un achat financé par un prêt soit conclu sous la condition suspensive de son obtention, pour au moins un mois. Si le prêt est refusé alors que vous avez demandé un prêt conforme à la clause, l’avant-contrat tombe et le dépôt de garantie vous est rendu.',
-              'Si plusieurs prêts financent l’achat, le refus de l’un d’eux, s’il représente au moins 10 % du capital emprunté, vous dégage aussi des autres prêts déjà accordés.',
-            ],
-            actions: [
-              `Condition de prêt : montant maximal ${fmtEur(c.routes.ancien.borrowed || R.borrowed)}, taux maximal égal au taux de l’accord de principe + 0,30 point, durée ${c.years} ans, délai d’obtention de 45 à 60 jours (minimum légal : 1 mois).`,
-              'Viser des prêts « auprès de tout établissement de crédit » sans nommer une banque : vous restez libre d’en changer jusqu’à l’offre.',
-              'Citer explicitement le PTZ et le prêt Action Logement si votre plan en dépend.',
-              'Dépôt de garantie : aucun plafond légal dans l’ancien (usage : 5 à 10 %) ; négocier 5 % au plus, versé au séquestre du notaire, jamais au vendeur.',
-              'Délai de rétractation : 10 jours à compter du lendemain de la première présentation de la lettre recommandée qui vous notifie l’avant-contrat (ou de sa remise en main propre).',
-            ],
-            proof: 'Avant-contrat relu par votre notaire.',
-            pitfalls: ['Demander un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas et le vendeur pourrait garder le dépôt.'],
-          },
-          {
-            id: 'contrat-reservation',
-            title: 'Contrat de réservation : les contrôles du neuf et du BRS',
-            kind: 'must',
-            routes: ['neuf', 'brs'],
-            tab: 'vefa',
-            due: addDays(T, -90),
-            why: 'Le contrat de réservation fixe le prix, la date de livraison et ce que vous recevrez.',
-            details: [
-              'Le dépôt de garantie est versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Vous disposez de 10 jours pour vous rétracter après la remise du contrat, sans motif ni pénalité.',
-              'Le dépôt vous est rendu sans retenue notamment si le prêt prévu au contrat est refusé, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de sa valeur par rapport à ce qui était prévu. La restitution doit intervenir dans les 3 mois de votre demande.',
-              'Pendant le chantier, vous ne remboursez pas encore le crédit : la banque verse les fonds au promoteur à chaque appel, et vous payez seulement des intérêts intercalaires sur les sommes déjà versées, plus l’assurance emprunteur. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence, après la livraison. Tant que vous êtes locataire, ils s’ajoutent à votre loyer. Ils ne sont pas compris dans le TAEG de l’offre (service-public.fr) : chiffrez-les à part avec le simulateur.',
-            ],
-            actions: [
-              'Dépôt de garantie légal : au plus 5 % du prix si l’acte de vente est signé dans l’année, 2 % s’il l’est entre 1 et 2 ans, rien au-delà.',
-              'Notice descriptive et plan du lot annexés ; surface habitable ; parking inclus ou non.',
-              'Date de livraison ferme ; clause pénale fixant les pénalités de retard (sans elle, aucune pénalité n’est due d’office) ; liste des causes légitimes de report.',
-              'Garantie financière d’achèvement mentionnée.',
-              'Appels de fonds plafonnés : 35 % aux fondations, 70 % hors d’eau, 95 % à l’achèvement, solde à la livraison.',
-              'Chiffrer avec le simulateur « Achat sur plan » ce que vous paierez jusqu’aux clés : intérêts intercalaires, assurance et loyer, mois par mois.',
-              'Demander à la banque que l’apport paie les premiers appels de fonds, puis le PTZ avant le prêt principal, et le faire écrire dans l’offre.',
-              'Différé total (intérêts ajoutés au capital) seulement si le loyer et les intérêts cumulés dépassent votre budget : il coûte plus cher au total.',
-              'Vérifier que la durée maximale de préfinancement de l’offre couvre la date de livraison, avec une marge pour un retard.',
-              'BRS : agrément de l’organisme de foncier solidaire, plafonds de ressources, montant de la redevance et formule de revente.',
-            ],
-            proof: 'Contrat de réservation relu par votre notaire.',
-            pitfalls: ['Signer sans notice descriptive détaillée.'],
-            links: [
-              { label: 'Contrat de réservation en VEFA (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F2963' },
-              { label: 'Acheter sur plan (ANIL)', url: 'https://www.anil.org/votre-besoin/acheter/types-dachat/achat-sur-plan/' },
-            ],
-          },
-          {
-            id: 'dossier-pret',
-            title: 'Déposer le dossier de prêt complet, vite et avec preuve',
-            kind: 'must',
-            due: addDays(T, -80),
-            why: 'En cas de refus, c’est la preuve d’une demande rapide et conforme à la clause qui vous permet de récupérer le dépôt de garantie.',
-            details: [
-              'La Cour de cassation a jugé (3e chambre civile, 12 février 2014) qu’une clause imposant de déposer la demande de prêt dans les 10 jours de l’avant-contrat ajoute aux exigences légales, et qu’une demande adressée à un courtier vaut demande de prêt. Ne jouez pas pour autant avec les délais : un dépôt rapide et prouvé reste votre meilleure protection.',
-              'Si vous comparez encore plusieurs banques, déposez le dossier chez chacune : chaque refus écrit est une preuve utile, et chaque accord un argument.',
-            ],
-            actions: [
-              'Envoyer l’avant-contrat signé à la ou aux banques retenues et à Action Logement le jour même.',
-              'Garder la preuve de dépôt (e-mail ou courrier daté).',
-            ],
-            proof: 'Accusé de réception de la banque.',
-            pitfalls: [],
-          },
-        ],
-      },
-      {
-        id: 'p6',
+        id: 'p7',
         title: 'Offre de prêt et acte',
-        window: { start: addDays(T, -45), end: T },
+        window: { start: addDays(T, -S.loanOfferIssued), end: T },
         goal: 'Signer sans mauvaise surprise.',
         intro: [
           'L’offre de prêt est le vrai contrat de crédit. La banque doit la maintenir au moins 30 jours après sa réception, et vous ne pouvez l’accepter qu’à partir du 11e jour (délai de réflexion de 10 jours, sans dérogation possible). Elle est accompagnée ou précédée de la fiche d’information standardisée européenne (FISE), qui présente le coût du crédit sous le même format dans toutes les banques.',
@@ -1321,19 +1425,21 @@
             id: 'offre-pret',
             title: 'Contrôler l’offre de prêt ligne par ligne',
             kind: 'must',
-            due: addDays(T, -24),
+            due: addDays(T, -S.loanOfferAccepted),
             why: 'Une fois acceptée, l’offre fixe vos conditions pour 20 ou 25 ans.',
             details: [
-              'Toute différence avec l’accord de principe se signale avant l’acceptation : après, il faudra un avenant, souvent payant (La Banque Postale, tarifs 2027 : 1 % du capital restant dû, entre 250 et 500 €).',
+              'Toute différence avec la proposition écrite que vous avez retenue se signale avant l’acceptation : après, il faudra un avenant, souvent payant (La Banque Postale, tarifs 2027 : 1 % du capital restant dû, entre 250 et 500 €).',
               'Indemnités de remboursement anticipé : la loi les plafonne à 6 mois d’intérêts et à 3 % du capital restant dû (le plus faible des deux s’applique). Elles ne sont pas dues si vous vendez à la suite d’un changement de lieu de travail, d’une cessation forcée d’activité ou d’un décès, de vous ou de votre conjoint. Le contrat peut refuser un remboursement partiel inférieur à 10 % du montant initial, sauf s’il solde le prêt.',
             ],
             actions: [
               'TAEG inférieur au taux d’usure du trimestre en cours.',
               'Assurance : celle que vous avez choisie (délégation), à la quotité prévue.',
               'Garantie, frais de dossier, indemnités de remboursement anticipé, modulation : conformes à l’accord.',
+              ...(offPlan ? ['Achat sur plan : ordre de déblocage (apport, puis PTZ, puis prêt principal) écrit dans l’offre, et durée maximale de préfinancement couvrant la date de livraison avec une marge pour un retard.'] : []),
               'Délai de réflexion : acceptation par écrit au plus tôt le 11e jour après réception.',
+              'Prévenir le notaire dès que vous avez une offre conforme à la condition suspensive : la condition de prêt est remplie et la date de l’acte peut être fixée. Si l’offre risque d’arriver après l’échéance de la condition, lui demander avant cette date un avenant de prolongation, signé par le vendeur.',
             ],
-            proof: 'Offre acceptée et retournée.',
+            proof: 'Offre acceptée et retournée, copie transmise au notaire.',
             pitfalls: ['Accepter une assurance groupe ajoutée « par défaut » après avoir obtenu la délégation.'],
             links: [{ label: 'Remboursement anticipé (service-public.fr)', url: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F1669' }],
           },
@@ -1347,7 +1453,9 @@
               'Le notaire ne signe qu’une fois tous les fonds reçus sur son compte. Les sommes de plus de 3 000 € qui lui sont versées doivent l’être par virement : prévoyez-le quelques jours avant, pas un chèque de dernière minute. La banque, elle, verse les fonds du prêt directement au notaire.',
             ],
             actions: [
-              'Demander le projet d’acte au notaire 5 jours avant et le relire.',
+              offPlan
+                ? 'Demander le projet d’acte au notaire et le relire. Achat sur plan : il doit vous avoir été notifié au moins un mois avant la signature (article R261-30 du Code de la construction et de l’habitation) ; comparez-le au contrat de réservation (prix, surface, notice descriptive, date de livraison).'
+                : 'Demander le projet d’acte au notaire 5 jours avant et le relire.',
               'Virer l’apport et les frais au notaire par virement, 2 à 3 jours ouvrés avant.',
               'Souscrire l’assurance habitation effective le jour de la signature.',
               'Visite de contrôle la veille ou le matin même (ancien) : état, équipements prévus, compteurs.',
@@ -1371,7 +1479,7 @@
         ],
       },
       {
-        id: 'p7',
+        id: 'p8',
         title: 'La première année',
         window: { start: T, end: addDays(T, 365) },
         goal: 'Protéger votre achat et vos aides.',
@@ -1684,7 +1792,7 @@
     renderRoadmapHtml,
     summariseBank,
     nbsp,
-    constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
+    constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
     utils: { addDays, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso },
   };
   root.MaxenceRoadmap = api;

@@ -884,6 +884,14 @@ html, body {
   border-color: var(--accent-primary);
 }
 
+/* Aide au calcul du revenu mensuel (13e mois, primes annuelles) */
+.income-helper { border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); background: var(--bg-canvas); padding: 6px 10px; font-size: 12px; }
+.income-helper summary { cursor: pointer; color: var(--accent-primary); font-weight: 600; }
+.income-helper[open] summary { margin-bottom: 8px; }
+.income-helper-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.income-helper-grid .field > span { font-size: 11px; }
+.income-helper-result { margin: 8px 0; font-size: 12px; color: var(--ink-secondary); min-height: 1.3em; }
+
 .checkbox-field {
   flex-direction: row;
   align-items: flex-start;

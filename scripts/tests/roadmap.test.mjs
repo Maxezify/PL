@@ -295,7 +295,7 @@ test('résumé du comparateur : absent, incomplet ou chiffré', () => {
 test('chapitre « Changer de banque ? » : facultatif tant que le verdict n’est pas « Changer »', () => {
   for (const decision of [undefined, 'incomplete', 'stay', 'negotiate']) {
     const m = R.buildRoadmap(baseInput(decision ? { bankComparison: bankComparison(decision) } : {}));
-    const phase = m.phases.find((p) => p.id === 'p2-banque');
+    const phase = m.phases.find((p) => p.id === 'p6-banque');
     assert.ok(phase, `chapitre présent (${decision})`);
     assert.ok(step(m, 'banque-decision') && !step(m, 'banque-decision').optional);
     assert.ok(step(m, 'banque-negocier') && !step(m, 'banque-negocier').optional);
@@ -328,7 +328,7 @@ test('chapitre « Changer de banque ? » : facultatif tant que le verdict n’es
 
 test('chapitre banque : verdict, taux d’équilibre et dates clés repris du comparateur', () => {
   const m = R.buildRoadmap(baseInput({ bankComparison: bankComparison('negotiate') }));
-  const intro = m.phases.find((p) => p.id === 'p2-banque').intro.join(' ');
+  const intro = m.phases.find((p) => p.id === 'p6-banque').intro.join(' ');
   assert.match(intro, /Négocier avec La Banque Postale/);
   assert.match(intro, /facultatives/);
   assert.match(step(m, 'banque-negocier').why, /3,05 %/);
@@ -337,9 +337,9 @@ test('chapitre banque : verdict, taux d’équilibre et dates clés repris du co
   assert.ok(!m.keyDates.some((d) => /Accord écrit de/.test(d.label)), 'pas de date de changement si le verdict est « Négocier »');
   const sw = R.buildRoadmap(baseInput({ bankComparison: bankComparison('switch') }));
   assert.ok(sw.keyDates.some((d) => d.label === 'Accord écrit de Caisse d’Épargne'));
-  assert.match(sw.phases.find((p) => p.id === 'p2-banque').intro.join(' '), /datées/);
+  assert.match(sw.phases.find((p) => p.id === 'p6-banque').intro.join(' '), /datées/);
   const unknown = R.buildRoadmap(baseInput());
-  assert.match(unknown.phases.find((p) => p.id === 'p2-banque').intro.join(' '), /pas encore été ouvert/);
+  assert.match(unknown.phases.find((p) => p.id === 'p6-banque').intro.join(' '), /pas encore été ouvert/);
 });
 
 test('aides reprises par la nouvelle banque seulement si le plan en contient', () => {
@@ -424,7 +424,7 @@ test('rendu : introductions, explications, étapes facultatives et boutons d’o
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['banque-compte', 'concurrence-banques']) });
   assert.ok(html.includes('class="rm-phase-intro"'));
   assert.ok(html.includes('Pour comprendre'));
-  assert.ok(html.includes('data-rm-phase="p2-banque"'));
+  assert.ok(html.includes('data-rm-phase="p6-banque"'));
   assert.match(html, /data-rm-step="banque-compte"[^>]*|is-optional/);
   assert.ok(html.includes('rm-chip-optional'));
   assert.ok(html.includes('Si vous changez'));
@@ -449,4 +449,148 @@ test('typographie : espaces insécables dans les montants et les unités, jamais
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
   assert.ok(html.includes('>taux 3 % sur 25 ans</textarea>'), 'la note est restituée telle quelle');
   assert.ok(!/\d \d{3} €/.test(html), 'aucun montant coupé en deux');
+});
+
+/* ------------------------------------------------------------------ v0.8.8 : chronologie réelle d'un achat */
+
+const PHASE_ORDER = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p6-banque', 'p7', 'p8'];
+/** Étapes qui supposent l'avant-contrat signé : jamais avant lui dans la feuille de route. */
+const NEEDS_PRE_CONTRACT = ['dossier-pret', 'action-logement', 'concurrence-banques', 'assurance-delegation', 'banque-decision', 'banque-negocier', ...SWITCH_ONLY, 'offre-pret'];
+
+function scenarios() {
+  const out = [];
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    for (const decision of ['stay', 'switch']) {
+      for (const lead of [150, 210, 365, 730]) {
+        for (const al of [true, false]) {
+          const input = baseInput({
+            progress: { route, start_date: TODAY, target_date: addDays(TODAY, lead), steps: {} },
+            bankComparison: bankComparison(decision),
+            profile: { ...baseInput().profile, private_sector_action_logement: al },
+          });
+          out.push({ name: `${route}/${decision}/${lead} j/AL ${al}`, m: R.buildRoadmap(input), lead });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+const phaseOf = (m, id) => m.phases.findIndex((p) => p.steps.some((s) => s.id === id));
+const dueOf = (m, id) => (step(m, id) || {}).due;
+
+test('chronologie : budget, recherche, offre acceptée, avant-contrat, PUIS financement', () => {
+  for (const { name, m } of scenarios()) {
+    assert.deepEqual(m.phases.map((p) => p.id), PHASE_ORDER, name);
+    // Fenêtres des phases dans l'ordre d'affichage
+    const starts = m.phases.map((p) => p.window.start);
+    assert.deepEqual(starts, [...starts].sort(), `${name} : fenêtres dans l’ordre`);
+    for (const ph of m.phases) {
+      assert.ok(ph.window.start <= ph.window.end, `${name} : fenêtre ${ph.id}`);
+      // Dans chaque phase, les étapes s'affichent dans l'ordre de leurs échéances
+      const dues = ph.steps.filter((s) => s.due).map((s) => s.due);
+      assert.deepEqual(dues, [...dues].sort(), `${name} : échéances de ${ph.id} dans l’ordre`);
+    }
+    // L'avant-contrat (phase p5) précède toute étape qui en a besoin
+    const preContract = m.phases.findIndex((p) => p.id === 'p5');
+    const offerStep = step(m, 'offre-ecrite') ? 'offre-ecrite' : 'reservation-choix';
+    const contractStep = step(m, 'conditions-suspensives') ? 'conditions-suspensives' : 'contrat-reservation';
+    assert.ok(phaseOf(m, offerStep) < preContract, `${name} : offre d’achat avant l’avant-contrat`);
+    assert.equal(phaseOf(m, contractStep), preContract);
+    for (const id of NEEDS_PRE_CONTRACT) {
+      if (!step(m, id)) continue;
+      assert.ok(phaseOf(m, id) > preContract, `${name} : ${id} après l’avant-contrat`);
+      assert.ok(dueOf(m, id) > dueOf(m, contractStep), `${name} : ${id} daté après l’avant-contrat`);
+    }
+    // Avant la recherche : uniquement des démarches sans engagement
+    const p2 = m.phases.find((p) => p.id === 'p2').steps.map((s) => s.id);
+    assert.deepEqual(p2, ['action-logement-droits', 'rdv-banque', 'attestation-financement'], name);
+    assert.ok(dueOf(m, 'attestation-financement') < dueOf(m, offerStep), `${name} : attestation avant la première offre`);
+    if (step(m, 'prix-plafond')) assert.ok(dueOf(m, 'attestation-financement') < dueOf(m, 'prix-plafond'), name);
+    // Le financement suit l'ordre réel : dépôt, propositions, décision, assurance, offre, acte
+    const chain = ['dossier-pret', 'concurrence-banques', 'banque-decision', 'banque-negocier', 'assurance-delegation', 'offre-pret', 'preparer-signature', 'signature'];
+    for (let i = 1; i < chain.length; i += 1) {
+      assert.ok(dueOf(m, chain[i - 1]) < dueOf(m, chain[i]), `${name} : ${chain[i - 1]} avant ${chain[i]}`);
+    }
+    assert.equal(dueOf(m, 'signature'), m.target);
+    if (step(m, 'action-logement')) assert.ok(dueOf(m, 'action-logement') <= dueOf(m, 'concurrence-banques'), `${name} : Action Logement déposé dès l’avant-contrat`);
+  }
+});
+
+test('chronologie : dates clés cohérentes avec la loi (condition de prêt, délai de réflexion)', () => {
+  const S = R.constants.SCHEDULE;
+  for (const { name, m } of scenarios()) {
+    const at = (re) => {
+      const d = m.keyDates.find((k) => re.test(k.label));
+      assert.ok(d, `${name} : date « ${re} »`);
+      return d.date;
+    };
+    const chain = [
+      at(/^Accord de principe et attestation de financement$/),
+      at(/^Offre d’achat acceptée$/),
+      at(/^Avant-contrat signé$/),
+      at(/^Demandes de prêt déposées/),
+      at(/^Émission de l’offre de prêt$/),
+      at(/^Fin du délai de la condition de prêt/),
+      at(/^Acceptation de l’offre de prêt$/),
+      at(/^Signature de l’acte authentique$/),
+    ];
+    for (let i = 1; i < chain.length; i += 1) assert.ok(chain[i - 1] < chain[i], `${name} : dates clés ${i - 1} < ${i}`);
+    const [, , contract, , issued, conditionEnd, accepted] = chain;
+    // Condition suspensive de 60 jours conseillée (au moins 1 mois légalement) : l'offre doit être émise avant son terme
+    assert.equal(daysBetween(contract, conditionEnd), S.loanConditionDays);
+    assert.ok(daysBetween(contract, conditionEnd) >= 30);
+    // Délai de réflexion : acceptation au plus tôt le 11e jour après la réception de l'offre
+    assert.ok(daysBetween(issued, accepted) >= 11, name);
+    assert.equal(dueOf(m, 'offre-pret'), accepted);
+    // Les étapes reprennent exactement le calendrier des dates clés
+    assert.equal(dueOf(m, 'dossier-pret'), at(/^Demandes de prêt déposées/));
+    assert.equal(dueOf(m, 'attestation-financement'), chain[0]);
+  }
+  assert.ok(R.constants.MIN_LEAD_DAYS >= 150, 'en dessous, budget + recherche + 100 jours d’achat ne tiennent pas');
+});
+
+test('chronologie : les textes ne demandent plus de financer avant d’avoir le bien', () => {
+  for (const { name, m } of scenarios().filter((s) => s.lead === 210)) {
+    const before = m.phases.slice(0, m.phases.findIndex((p) => p.id === 'p5'));
+    const early = JSON.stringify(before);
+    assert.ok(!/Financement verrouillé/.test(JSON.stringify(m)), name);
+    assert.ok(!/Déposer la demande AVANT/.test(early), `${name} : pas de demande Action Logement avant l’avant-contrat`);
+    assert.ok(!/attestation de financement à son nom pour vos offres d’achat/.test(JSON.stringify(m)), `${name} : le changement de banque vient après les offres`);
+    const p2 = m.phases.find((p) => p.id === 'p2');
+    assert.match(p2.intro.join(' '), /avant-contrat/);
+    assert.match(step(m, 'rdv-banque').details.join(' '), /n’engage pas/);
+    if (step(m, 'conditions-suspensives')) assert.match(step(m, 'conditions-suspensives').actions.join(' '), /60 jours/);
+    else assert.match(step(m, 'contrat-reservation').actions.join(' '), /prêts prévus/);
+    assert.match(m.phases.find((p) => p.id === 'p5').intro.join(' '), /60 jours/);
+    assert.match(m.phases.find((p) => p.id === 'p6').intro.join(' '), /condition suspensive/);
+    assert.match(m.phases.find((p) => p.id === 'p6-banque').intro.join(' '), /après l’avant-contrat/);
+    if (step(m, 'action-logement')) assert.match(step(m, 'action-logement').actions.join(' '), /avant-contrat/);
+    assert.match(step(m, 'offre-pret').actions.join(' '), /notaire/);
+  }
+});
+
+test('Action Logement : droits vérifiés avant de chercher, demande déposée avec l’avant-contrat', () => {
+  const yes = R.buildRoadmap(baseInput());
+  assert.equal(phaseOf(yes, 'action-logement-droits'), 1);
+  assert.equal(yes.phases[phaseOf(yes, 'action-logement')].id, 'p6');
+  assert.match(step(yes, 'action-logement-droits').why, /30 000 €|30 000 €/);
+  const no = R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, private_sector_action_logement: false } }));
+  assert.ok(step(no, 'action-logement-droits'));
+  assert.equal(step(no, 'action-logement'), undefined, 'pas de demande sans droit au prêt');
+});
+
+test('13e mois : expliqué avec la formule et un exemple chiffré', () => {
+  const m = R.buildRoadmap(baseInput());
+  const s = step(m, 'profil-officiel');
+  const all = [...s.details, ...s.actions].join(' ');
+  assert.ok(!/lissé/.test(all), 'plus de jargon « lissé »');
+  assert.match(all, /13e mois/);
+  assert.match(all, /divisé par 12|÷ 12/);
+  assert.match(all, /2 600 €|2 600 €/);
+  const html = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
+  const field = html.slice(html.indexOf('name="monthly_net_before_tax"'), html.indexOf('name="monthly_income_tax"'));
+  assert.ok(!/lissé/.test(field), 'formulaire : plus de « 13e mois lissé »');
+  assert.match(field, /13e mois/);
+  assert.match(field, /2 600 €/);
 });
