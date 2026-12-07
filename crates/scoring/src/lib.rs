@@ -1540,6 +1540,82 @@ mod tests {
     use chrono::Utc;
     use maxence_immo_domain::{GeoResolution, ListingStatus, PropertyType};
 
+    /// Titres, noms de programme et adresses viennent des annonces : aucune analyse ne doit paniquer
+    /// sur des accents, tirets longs ou symboles. Textes pseudo-aléatoires reproductibles.
+    #[test]
+    fn analyse_des_noms_et_adresses_ne_panique_jamais() {
+        const MORCEAUX: &[&str] = &[
+            "Programme ",
+            "Résidence ",
+            "Le Clos ",
+            "Les Jardins de ",
+            "neuf ",
+            " à ",
+            " — ",
+            " - ",
+            "–",
+            "·",
+            "T2",
+            "t2 ",
+            "tram ",
+            "livraison ",
+            "2027",
+            "12",
+            "bis ",
+            "rue ",
+            "avenue ",
+            "Villiers-sur-Marne",
+            "Créteil",
+            "Saint-Maur-des-Fossés",
+            "€",
+            "m²",
+            "é",
+            "É",
+            "İ",
+            "ß",
+            "😀",
+            "\u{301}",
+            "\u{a0}",
+            " ",
+            "\n",
+            ",",
+            ".",
+            ":",
+            "Rénovation",
+            "travaux",
+        ];
+        let mut graine: u64 = 0x5eed_2026_1207;
+        let mut suivant = || {
+            graine = graine
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (graine >> 33) as usize
+        };
+        for _ in 0..4_000 {
+            let n = 1 + suivant() % 12;
+            let texte: String = (0..n)
+                .map(|_| MORCEAUX[suivant() % MORCEAUX.len()])
+                .collect();
+            let resultat = std::panic::catch_unwind(|| {
+                let t = texte.as_str();
+                let _ = normalize_programme_name(t, &[t, "Créteil"]);
+                let _ = programme_name_from_title(t);
+                let _ = programme_name_from_portal_title(t);
+                let _ = property_condition_penalty_level(t);
+                let _ = normalize_floor_token(Some(t));
+                let _ = extract_leading_street_number(t);
+                let _ = address_street_tokens(t, t);
+                let _ = addresses_conflict(Some(t), Some("12 rue de Paris"), t, "Créteil");
+                let _ = addresses_match(Some(t), Some(t), t, t);
+                let _ = fold_lower_ascii(t);
+                let _ = delivery_years(Some(t));
+                let _ = listing_programme_key(Some(t), t, &[t]);
+                let _ = contains_apartment_code(t, "t2");
+            });
+            assert!(resultat.is_ok(), "panique sur le texte {texte:?}");
+        }
+    }
+
     #[test]
     fn dvf_radius_and_metro_lines_are_rendered_correctly() {
         assert_eq!(format_km(1000), "1 km");

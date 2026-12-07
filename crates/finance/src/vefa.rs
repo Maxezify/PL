@@ -153,6 +153,17 @@ fn eur(v: Decimal) -> String {
     format!("{}\u{a0}€", fmt_amount(v))
 }
 
+/// Durée lisible : « 25 ans », « 27 ans et 4 mois », « 1 an », « 8 mois ».
+fn years_months_fr(months: u32) -> String {
+    let (years, rest) = (months / 12, months % 12);
+    let y = format!("{years} an{}", if years > 1 { "s" } else { "" });
+    match (years, rest) {
+        (0, m) => format!("{m} mois"),
+        (_, 0) => y,
+        (_, m) => format!("{y} et {m} mois"),
+    }
+}
+
 /// Plafond légal du dépôt de garantie selon le nombre de mois entre la réservation et l'acte.
 pub fn deposit_cap_pct(months_between: i32) -> Decimal {
     if months_between < 12 {
@@ -884,6 +895,18 @@ pub fn simulate_vefa(
             ));
         }
     }
+    // Norme HCSF : 25 ans de remboursement, plus un différé de 2 ans au plus quand l'entrée dans le logement
+    // suit l'octroi du crédit (achat sur plan), soit 27 ans au total.
+    let total_term_months = u32::from(inputs.months[MAIN]) + u32::from(prefinancing_months);
+    if inputs.loans[MAIN] > Decimal::ZERO && prefinancing_months > 24 && total_term_months > 27 * 12
+    {
+        warnings.push(format!(
+            "Préfinancement de {} mois suivi de {} de remboursement : le crédit durerait {} au total, au-delà des 27 ans admis par le Haut Conseil de stabilité financière (25 ans de remboursement et 2 ans de différé au plus pour un achat sur plan). La banque ne peut l'accorder que sur sa marge de dérogation (20 % de ses nouveaux crédits) : faites confirmer ce point par écrit, ou raccourcissez la durée du prêt.",
+            prefinancing_months,
+            years_months_fr(u32::from(inputs.months[MAIN])),
+            years_months_fr(total_term_months)
+        ));
+    }
     let after_delivery_outflow = inputs.monthly_credit + main.extra_monthly + inputs.owner_charges;
     if main.peak_construction > after_delivery_outflow {
         warnings.push(format!(
@@ -1250,6 +1273,39 @@ mod tests {
         assert!(r.prefinancing_months > 12);
         assert!(r.payment_if_prefinancing_exceeded > Decimal::ZERO);
         assert!(r.warnings.iter().any(|w| w.contains("Préfinancement de")));
+    }
+
+    #[test]
+    fn les_durees_se_lisent_en_ans_et_mois() {
+        assert_eq!(years_months_fr(8), "8 mois");
+        assert_eq!(years_months_fr(12), "1 an");
+        assert_eq!(years_months_fr(300), "25 ans");
+        assert_eq!(years_months_fr(328), "27 ans et 4 mois");
+        assert_eq!(years_months_fr(13), "1 an et 1 mois");
+    }
+
+    #[test]
+    fn un_prefinancement_de_plus_de_deux_ans_sort_des_27_ans_du_hcsf() {
+        let hcsf = |r: &VefaSimulation| r.warnings.iter().any(|w| w.contains("27 ans"));
+        // Chantier court (19 mois de préfinancement) : 25 ans + 19 mois restent dans la norme
+        assert!(!hcsf(&sim(&base_settings())));
+
+        let mut long = base_settings();
+        long.delivery_month = "2030-02".into(); // apport versé d'abord : le prêt part plus tard que l'acte
+        long.max_prefinancing_months = 48;
+        let r = sim(&long);
+        assert!(r.prefinancing_months > 24, "{}", r.prefinancing_months);
+        assert!(hcsf(&r), "{:?}", r.warnings);
+        // Une alerte distincte de celle de la durée de préfinancement prévue dans l'offre (48 mois, non dépassée)
+        assert!(!r.warnings.iter().any(|w| w.contains("au-delà des 48 mois")));
+
+        // Prêt sur 20 ans : 20 ans + plus de 2 ans de préfinancement restent sous les 27 ans
+        let p = BorrowerProfile {
+            target_duration_years: 20,
+            ..Default::default()
+        };
+        let short_loan = simulate_vefa(&p, &Baremes2026::default(), &long);
+        assert!(!hcsf(&short_loan), "{:?}", short_loan.warnings);
     }
 
     #[test]

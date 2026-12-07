@@ -12,3 +12,8 @@ chrome-extension/
 # Python
 __pycache__/
 *.pyc
+
+# Clés de signature : seule la clé publique est versionnée (docs/SIGNATURE-MISES-A-JOUR.md)
+*.pem
+*.key
+!keys/update-signing-public.pem

@@ -10,3 +10,8 @@ rust_decimal_macros.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+
+[dev-dependencies]
+# Même configuration que l'application (axum active `raw_value`) : le test de sauvegarde piégée
+# (tests/sauvegarde_json_hostile.rs) reproduit le cas réel même lancé seul avec `-p`.
+serde_json = { workspace = true, features = ["raw_value"] }

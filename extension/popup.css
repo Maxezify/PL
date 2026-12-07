@@ -6,7 +6,7 @@
   --pop-ink: #132338;
   --pop-ink-2: #4a5b70;
   --pop-ink-3: #5b6b7f;
-  --pop-muted-label: #768597;
+  --pop-muted-label: #5f6c7d;
   --pop-border: rgba(19, 35, 56, 0.12);
   --pop-border-strong: rgba(19, 35, 56, 0.22);
   --pop-head-bg: #101e30;
@@ -150,7 +150,7 @@ input:checked + .slider::before { transform: translateX(20px); }
 .btn:disabled { opacity: 0.6; cursor: wait; }
 .btn-primary { background: var(--pop-primary-bg); color: var(--pop-primary-ink); }
 .btn-primary:hover { background: var(--pop-primary-hover); }
-.btn-gold { background: #c45d3a; color: #ffffff; padding: 7px 10px; font-size: 12px; }
+.btn-gold { background: #b05434; color: #ffffff; padding: 7px 10px; font-size: 12px; }
 .btn-gold:hover { background: #a84d2e; }
 .btn-secondary {
   background: var(--pop-surface);

@@ -1,11 +1,27 @@
 {
   "skills": {
+    "accessibility": {
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+      "computedHash": "c668809f5df57feb87cc06f1bc37fb340d1d92e26bacb6edbeab9258d22e76a5",
+      "installMode": "copy",
+      "skillPath": "skills/accessibility/SKILL.md",
+      "source": "addyosmani/web-quality-skills",
+      "sourceType": "github"
+    },
     "chrome-extensions": {
       "commit": "9eb7c2884b645e85d6da1731fcaa96f5146f01a6",
       "computedHash": "802ef1e0135ebd69e0eec533914754ba8ed0f080af86e55400de6e7fb22e6bae",
       "installMode": "copy",
       "skillPath": "skills/chrome-extensions/SKILL.md",
       "source": "GoogleChrome/modern-web-guidance",
+      "sourceType": "github"
+    },
+    "github-actions-hardening": {
+      "commit": "8d5f0a6ce22af2bf95525d1a547fc59793f5cf9e",
+      "computedHash": "ce7df8e90622480a41ffae4a81c78dbf4de3a6965cc21a91693efdf15fb3284c",
+      "installMode": "copy",
+      "skillPath": "skills/github-actions-hardening/SKILL.md",
+      "source": "github/awesome-copilot",
       "sourceType": "github"
     },
     "playwright-best-practices": {
@@ -32,12 +48,28 @@
       "source": "obra/superpowers",
       "sourceType": "github"
     },
+    "test-driven-development": {
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "computedHash": "2782702b2cf69ace085ed30d067b6f8bfd2d777ad51770fc5bdae9cb5c1b5c04",
+      "installMode": "copy",
+      "skillPath": "skills/test-driven-development/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
     "verification-before-completion": {
       "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
       "computedHash": "09b0e3a4689c1c38a3b8fc6ef57a1d4165aa33c0013d546dbde9dd348941a319",
       "installMode": "copy",
       "skillPath": "skills/verification-before-completion/SKILL.md",
       "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "web-design-guidelines": {
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "computedHash": "5994e4cfd86144903d2ba750f862b9e36af15e3297aac983679e347b99f6cb71",
+      "installMode": "copy",
+      "skillPath": "skills/web-design-guidelines/SKILL.md",
+      "source": "vercel-labs/agent-skills",
       "sourceType": "github"
     }
   },

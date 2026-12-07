@@ -60,6 +60,10 @@
       label: 'ANIL — Acheter sur plan',
       url: 'https://www.anil.org/votre-besoin/acheter/types-dachat/achat-sur-plan/',
     },
+    hcsf: {
+      label: 'Haut Conseil de stabilité financière — Mesure relative à l’octroi de crédits immobiliers',
+      url: 'https://www.economie.gouv.fr/hcsf/mesures/mesure-relative-loctroi-de-credits-immobiliers',
+    },
     anilCredit: {
       label: 'ANIL — Contrat de crédit immobilier',
       url: 'https://www.anil.org/votre-besoin/acheter/financement/contrat-de-credit-immobilier/',
@@ -272,12 +276,13 @@
           'C’est la question clé. Si vous signez l’acte début 2027 pour une livraison au 3e trimestre 2028, vous ne remboursez pas votre crédit pendant le chantier : le remboursement du capital (l’amortissement) commence après la livraison, une fois tous les fonds versés.',
           'En revanche, dès que la banque verse une première somme au promoteur, elle vous facture des intérêts sur les sommes déjà versées : ce sont les intérêts intercalaires. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence. S’y ajoute l’assurance emprunteur. Selon le contrat, elle est calculée sur tout le capital emprunté ou sur les seules sommes débloquées : le simulateur retient par prudence tout le capital dès le premier déblocage, réglage modifiable ci-dessus.',
           'Leur montant grossit à chaque appel de fonds : faible au début, il atteint son maximum juste avant la livraison, quand 95 % du prix ont été versés. Ces intérêts ne remboursent aucun capital : ils s’ajoutent au coût de l’achat. La période pendant laquelle ils courent s’appelle le préfinancement. L’offre de prêt peut lui fixer une durée maximale : si le chantier la dépasse, le remboursement peut commencer avant la remise des clés. Faites préciser cette durée par écrit.',
+          'La norme du Haut Conseil de stabilité financière limite un crédit immobilier à 25 ans de remboursement, plus 2 ans de différé au plus quand l’entrée dans le logement suit l’octroi du crédit, comme en achat sur plan : 27 ans au total. Avec un prêt de 25 ans, un préfinancement de plus de 2 ans dépasse cette limite, et la banque ne peut l’accorder que sur sa marge de dérogation. Le simulateur vous prévient dans ce cas.',
           'Attention en comparant les offres : service-public.fr précise que les intérêts intercalaires ne sont pas pris en compte dans le calcul du TAEG. Le coût affiché par l’offre ne les contient donc pas ; ce simulateur les chiffre à part.',
           s && firstPaid
             ? `Dans votre simulation : premier déblocage en ${monthLabel(s.first_disbursement_month)}, ${plural(num(s.prefinancing_months), 'mois', 'mois')} de préfinancement. Intérêts et assurance : ${fmtEur(num(firstPaid.interest_paid) + num(firstPaid.interest_capitalized) + num(firstPaid.insurance))} le premier mois, jusqu’à ${fmtEur(s.peak_monthly_interest_and_insurance)} par mois avant la livraison ; au total ${fmtEur(total)} d’intérêts et ${fmtEur(s.total_insurance)} d’assurance.`
             : '',
         ].filter(Boolean),
-        sources: ['anilCredit', 'spCredit', 'spLivraison'],
+        sources: ['anilCredit', 'spCredit', 'spLivraison', 'hcsf'],
       },
       {
         id: 'differe',
@@ -686,7 +691,7 @@
         xLabels += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" class="vf-axis-text">${esc(monthLabel(r.month, true))}</text>`;
       }
       // Zone de survol : toute la colonne (plus large que la barre)
-      bars += `<rect x="${(padL + slot * i).toFixed(1)}" y="${padT}" width="${slot.toFixed(1)}" height="${innerH}" class="vf-hit" data-vf-month="${i}" tabindex="0" aria-label="${esc(monthLabel(r.month))} : ${esc(fmtEur(r.monthly_outflow))}" />`;
+      bars += `<rect x="${(padL + slot * i).toFixed(1)}" y="${padT}" width="${slot.toFixed(1)}" height="${innerH}" class="vf-hit" data-vf-month="${i}" tabindex="0" role="img" aria-label="${esc(monthLabel(r.month))} : ${esc(fmtEur(r.monthly_outflow))}" />`;
     });
 
     const legend = SERIES.map(

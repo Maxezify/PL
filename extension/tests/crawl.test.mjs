@@ -508,7 +508,13 @@ test('collecte : le nombre annoncé limite les cartes, son absence ne les vide j
 /* ---------- Collecte interrompue (service worker MV3 arrêté en pleine collecte) ---------- */
 
 /** background.js avec un stockage local réel (en mémoire), un fetch et des onglets simulés. */
-function loadBackgroundWith({ fetchImpl, tabsQuery = async () => [], sendMessage = async () => ({ ok: true }) }) {
+function loadBackgroundWith({
+  fetchImpl,
+  tabsQuery = async () => [],
+  sendMessage = async () => ({ ok: true }),
+  windowsCreate = null,
+  manifest = { version: '0.0.0-test' },
+}) {
   const store = {};
   const inert = new Proxy(function () {}, {
     get: (_t, prop) => (prop === 'then' ? undefined : inert),
@@ -530,8 +536,9 @@ function loadBackgroundWith({ fetchImpl, tabsQuery = async () => [], sendMessage
   const area = (overrides) => new Proxy({}, { get: (_t, p) => (p in overrides ? overrides[p] : inert) });
   const chrome = area({
     storage: area({ local }),
-    runtime: area({ getManifest: () => ({ version: '0.0.0-test' }) }),
+    runtime: area({ getManifest: () => manifest }),
     tabs: area({ query: tabsQuery, sendMessage }),
+    ...(windowsCreate ? { windows: area({ create: windowsCreate }) } : {}),
   });
   const sandbox = { URL, URLSearchParams, console, setTimeout, clearTimeout, chrome, fetch: fetchImpl };
   sandbox.globalThis = sandbox;
@@ -646,4 +653,61 @@ test('collecte interrompue : trace trop ancienne oubliée, collecte vivante jama
   await B.recoverInterruptedCrawls();
   assert.equal(fetches, 0);
   assert.deepEqual(Object.keys(store).sort(), ['crawlRecord:live', 'enabled']);
+});
+
+/* ---------- Démarrage d'une collecte : ce que l'extension accepte d'ouvrir ---------- */
+
+test('démarrage de collecte : seul un portail reconnu en HTTPS est ouvert, le moteur local seul est appairé', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const essai = async ({ endpoint = 'http://127.0.0.1:8787', jobUrl, token = 'jeton-page' }) => {
+    const fetched = [];
+    const windows = [];
+    const { B, store } = loadBackgroundWith({
+      manifest,
+      fetchImpl: async (url) => {
+        fetched.push(url);
+        return jsonResponse(200, { job: { id: 'j1', url: jobUrl, status: 'running' }, local_token: token, known_urls: [] });
+      },
+      windowsCreate: async (opts) => {
+        windows.push(opts.url);
+        return { id: 9, tabs: [] }; // pas d'onglet : la collecte s'arrête juste après l'ouverture
+      },
+    });
+    const erreur = await B.startCrawlJob('j1', endpoint, null, token).then(() => null, (e) => e.message);
+    return { fetched, windows, store, erreur };
+  };
+
+  // Portail reconnu (manifest) en HTTPS : la fenêtre de collecte s'ouvre
+  const ok = await essai({ jobUrl: 'https://www.selogerneuf.com/recherche?localities=1&nb_pieces=2' });
+  assert.deepEqual(ok.windows, ['https://www.selogerneuf.com/recherche?localities=1&nb_pieces=2']);
+  assert.equal(ok.store.endpoint, 'http://127.0.0.1:8787');
+  assert.equal(ok.store.localToken, 'jeton-page');
+
+  // Adresse renvoyée hors portail reconnu : rien n'est ouvert, l'appairage existant n'est pas modifié
+  for (const jobUrl of [
+    'https://exemple-hameconnage.test/connexion',
+    'http://www.seloger.com/annonces/achat/appartement/1.htm',
+    'https://www.seloger.com.exemple.test/annonces/',
+    'https://user:mdp@www.seloger.com/annonces/',
+    'javascript:alert(1)',
+    'file:///C:/Users/',
+    'chrome://settings/',
+    '',
+    undefined,
+  ]) {
+    const r = await essai({ jobUrl });
+    assert.deepEqual(r.windows, [], String(jobUrl));
+    assert.ok(r.erreur, `refus attendu pour ${jobUrl}`);
+    assert.equal('endpoint' in r.store, false, `appairage inchangé pour ${jobUrl}`);
+    assert.equal('localToken' in r.store, false, `jeton inchangé pour ${jobUrl}`);
+  }
+
+  // Moteur qui n'est pas l'application locale : aucune requête, aucun appairage
+  for (const endpoint of ['https://exemple.test', 'http://192.168.1.10:8787', 'http://127.0.0.1.exemple.test:8787', 'file:///tmp']) {
+    const r = await essai({ endpoint, jobUrl: 'https://www.selogerneuf.com/recherche?localities=1' });
+    assert.deepEqual(r.fetched, [], endpoint);
+    assert.deepEqual(r.windows, [], endpoint);
+    assert.ok(r.erreur, `refus attendu pour ${endpoint}`);
+    assert.equal('endpoint' in r.store, false, endpoint);
+  }
 });

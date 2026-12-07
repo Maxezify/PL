@@ -152,7 +152,7 @@ test('explications : neuf chapitres, sources officielles uniquement, chiffres de
     for (const k of c.sources) assert.ok(V.SRC[k], `source connue : ${k}`);
   }
   const hosts = new Set(Object.values(V.SRC).filter((s) => s.url).map((s) => new URL(s.url).host));
-  assert.deepEqual([...hosts].sort(), ['bofip.impots.gouv.fr', 'www.anil.org', 'www.labanquepostale.fr', 'www.service-public.gouv.fr']);
+  assert.deepEqual([...hosts].sort(), ['bofip.impots.gouv.fr', 'www.anil.org', 'www.economie.gouv.fr', 'www.labanquepostale.fr', 'www.service-public.gouv.fr']);
   const server = readFileSync(new URL('../../crates/server/src/lib.rs', import.meta.url), 'utf8');
   const block = server.slice(server.indexOf('const OFFICIAL_INFO_HOSTS'), server.indexOf('];', server.indexOf('const OFFICIAL_INFO_HOSTS')));
   const allowed = new Set([...block.matchAll(/"([a-z0-9.-]+)"/g)].map((m) => m[1]));
@@ -233,6 +233,9 @@ test('explications conformes aux sources relues lors de l’audit', () => {
   assert.equal(depot.bullets.length, 5, 'les 5 cas de restitution du dépôt (service-public.fr F2963)');
   assert.ok(JSON.stringify(depot).includes('à compter du lendemain de la première présentation de la lettre recommandée'));
   assert.ok(JSON.stringify(by('intercalaires')).includes('ne sont pas pris en compte dans le calcul du TAEG'));
+  // Norme HCSF : 25 ans de remboursement + 2 ans de différé au plus en achat sur plan
+  assert.ok(JSON.stringify(by('intercalaires')).includes('27 ans au total'), 'durée HCSF avec préfinancement');
+  assert.ok(by('intercalaires').sources.includes('hcsf'));
   const livraison = JSON.stringify(by('livraison'));
   for (const rule of ['modèle H2', '90 jours après l’achèvement', '1 an après la réception des travaux', 'à partir de la réception des travaux', 'après le 31 décembre de l’année qui suit la déclaration']) {
     assert.ok(livraison.includes(rule), rule);
@@ -249,5 +252,15 @@ test('explications conformes aux sources relues lors de l’audit', () => {
   const all = JSON.stringify(chapters);
   for (const claim of ['souvent', 'la plus courante', 'est fréquent', 'toute la petite couronne']) {
     assert.ok(!all.includes(claim), claim);
+  }
+});
+
+test('graphique VEFA : chaque colonne focalisable a un rôle d’image, son libellé est donc lu (axe : aria-prohibited-attr)', () => {
+  const html = V.renderVefaHtml(RESP, { detailsState: new Map() });
+  const hits = [...html.matchAll(/<rect\b[^>]*class="vf-hit"[^>]*>/g)].map((m) => m[0]);
+  assert.ok(hits.length > 0, 'zones de survol présentes');
+  for (const rect of hits) {
+    assert.match(rect, /\brole="img"/, rect);
+    assert.match(rect, /\baria-label="[^"]+"/, rect);
   }
 });

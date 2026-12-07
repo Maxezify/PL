@@ -1,5 +1,39 @@
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:8787';
 
+/** Domaines des portails où l'extension lit les pages : les `https://*.<domaine>/*` du manifest (une seule liste). */
+function allowedPortalDomains() {
+  const perms = chrome.runtime.getManifest()?.host_permissions || [];
+  return perms
+    .map((p) => /^https:\/\/\*\.([a-z0-9.-]+)\/\*$/i.exec(String(p))?.[1]?.toLowerCase())
+    .filter(Boolean);
+}
+
+/** Adresse qu'une collecte peut ouvrir : HTTPS, sans identifiants, sur un portail du manifest ou l'un de ses sous-domaines. */
+function isAllowedCrawlUrl(raw) {
+  let u;
+  try {
+    u = new URL(String(raw ?? ''));
+  } catch (_) {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  const host = u.hostname.toLowerCase();
+  return allowedPortalDomains().some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+/** Moteur local `http://127.0.0.1:<port>` ou `http://localhost:<port>` : son origine, sinon null. */
+function localEngineBase(raw) {
+  let u;
+  try {
+    u = new URL(String(raw ?? ''));
+  } catch (_) {
+    return null;
+  }
+  if (u.protocol !== 'http:' || u.username || u.password) return null;
+  if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return null;
+  return u.origin;
+}
+
 // Collecte en cours, en mémoire seulement : perdue à chaque arrêt du service worker (voir « COLLECTE INTERROMPUE »)
 let activeCrawl = null;
 
@@ -620,11 +654,12 @@ async function waitWhilePaused(ctx, tabId) {
 }
 
 async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
-  const base = (endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
-  const cleanPassed = String(passedToken || '').trim();
-  if (cleanPassed) {
-    await chrome.storage.local.set({ localToken: cleanPassed, endpoint: base });
+  // La page de lancement est servie par le moteur local : toute autre adresse est refusée d'emblée
+  const base = localEngineBase(endpoint || DEFAULT_ENDPOINT);
+  if (!base) {
+    throw new Error("Adresse du moteur refusée : seule l'application Maxence-Immo de cet ordinateur lance une collecte.");
   }
+  const cleanPassed = String(passedToken || '').trim();
   const headers = await getAuthHeaders({}, cleanPassed);
   const resp = await fetch(`${base}/api/crawl/${encodeURIComponent(jobId)}`, { headers });
   if (!resp.ok) {
@@ -632,14 +667,15 @@ async function startCrawlJob(jobId, endpoint, launchTabId, passedToken = '') {
     throw new Error(txt || `Collecte introuvable (HTTP ${resp.status})`);
   }
   const detail = await resp.json();
+  // Seule une recherche sur un portail reconnu (HTTPS) est ouverte, quoi que contienne la réponse
+  if (!isAllowedCrawlUrl(detail?.job?.url)) {
+    throw new Error('Adresse de collecte refusée : seuls les portails immobiliers reconnus (HTTPS) sont ouverts.');
+  }
 
   const resolvedToken = (detail.local_token || cleanPassed || '').trim();
-  // Auto-appairage du jeton local si non encore configuré dans l'extension
+  // Auto-appairage (jeton + adresse du moteur), une fois la collecte vérifiée
   if (resolvedToken) {
-    const stored = await chrome.storage.local.get(['localToken']);
-    if (!stored.localToken || stored.localToken.trim() !== resolvedToken) {
-      await chrome.storage.local.set({ localToken: resolvedToken, endpoint: base });
-    }
+    await chrome.storage.local.set({ localToken: resolvedToken, endpoint: base });
   }
 
   // Arrêter toute collecte précédente proprement et fermer son ancienne fenêtre dédiée si encore ouverte
@@ -893,7 +929,7 @@ async function runCrawlLoop(ctx) {
           current_action: `Page ${page} : ${filteredOut} annonce${filteredOut > 1 ? 's' : ''} hors T2 ignorée${filteredOut > 1 ? 's' : ''}.`,
         });
         const target = scanRes.nextPageHref;
-        if (!target) break;
+        if (!target || !isAllowedCrawlUrl(target)) break;
         await chrome.tabs.update(ctx.searchTabId, { url: target });
         continue;
       }
@@ -929,6 +965,8 @@ async function runCrawlLoop(ctx) {
 
       if (ctx.visitedUrls.has(card.url)) continue;
       ctx.visitedUrls.add(card.url);
+      // Lien d'annonce hors portail reconnu (page piégée, redirection) : jamais ouvert
+      if (!isAllowedCrawlUrl(card.url)) continue;
 
       if (ctx.job.skip_known && ctx.knownUrls.has(card.url)) {
         await reportCrawlStatus(ctx, {
@@ -1061,7 +1099,7 @@ async function runCrawlLoop(ctx) {
           nextRes?.href ||
           scanRes.nextPageHref ||
           buildFallbackNextPageUrl(prevUrl, page + 1);
-        if (targetUrl && targetUrl !== prevUrl) {
+        if (targetUrl && targetUrl !== prevUrl && isAllowedCrawlUrl(targetUrl)) {
           await chrome.tabs.update(ctx.searchTabId, { url: targetUrl });
           await waitForTabComplete(ctx.searchTabId);
           transition = await waitForPageCardsChange(ctx.searchTabId, prevFirstCardUrl, 6500);

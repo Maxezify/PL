@@ -1080,7 +1080,7 @@
           ? `${fmtM2(op.buyable_m2_ancien)} ancien · ${fmtM2(op.buyable_m2_brs)} BRS`
           : `${fmtM2(op.buyable_m2_ancien)} ancien · ${fmtM2(op.buyable_m2_neuf)} neuf`;
         return `
-          <div class="ranked-row" data-open-station="${esc(st.id)}">
+          <div class="ranked-row" data-open-station="${esc(st.id)}" role="button" tabindex="0">
             <div class="score-chip ${scoreClass(op.score)}">${op.score}</div>
             <div class="row-main">
               <div class="row-title">${esc(st.name)} <span style="font-weight:400;color:var(--ink-muted)">(${esc(st.department)})</span></div>
@@ -1129,7 +1129,7 @@
             ? `${fmtEur(Number(l.financing.monthly_credit_with_insurance) + Number(l.financing.monthly_brs_fee || 0))}/m`
             : '—';
           return `
-            <div class="ranked-row" data-open-listing="${esc(l.id)}">
+            <div class="ranked-row" data-open-listing="${esc(l.id)}" role="button" tabindex="0">
               <div class="score-chip ${scoreClass(l.score.total)}">${l.score.total}</div>
               <div class="row-main">
                 <div class="row-title">${esc(l.title)}</div>
@@ -1675,7 +1675,7 @@
       ? visibleOps
           .map(
             (op) => `
-            <div class="ranked-row" data-pick-station="${esc(op.station.id)}">
+            <div class="ranked-row" data-pick-station="${esc(op.station.id)}" role="button" tabindex="0">
               <div class="score-chip ${scoreClass(op.score)}" style="width:34px;height:34px;font-size:13px;">${op.score}</div>
               <div class="row-main">
                 <div class="row-title">${esc(op.station.name)}</div>
@@ -2977,6 +2977,10 @@
       state.selectedListingId = items[0].id;
     }
 
+    // Un nouveau rendu (sélection, données rechargées) ne doit pas faire perdre le focus clavier à l'annonce
+    const focusedListingId = listEl.contains(document.activeElement)
+      ? document.activeElement.getAttribute('data-select-listing')
+      : null;
     listEl.innerHTML = items
       .map((l) => {
         const selected = l.id === state.selectedListingId;
@@ -2994,7 +2998,7 @@
           ? `<span class="tag tag-info" title="Lots T2 capturés sur la fiche du programme">${capInfo.offers} lot${capInfo.offers > 1 ? 's' : ''} T2 · ${capInfo.offersUnderCeiling} sous plafond</span>`
           : '';
         return `
-          <div class="listing-item ${selected ? 'selected' : ''}" data-select-listing="${esc(l.id)}">
+          <div class="listing-item ${selected ? 'selected' : ''}" data-select-listing="${esc(l.id)}" role="button" tabindex="0" aria-pressed="${selected ? 'true' : 'false'}">
             <div style="display:flex;gap:11px;align-items:center;">
               <div class="score-chip ${scoreClass(l.score.total)}">${l.score.total}</div>
               <div class="row-main">
@@ -3027,6 +3031,12 @@
         renderListings();
       })
     );
+    if (focusedListingId) {
+      const again = Array.from(listEl.querySelectorAll('[data-select-listing]')).find(
+        (el) => el.dataset.selectListing === focusedListingId
+      );
+      if (again) again.focus();
+    }
 
     const active = items.find((l) => l.id === state.selectedListingId);
     if (active) {
@@ -3658,7 +3668,7 @@
       .map(
         (item) => `
         <div class="check-row ${item.completed ? 'done' : ''}">
-          <input type="checkbox" data-check-id="${esc(item.id)}" ${item.completed ? 'checked' : ''} />
+          <input type="checkbox" data-check-id="${esc(item.id)}" aria-label="${esc(item.label)}" ${item.completed ? 'checked' : ''} />
           <div class="check-body">
             <div style="display:flex;justify-content:space-between;gap:8px;">
               <span class="check-label">${esc(item.label)}</span>
@@ -4627,6 +4637,33 @@
         closeDossierModal();
         closeUpdateModal();
       }
+    });
+
+    // Lignes cliquables (gares, annonces) : activables au clavier comme un bouton (Entrée ou Espace).
+    // Le rendu qui suit le clic recrée la ligne : le focus revient sur la nouvelle, sinon il retomberait en haut de page.
+    const KEYBOARD_ROWS = ['data-open-station', 'data-open-listing', 'data-pick-station', 'data-select-listing'];
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const row = e.target.closest?.(KEYBOARD_ROWS.map((a) => `[${a}]`).join(','));
+      if (!row || row !== e.target) return;
+      e.preventDefault();
+      const attr = KEYBOARD_ROWS.find((a) => row.hasAttribute(a));
+      const value = row.getAttribute(attr);
+      row.click();
+      // Le nouveau rendu peut arriver un peu plus tard (données rechargées) : on attend que la ligne d'origine
+      // soit remplacée, sans jamais reprendre le focus si l'utilisateur l'a déjà déplacé ailleurs.
+      let tries = 0;
+      const restore = () => {
+        const active = document.activeElement;
+        if (active === row && row.isConnected) {
+          if (++tries < 10) setTimeout(restore, 50);
+          return;
+        }
+        if (active && active !== document.body && active.isConnected) return;
+        const again = [...document.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === value && el.offsetParent);
+        again?.focus();
+      };
+      setTimeout(restore, 0);
     });
 
     $('#btn-reclassify-listings')?.addEventListener('click', async () => {

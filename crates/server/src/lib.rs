@@ -1,6 +1,6 @@
 use anyhow::Result;
 use axum::{
-    extract::{Path, Query, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{
@@ -396,6 +396,10 @@ async fn require_local_or_token(
     Ok(next.run(req).await)
 }
 
+/// Taille maximale d'une sauvegarde restaurée. Les autres routes gardent la limite par défaut d'axum (2 Mo) ;
+/// une sauvegarde réelle la dépasse (6 à 12 Ko par annonce, isochrones IGN détaillées des 63 gares).
+const BACKUP_IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
 pub fn build_router(state: AppState) -> Router {
     let port = state.port;
     let cors = CorsLayer::new()
@@ -454,7 +458,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/vefa", get(api_get_vefa).put(api_put_vefa))
         .route("/api/backup/export", get(api_export_backup))
-        .route("/api/backup/import", post(api_import_backup))
+        .route(
+            "/api/backup/import",
+            post(api_import_backup).layer(DefaultBodyLimit::max(BACKUP_IMPORT_MAX_BYTES)),
+        )
         .route("/api/open-external", post(api_open_external))
         .route("/api/update/check", get(api_check_update))
         .route("/api/update/install", post(api_install_update))
@@ -561,22 +568,44 @@ pub async fn start_server(
     Ok((bound, handle))
 }
 
+/// Politique de sécurité du contenu de l'interface : seuls les fichiers de l'application s'exécutent (aucun
+/// script en ligne ou injecté), les données ne partent que vers le moteur local (et l'IPC Tauri), les fonds
+/// de carte viennent de l'IGN et d'OpenStreetMap, et aucune page étrangère ne peut afficher l'interface.
+const UI_CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self'; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' data: blob: https://data.geopf.fr https://tile.openstreetmap.org; ",
+    "font-src 'self'; ",
+    "connect-src 'self' ipc: http://ipc.localhost; ",
+    "object-src 'none'; ",
+    "base-uri 'none'; ",
+    "form-action 'self'; ",
+    "frame-ancestors 'none'"
+);
+
 async fn serve_ui_asset(uri: Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
     let path = if raw.is_empty() { "index.html" } else { raw };
+    let security_headers = |mime: &str| {
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                UI_CONTENT_SECURITY_POLICY.to_string(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ]
+    };
 
     if let Some(file) = UiAssets::get(path) {
         let mime = mime_guess::from_path(path).first_or_octet_stream();
-        return (
-            [(header::CONTENT_TYPE, mime.as_ref())],
-            file.data.into_owned(),
-        )
-            .into_response();
+        return (security_headers(mime.as_ref()), file.data.into_owned()).into_response();
     }
 
     if let Some(index) = UiAssets::get("index.html") {
         return (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            security_headers("text/html; charset=utf-8"),
             index.data.into_owned(),
         )
             .into_response();
@@ -3554,6 +3583,15 @@ fn canonicalize_property_condition(raw: &str) -> Option<String> {
 /// Extrait l'état du bien (ex: bloc SeLoger « Performance énergétique → État : Rénovation nécessaire »,
 /// ou champ Leboncoin « État général : Travaux à prévoir ») en ignorant les faux positifs légaux
 /// (« État des risques », « État futur d'achèvement », etc.).
+/// Valeur d'une ligne « Libellé : valeur » (séparateur `:`, `-` ou `–`), sans espaces autour.
+/// Le séparateur est sauté selon sa longueur réelle : `–` occupe 3 octets en UTF-8.
+fn value_after_label_separator(line: &str) -> Option<&str> {
+    let (idx, sep) = line
+        .char_indices()
+        .find(|(_, c)| matches!(c, ':' | '-' | '–'))?;
+    Some(line[idx + sep.len_utf8()..].trim())
+}
+
 pub fn extract_property_condition_from_text(raw: &str) -> Option<String> {
     let lines: Vec<&str> = raw
         .lines()
@@ -3589,8 +3627,7 @@ pub fn extract_property_condition_from_text(raw: &str) -> Option<String> {
                     || rest_trim.starts_with('–')
                 {
                     // Extrait la portion originale correspondante après le séparateur
-                    if let Some(sep_idx) = line.find([':', '-', '–']) {
-                        let val = line[sep_idx + 1..].trim();
+                    if let Some(val) = value_after_label_separator(line) {
                         if let Some(canon) = canonicalize_property_condition(val) {
                             return Some(canon);
                         }
@@ -3791,8 +3828,7 @@ pub fn extract_delivery_date_from_text(raw: &str) -> Option<String> {
         {
             let trimmed = rest.trim_start();
             if trimmed.starts_with(':') || trimmed.starts_with('-') || trimmed.starts_with('–') {
-                if let Some(sep) = line.find([':', '-', '–']) {
-                    let val = line[sep + 1..].trim();
+                if let Some(val) = value_after_label_separator(line) {
                     if val.chars().count() >= 3 && val.chars().count() <= 45 {
                         return Some(val.to_string());
                     }
@@ -3820,8 +3856,7 @@ pub fn extract_construction_stage_from_text(raw: &str) -> Option<String> {
         } else if let Some(rest) = low.strip_prefix("avancement") {
             let trimmed = rest.trim_start();
             if trimmed.starts_with(':') || trimmed.starts_with('-') || trimmed.starts_with('–') {
-                if let Some(sep) = line.find([':', '-', '–']) {
-                    let val = line[sep + 1..].trim();
+                if let Some(val) = value_after_label_separator(line) {
                     if val.chars().count() >= 3 && val.chars().count() <= 45 {
                         return Some(val.to_string());
                     }
@@ -11055,6 +11090,307 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Une vraie sauvegarde dépasse vite la limite par défaut d'axum (2 Mo) : environ 6 à 12 Ko par annonce
+    /// capturée, et les isochrones IGN des 63 gares (polygones détaillés). La restauration ne doit pas
+    /// échouer sur « length limit exceeded » au moment où l'on en a besoin (nouvel ordinateur, réinstallation).
+    #[tokio::test]
+    async fn une_sauvegarde_volumineuse_se_restaure() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+
+        let mut bundle = storage.export_backup().unwrap();
+        // 63 isochrones de 2 500 sommets chacune : environ 6 Mo de JSON compact
+        let ring: Vec<serde_json::Value> = (0..2_500)
+            .map(|i| {
+                let a = i as f64 / 2_500.0 * std::f64::consts::TAU;
+                serde_json::json!([2.4512345 + 0.01 * a.cos(), 48.7912345 + 0.01 * a.sin()])
+            })
+            .collect();
+        bundle.cached_isochrones = (0..63)
+            .map(|i| maxence_immo_domain::CachedStationIsochrone {
+                station_id: format!("gare-{i}"),
+                isochrone_10m_geojson: serde_json::json!({
+                    "type": "Polygon",
+                    "coordinates": [ring.clone()]
+                }),
+                source: "ign_bdtopo".to_string(),
+                updated_at: Utc::now(),
+            })
+            .collect();
+        let body = serde_json::to_string(&bundle).unwrap();
+        assert!(body.len() > 4 * 1024 * 1024, "{} octets", body.len());
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backup/import")
+                    .header("host", "127.0.0.1:8787")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let text = axum::body::to_bytes(res.into_body(), 1 << 22)
+            .await
+            .map(|b| {
+                String::from_utf8_lossy(&b)
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(storage.export_backup().unwrap().cached_isochrones.len(), 63);
+    }
+
+    /// Défense en profondeur contre l'injection de code : même si un texte d'annonce piégé échappait un jour
+    /// à l'échappement HTML, le navigateur (Chrome ou WebView2) refuse tout script qui n'est pas un fichier
+    /// de l'application. Aucune page étrangère ne peut non plus afficher l'interface dans un cadre.
+    #[tokio::test]
+    async fn l_interface_est_servie_avec_une_politique_de_contenu_stricte() {
+        for path in [
+            "/",
+            "/index.html",
+            "/app.js",
+            "/styles.css",
+            "/onglet-inconnu",
+        ] {
+            let res = serve_ui_asset(path.parse().unwrap()).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            let csp = res
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            let directive = |name: &str| {
+                csp.split(';')
+                    .map(str::trim)
+                    .find(|d| d.split_whitespace().next() == Some(name))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            assert_eq!(
+                directive("script-src"),
+                "script-src 'self'",
+                "{path} : {csp}"
+            );
+            assert_eq!(directive("object-src"), "object-src 'none'", "{path}");
+            assert_eq!(directive("base-uri"), "base-uri 'none'", "{path}");
+            assert_eq!(
+                directive("frame-ancestors"),
+                "frame-ancestors 'none'",
+                "{path}"
+            );
+            assert_eq!(
+                directive("connect-src").split_whitespace().nth(1),
+                Some("'self'"),
+                "{path}"
+            );
+            assert_eq!(
+                res.headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff"),
+                "{path}"
+            );
+        }
+    }
+
+    /// Le tiret demi-cadratin « – » occupe 3 octets en UTF-8 : couper la ligne un octet après lui
+    /// faisait paniquer l'analyse de la description, donc échouer la capture de l'annonce
+    /// (`/api/listings/ingest`) et le reclassement de toutes les annonces.
+    #[test]
+    fn un_tiret_long_apres_le_libelle_est_lu_sans_planter() {
+        assert_eq!(
+            extract_delivery_date_from_text("Programme neuf\nLivraison – 4e trimestre 2027"),
+            Some("4e trimestre 2027".to_string())
+        );
+        assert_eq!(
+            extract_delivery_date_from_text("Date de livraison – T2 2028"),
+            Some("T2 2028".to_string())
+        );
+        assert_eq!(
+            extract_construction_stage_from_text("Avancement – Travaux en cours"),
+            Some("Travaux en cours".to_string())
+        );
+        assert_eq!(
+            extract_property_condition_from_text("État – Très bon état"),
+            Some("Très bon état".to_string())
+        );
+        // Le trait d'union simple reste lu comme avant.
+        assert_eq!(
+            extract_delivery_date_from_text("Livraison - 1er semestre 2028"),
+            Some("1er semestre 2028".to_string())
+        );
+    }
+
+    /// Les descriptions d'annonces et les pages de référence viennent du web : aucune fonction
+    /// d'analyse ne doit paniquer, quels que soient les accents, tirets longs, symboles ou coupures.
+    /// Textes pseudo-aléatoires reproductibles, assemblés à partir des libellés réellement cherchés.
+    #[test]
+    fn analyse_de_texte_ne_panique_sur_aucun_assemblage() {
+        const MORCEAUX: &[&str] = &[
+            "Livraison",
+            "Date de livraison",
+            "Avancement",
+            "État",
+            "État du bien",
+            "État général",
+            "Année de construction",
+            "construit en ",
+            "Immeuble de ",
+            "Taxe foncière",
+            "Charges de copropriété",
+            "charges mensuelles",
+            "quote-part annuelle",
+            "Estimation de la facture énergétique",
+            "entre ",
+            " de ",
+            " et ",
+            " à ",
+            "soit ",
+            "Redevance foncière mensuelle",
+            "redevance :",
+            "loyer foncier",
+            "Type de chauffage",
+            "chauffage",
+            "pompe à chaleur",
+            "collectif",
+            "Gaz",
+            "zone a",
+            "zone a bis",
+            "taux fixe de",
+            "taux d'intérêt nominal annuel",
+            "Programme ",
+            "Résidence ",
+            "T2",
+            "PTZ",
+            "BRS",
+            "VEFA",
+            ":",
+            " : ",
+            "-",
+            " - ",
+            "–",
+            " – ",
+            "—",
+            "€",
+            " €",
+            "€/mois",
+            "/m²",
+            "m²",
+            "%",
+            " %",
+            ".",
+            ",",
+            ";",
+            "\n",
+            " ",
+            "\u{a0}",
+            "\u{202f}",
+            "0",
+            "1",
+            "12",
+            "121,50",
+            "1 455",
+            "1.080",
+            "3 000",
+            "2027",
+            "1968",
+            "4,05",
+            "é",
+            "è",
+            "à",
+            "ç",
+            "É",
+            "İ",
+            "ß",
+            "😀",
+            "²",
+            "\u{301}",
+            "\t",
+            "§",
+        ];
+        let mut graine: u64 = 0x5eed_2026_1207;
+        let mut suivant = || {
+            graine = graine
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (graine >> 33) as usize
+        };
+        for _ in 0..4_000 {
+            let n = 1 + suivant() % 14;
+            let texte: String = (0..n)
+                .map(|_| MORCEAUX[suivant() % MORCEAUX.len()])
+                .collect();
+            let resultat = std::panic::catch_unwind(|| {
+                let t = texte.as_str();
+                let _ = extract_energy_bill_from_text(t);
+                let _ = extract_monthly_copro_from_text(t);
+                let _ = extract_annual_tax_from_text(t);
+                let _ = extract_construction_year_from_text(t);
+                let _ = extract_heating_from_text(t);
+                let _ = extract_property_condition_from_text(t);
+                let _ = canonicalize_property_condition(t);
+                let _ = extract_monthly_brs_fee_from_text(t, 45.0);
+                let _ = extract_delivery_date_from_text(t);
+                let _ = extract_construction_stage_from_text(t);
+                let _ = extract_eligibility_tags_from_text(t);
+                let _ = normalize_eligibility_tag(t);
+                let _ = normalize_text_spaces(t);
+                let _ = normalize_french_number_token(t);
+                let _ = parse_next_euro_amount(t, 40);
+                let _ = parse_french_number_prefix(t);
+                let _ = extract_percentages_from_slice(t);
+                let _ = sanitize_program_name(Some(t));
+                let _ = sanitize_commune_and_postal(t, t, Some(t));
+                let _ = canonicalize_listing_url(t);
+                let _ = extract_postal_from_url(t);
+                let _ = infer_property_type_from_text(
+                    maxence_immo_domain::PropertyType::Ancien,
+                    t,
+                    t,
+                    Some(t),
+                    t,
+                    None,
+                );
+                let _ = parse_version_triplet(t);
+                let _ = parse_semver_tuple(t);
+                let _ = parse_ed25519_public_key_pem(t);
+                let _ = extract_manifest_version(t.as_bytes());
+                let _ = extract_bdf_usury_and_avg_rates(t);
+                let _ = extract_anil_psla_brs_ceilings(t);
+                let _ = extract_action_logement_terms(t);
+            });
+            assert!(resultat.is_ok(), "panique sur le texte {texte:?}");
+        }
     }
 
     #[test]

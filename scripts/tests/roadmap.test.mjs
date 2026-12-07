@@ -595,19 +595,38 @@ test('13e mois : expliqué avec la formule et un exemple chiffré', () => {
   assert.match(field, /2 600 €/);
 });
 
-test('13e mois versé en deux fois : le total de l’année compte, et l’aide a un champ par versement', () => {
+test('13e mois versé en deux fois : la feuille de route compte le total de l’année', () => {
   const m = R.buildRoadmap(baseInput());
   const s = step(m, 'profil-officiel');
   const all = [...s.details, ...s.actions].join(' ');
   assert.ok(!/versé qu.une fois par an/.test(all), 'un 13e mois peut être versé en deux fois');
   assert.match(all, /deux fois/);
-  const html = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
-  const field = html.slice(html.indexOf('name="monthly_net_before_tax"'), html.indexOf('name="monthly_income_tax"'));
-  assert.match(field, /deux fois/);
-  assert.match(field, /id="income-helper-13th"/);
-  assert.match(field, /id="income-helper-13th-2"/);
-  const helper = field.slice(field.indexOf('id="income-helper"'));
-  assert.ok(!/name="/.test(helper), 'les champs de l’aide ne sont jamais enregistrés');
-  const app = readFileSync(new URL('../../ui/app.js', import.meta.url), 'utf8');
-  assert.match(app, /#income-helper-13th-2/);
+  // Le calcul de l'aide (deux versements, rien d'enregistré en plus) est vérifié dans l'interface réelle :
+  // scripts/tests/ui.browser.test.mjs
+});
+
+test('feuille de route : la barre de progression porte un nom accessible (axe : aria-progressbar-name)', () => {
+  const html = R.renderRoadmapHtml(R.buildRoadmap(baseInput()));
+  const bar = html.match(/<div class="rm-progress-track"[^>]*>/);
+  assert.ok(bar, 'barre de progression présente');
+  assert.match(bar[0], /role="progressbar"/);
+  assert.match(bar[0], /aria-label="[^"]*[Aa]vancement[^"]*"/, bar[0]);
+});
+
+test('PTZ après 2027 : prolongation votée par le Sénat présentée comme non définitive, la règle en vigueur reste 2027', () => {
+  // Budget 2027 : prolongation jusqu’au 31/12/2030 votée par le Sénat le 24/11/2026, loi pas encore promulguée
+  assert.equal(R.constants.PTZ_OFFER_DEADLINE, '2027-12-31');
+  const m = R.buildRoadmap(baseInput());
+  const end = m.keyDates.find((d) => d.date === R.constants.PTZ_OFFER_DEADLINE && /Fin du PTZ/.test(d.label));
+  assert.ok(end, 'fin du PTZ dans les dates clés');
+  assert.match(end.detail, /31\/12\/2030/);
+  assert.match(end.detail, /Sénat/);
+  assert.match(end.detail, /pas encore définitive/);
+  assert.ok(!/pas votée à ce jour/.test(end.detail), 'formulation dépassée depuis le vote du Sénat');
+
+  const late = R.buildRoadmap(baseInput({ progress: { target_date: '2028-03-15', steps: {} } }));
+  const w = late.warnings.find((x) => /fin du PTZ/.test(x));
+  assert.ok(w);
+  assert.match(w, /2030/, 'l’alerte signale la prolongation possible sans la présenter comme acquise');
+  assert.match(w, /pas encore définitive/);
 });

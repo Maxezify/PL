@@ -52,6 +52,9 @@ cargo test --workspace
 node --test extension/tests/*.test.mjs
 
 # Tests de l'interface (plafonds par formule, classement des annonces, feuille de route, banques, simulateur VEFA…)
+# ui.browser.test.mjs ouvre l'interface servie par le vrai moteur (CSP, annonce piégée, clavier, 13e mois) :
+# il demande Playwright et `cargo build -p maxence-immo-server`, et vérifie l'accessibilité WCAG 2.2 AA
+# si axe-core est disponible (AXE_CORE_PATH=<chemin>/axe-core/axe.min.js) ; sinon ces tests sont ignorés
 node --test scripts/tests/*.test.mjs
 
 # Lancer le serveur local en mode standalone (http://127.0.0.1:8787)
@@ -70,6 +73,7 @@ La sélection « Tout » des gares et Logic-Immo Neuf à 10 communes par lien (v
 La fusion Logic-Immo réparée et l'audit de sa collecte (v0.8.6) sont décrits dans [`docs/RECHERCHE-2026-12-05-logic-immo-audit-fusion.md`](docs/RECHERCHE-2026-12-05-logic-immo-audit-fusion.md) : lieu lu dans l'URL du programme (jamais l'adresse du promoteur), lots T2 seulement, nom « Programme X », fiches sans lieu rattachées seulement à un programme existant, cartes sponsorisées et « programmes proches » ignorées, nombre de programmes annoncé respecté, collecte assistée Logic-Immo réactivée.
 Les skills d'agent retenus via [vercel-labs/skills](https://github.com/vercel-labs/skills) et la correction de la collecte interrompue (v0.8.7) sont décrits dans [`docs/RECHERCHE-2026-12-05-skills-agents-collecte-interrompue.md`](docs/RECHERCHE-2026-12-05-skills-agents-collecte-interrompue.md) : cinq skills contrôlés puis installés dans `.claude/skills/` (extensions Chrome, Playwright, débogage méthodique, vérification, Rust), collecte assistée close proprement (« Collecte interrompue ») quand Chrome arrête le service worker de l'extension en cours de route.
 La feuille de route remise dans l'ordre réel d'un achat et le 13e mois expliqué (v0.8.8) sont décrits dans [`docs/RECHERCHE-2026-12-07-feuille-de-route-chronologie.md`](docs/RECHERCHE-2026-12-07-feuille-de-route-chronologie.md) : budget validé par la banque avant la recherche (sans engagement), demandes de prêt, Action Logement, assurance et changement de banque après l'avant-contrat, calendrier vérifié par des tests, aide au calcul du revenu mensuel avec 13e mois, versé en une ou deux fois.
+La nouvelle passe find-skills et l'audit complet du projet (v0.8.8) sont décrits dans [`docs/RECHERCHE-2026-12-07-find-skills-audit-complet.md`](docs/RECHERCHE-2026-12-07-find-skills-audit-complet.md) : quatre skills ajoutés après contrôle, neuf défauts corrigés (plantage sur le tiret long, failles `serde_json`, extension limitée aux portails reconnus, politique de sécurité du contenu, sauvegardes de plus de 2 Mo, accessibilité WCAG 2.2 AA, CI et clés de signature), PTZ après 2027 et limite HCSF de 27 ans en achat sur plan.
 Les frais de garantie Crédit Logement sont des **estimations** paramétrables dans l'onglet *Sauvegarde & Barèmes* : remplacez-les par les montants de votre offre de prêt.
 
 ## Signature des mises à jour

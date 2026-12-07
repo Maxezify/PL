@@ -5,7 +5,8 @@
  * annonces, avancement) et `renderRoadmapHtml()` le transforme en HTML. Testé par scripts/tests/roadmap.test.mjs.
  *
  * Repères réglementaires (vérifiés le 02/12/2026 sur service-public.fr, anil.org et les grilles des banques) :
- *  - PTZ : offres de prêt émises jusqu'au 31/12/2027 ; en zone A / A bis, neuf (VEFA) et BRS/PSLA uniquement
+ *  - PTZ : offres de prêt émises jusqu'au 31/12/2027 (prolongation au 31/12/2030 votée par le Sénat le 24/11/2026 dans le
+ *    projet de loi de finances 2027, non définitive au 07/12/2026) ; en zone A / A bis, neuf (VEFA) et BRS/PSLA uniquement
  *    (l'ancien avec travaux est réservé aux zones B2/C) ; ressources = max(RFR N-2, coût total / 9) ;
  *    résidence principale (8 mois par an) pendant 6 ans à compter du déblocage ; seuls les établissements
  *    ayant signé une convention avec l'État le distribuent, et aucun n'est obligé de l'accorder.
@@ -349,7 +350,7 @@
     }
     const loanOfferIssued = addDays(target, -SCHEDULE.loanOfferIssued);
     if (usesPtz && loanOfferIssued > PTZ_OFFER_DEADLINE) {
-      warnings.push(`Avec une signature le ${fmtDate(target)}, l’offre de prêt serait émise vers le ${fmtDate(loanOfferIssued)}, après la fin du PTZ (offres émises jusqu’au ${fmtDate(PTZ_OFFER_DEADLINE)}). Avancez la date cible ou sortez le PTZ du plan.`);
+      warnings.push(`Avec une signature le ${fmtDate(target)}, l’offre de prêt serait émise vers le ${fmtDate(loanOfferIssued)}, après la fin du PTZ (offres émises jusqu’au ${fmtDate(PTZ_OFFER_DEADLINE)}). Une prolongation jusqu’en 2030 est votée par le Sénat mais pas encore définitive : avancez la date cible ou gardez un plan sans PTZ tant que la loi de finances 2027 n’est pas promulguée.`);
     }
     const offerYear = Number(loanOfferIssued.slice(0, 4));
 
@@ -484,7 +485,7 @@
     if (c.picked.primary !== 'ancien' || (c.P && c.P.key !== 'ancien')) {
       const contractToOffer = S.preContract - S.loanOfferIssued;
       list.push({ date: addDays(PTZ_OFFER_DEADLINE, -(contractToOffer + 21)), label: 'Dernier moment confortable pour l’avant-contrat avec PTZ', kind: 'deadline', detail: `Comptez environ ${contractToOffer} jours entre l’avant-contrat et l’émission de l’offre de prêt (demandes, mise en concurrence, aides, assurance), plus 3 semaines de marge.` });
-      list.push({ date: PTZ_OFFER_DEADLINE, label: 'Fin du PTZ (offres émises)', kind: 'deadline', detail: 'Prolongation au-delà de 2027 annoncée mais pas votée à ce jour.' });
+      list.push({ date: PTZ_OFFER_DEADLINE, label: 'Fin du PTZ (offres émises)', kind: 'deadline', detail: 'Prolongation jusqu’au 31/12/2030 votée par le Sénat le 24/11/2026 dans le budget 2027, mais pas encore définitive : tant que la loi de finances 2027 n’est pas promulguée, le 31/12/2027 reste la règle.' });
     }
     list.push({ date: ECO_PTZ_OFFER_DEADLINE, label: 'Fin de l’Éco-PTZ (offres émises)', kind: 'deadline', detail: 'Utile pour l’ancien à rénover.' });
     const b = c.bank;
@@ -1712,7 +1713,7 @@
             <strong>${model.stats.pct} %</strong>
             <span>${model.stats.done}/${model.stats.total} étapes</span>
           </div>
-          <div class="rm-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${model.stats.pct}"><div style="width:${model.stats.pct}%"></div></div>
+          <div class="rm-progress-track" role="progressbar" aria-label="Avancement de la feuille de route" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${model.stats.pct}"><div style="width:${model.stats.pct}%"></div></div>
           ${model.stats.overdue ? `<p class="rm-late-note">${model.stats.overdue} étape${model.stats.overdue > 1 ? 's' : ''} en retard.</p>` : ''}
           <div class="rm-settings">
             <label>Signature visée

@@ -11,21 +11,7 @@
        la version officielle est vérifiée par scripts/tests/vendor.test.mjs et par le build Windows (pas d'attribut
        « integrity » : servi depuis le binaire signé, il ne protège de rien et bloquerait la carte au moindre octet modifié). -->
   <link rel="stylesheet" href="/vendor/leaflet-1.9.4/leaflet.css" />
-  <script>
-    (() => {
-      // Thème clair par défaut ; le sombre uniquement s'il a été choisi avec le bouton (jamais imposé par Windows).
-      // v0.5 : les choix enregistrés avant cette version sont remis à zéro une fois (ils suivaient le thème système).
-      let theme = 'light';
-      try {
-        if (localStorage.getItem('maxence_theme_default') !== 'light-v0.5') {
-          localStorage.removeItem('maxence_theme');
-          localStorage.setItem('maxence_theme_default', 'light-v0.5');
-        }
-        if (localStorage.getItem('maxence_theme') === 'dark') theme = 'dark';
-      } catch (_) {}
-      document.documentElement.dataset.theme = theme;
-    })();
-  </script>
+  <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -685,7 +671,7 @@
                   <h2>Amortissement &amp; Lissage des paliers</h2>
                   <p class="panel-sub">Visualisez le capital restant dû et l'impact du différé PTZ</p>
                 </div>
-                <select id="amort-envelope-select" class="select-compact"></select>
+                <select id="amort-envelope-select" class="select-compact" aria-label="Enveloppe affichée dans le graphique d’amortissement"></select>
               </div>
               <div id="amort-chart-box" class="chart-box"></div>
               <div id="amort-steps-table"></div>
