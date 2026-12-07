@@ -683,11 +683,11 @@
             due: addDays(c.start, 5),
             why: 'Toutes les enveloppes, gares et alertes de l’application en dépendent. Un chiffre approximatif fausse tout le reste.',
             details: [
-              'Les banques retiennent le revenu net avant impôt sur le revenu : la ligne « Net à payer avant impôt sur le revenu » de vos bulletins. Un 13e mois prévu par votre contrat de travail (ou votre convention collective) compte : comme il n’est versé qu’une fois par an, la banque le divise par 12 et l’ajoute à votre net mensuel. Les primes ne comptent que si elles reviennent chaque année et sont prouvées ; une prime exceptionnelle est en général écartée.',
+              'Les banques retiennent le revenu net avant impôt sur le revenu : la ligne « Net à payer avant impôt sur le revenu » de vos bulletins. Un 13e mois prévu par votre contrat de travail (ou votre convention collective) compte : comme il n’arrive pas chaque mois (en une fois, ou en deux fois, par exemple en juin et en janvier), la banque prend le total de l’année, le divise par 12 et l’ajoute à votre net mensuel. Les primes ne comptent que si elles reviennent chaque année et sont prouvées ; une prime exceptionnelle est en général écartée.',
               'Pour le PTZ, les ressources retenues sont le plus élevé de deux montants : votre revenu fiscal de référence de l’année N-2 et le coût total de l’opération divisé par 9. L’application fait déjà ce calcul : c’est pourquoi un bien plus cher peut réduire ou supprimer votre PTZ même si vos revenus n’ont pas changé.',
             ],
             actions: [
-              'Revenu mensuel net avant impôt : votre net habituel d’un mois sans prime, plus votre 13e mois divisé par 12 (exemple : 2 400 € par mois et un 13e mois de 2 400 € donnent 2 400 + 200 = 2 600 €). Une prime versée chaque année se compte de la même façon, divisée par 12.',
+              'Revenu mensuel net avant impôt : votre net habituel d’un mois sans 13e mois ni prime, plus votre 13e mois de l’année divisé par 12 (exemple : 2 400 € par mois et un 13e mois de 2 400 € donnent 2 400 + 200 = 2 600 €). Versé en deux fois (1 200 € en juin et 1 200 € en janvier), le total et le résultat sont les mêmes ; l’aide au calcul du profil a un champ par versement. Une prime versée chaque année se compte de la même façon, divisée par 12.',
               'Impôt prélevé à la source, crédits en cours, loyer actuel : chiffres exacts des relevés.',
               `Revenu fiscal de référence : votre offre de prêt sera émise vers ${fmtMonth(c.loanOfferIssued)}, le PTZ retiendra donc le RFR ${ptzRfrYear} (avis d’imposition ${ptzRfrYear + 1}).`,
               'Contrôler dans l’onglet Crédit l’éligibilité de chaque piste et la raison de chaque refus.',

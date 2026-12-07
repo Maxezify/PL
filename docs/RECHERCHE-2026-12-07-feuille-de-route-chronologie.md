@@ -86,17 +86,21 @@ Ce texte était à la fois obscur et faux :
 
 - elles retiennent le « Net à payer avant impôt sur le revenu » ;
 - un 13e mois prévu par le contrat de travail est compté ;
-- comme il n'est versé qu'une fois par an, il est **divisé par 12** et ajouté au net mensuel.
+- comme il n'arrive pas chaque mois, le **total de l'année est divisé par 12** et ajouté au net mensuel. Qu'il soit versé en une fois ou en deux fois (par exemple une moitié en juin, une en janvier), le résultat est le même.
 
 Sources : [Crédit Agricole, revenus pris en compte](https://e-immobilier.credit-agricole.fr/guide-immobilier/pret-immobilier/salaire), [Ymanci](https://ymanci.fr/credit-immobilier/guide/revenus-pris-en-compte-pour-credit-immobilier/). C'est une pratique bancaire et non une règle publiée : faites confirmer le chiffre par le conseiller.
 
-**Exemple :** 2 400 € par mois et un 13e mois de 2 400 €, soit 2 400 + 2 400 ÷ 12 = **2 600 € par mois**.
+**Exemple :** 2 400 € par mois et un 13e mois de 2 400 €, soit 2 400 + 2 400 ÷ 12 = **2 600 € par mois**. Versé en deux fois (1 200 € en juin et 1 200 € en janvier) : 2 400 + (1 200 + 1 200) ÷ 12 = **2 600 € par mois**.
+
+**Montant net d'un versement :** le bulletin indique le 13e mois en brut. Son net se lit par différence : « Net à payer avant impôt » du bulletin où il est versé, moins celui d'un mois habituel, à condition que ce bulletin n'ait pas d'autre élément inhabituel (heures supplémentaires, absence…).
+
+**Piège des 3 derniers bulletins :** si juin ou janvier en fait partie, sa moyenne compte une moitié de 13e mois comme si elle tombait tous les trois mois. Le « mois habituel » à saisir est un mois sans 13e mois ni prime.
 
 **Dans l'application :**
 
 - **Texte du champ** : il donne cette formule et cet exemple.
 - **Calculateur facultatif « J'ai un 13e mois ou une prime annuelle : calculer pour moi »** :
-  - trois champs : net d'un mois habituel, 13e mois, primes annuelles ;
+  - quatre champs : net d'un mois habituel, 13e mois en un ou deux versements (un champ par versement), primes annuelles ;
   - il affiche le calcul, puis reporte le résultat dans le profil.
   - Ses champs ne sont jamais enregistrés.
 - **Feuille de route, étape « Mettre le profil à jour »** : elle reprend la même explication.

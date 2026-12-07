@@ -594,3 +594,20 @@ test('13e mois : expliqué avec la formule et un exemple chiffré', () => {
   assert.match(field, /13e mois/);
   assert.match(field, /2 600 €/);
 });
+
+test('13e mois versé en deux fois : le total de l’année compte, et l’aide a un champ par versement', () => {
+  const m = R.buildRoadmap(baseInput());
+  const s = step(m, 'profil-officiel');
+  const all = [...s.details, ...s.actions].join(' ');
+  assert.ok(!/versé qu.une fois par an/.test(all), 'un 13e mois peut être versé en deux fois');
+  assert.match(all, /deux fois/);
+  const html = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
+  const field = html.slice(html.indexOf('name="monthly_net_before_tax"'), html.indexOf('name="monthly_income_tax"'));
+  assert.match(field, /deux fois/);
+  assert.match(field, /id="income-helper-13th"/);
+  assert.match(field, /id="income-helper-13th-2"/);
+  const helper = field.slice(field.indexOf('id="income-helper"'));
+  assert.ok(!/name="/.test(helper), 'les champs de l’aide ne sont jamais enregistrés');
+  const app = readFileSync(new URL('../../ui/app.js', import.meta.url), 'utf8');
+  assert.match(app, /#income-helper-13th-2/);
+});

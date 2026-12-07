@@ -4397,20 +4397,24 @@
         return raw === '' || !Number.isFinite(n) || n < 0 ? null : n;
       };
       const monthly = val('#income-helper-monthly');
-      const thirteenth = val('#income-helper-13th') ?? 0;
+      // 13e mois versé en une fois ou en deux (par exemple juin et janvier) : on additionne les versements.
+      const parts = [val('#income-helper-13th') ?? 0, val('#income-helper-13th-2') ?? 0];
+      const thirteenth = parts[0] + parts[1];
       const bonus = val('#income-helper-bonus') ?? 0;
       if (monthly == null || monthly <= 0) return null;
       const result = Math.round(((monthly * 12 + thirteenth + bonus) / 12) * 100) / 100;
-      return { monthly, thirteenth, bonus, result };
+      return { monthly, parts, thirteenth, bonus, result };
     };
     const renderIncomeHelper = () => {
       const r = incomeHelper();
       $('#income-helper-apply').disabled = !r;
+      const both = Boolean(r && r.parts[0] > 0 && r.parts[1] > 0);
+      const thirteenthTxt = !r || !r.thirteenth ? '' : both ? ` + (${fmtNum(r.parts[0], 2)} + ${fmtNum(r.parts[1], 2)})` : ` + ${fmtNum(r.thirteenth, 2)}`;
       $('#income-helper-result').textContent = r
-        ? `${fmtNum(r.monthly, 2)} × 12${r.thirteenth ? ` + ${fmtNum(r.thirteenth, 2)}` : ''}${r.bonus ? ` + ${fmtNum(r.bonus, 2)}` : ''}, divisé par 12 = ${fmtNum(r.result, 2)} € par mois`
+        ? `${fmtNum(r.monthly, 2)} × 12${thirteenthTxt}${r.bonus ? ` + ${fmtNum(r.bonus, 2)}` : ''}, divisé par 12 = ${fmtNum(r.result, 2)} € par mois`
         : 'Saisissez au moins votre net avant impôt d’un mois habituel.';
     };
-    for (const id of ['#income-helper-monthly', '#income-helper-13th', '#income-helper-bonus']) $(id).addEventListener('input', renderIncomeHelper);
+    for (const id of ['#income-helper-monthly', '#income-helper-13th', '#income-helper-13th-2', '#income-helper-bonus']) $(id).addEventListener('input', renderIncomeHelper);
     $('#income-helper').addEventListener('toggle', renderIncomeHelper);
     $('#income-helper-apply').addEventListener('click', () => {
       const r = incomeHelper();
