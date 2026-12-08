@@ -14,8 +14,9 @@ use chrono::{Datelike, Utc};
 use maxence_immo_domain::{
     fr_dec, fr_num, vefa_month_index, vefa_month_label, BackupBundle, BankComparison,
     BankOffersBook, Baremes2026, BorrowerProfile, CachedStationIsochrone, ChecklistItem,
-    FinancingEnvelope, IngestListingPayload, Listing, ListingLot, ListingStatus, PriceHistoryEntry,
-    RoadmapProgress, ScoringWeights, Station, StationOpportunity, VefaSettings, VefaSimulation,
+    CollectedLock, FinancingEnvelope, IngestListingPayload, Listing, ListingLot, ListingStatus,
+    PriceHistoryEntry, RoadmapProgress, ScoringWeights, Station, StationOpportunity, VefaSettings,
+    VefaSimulation,
 };
 use maxence_immo_finance::{
     compute_all_envelopes, compute_lot_financing, compute_property_plan,
@@ -203,6 +204,16 @@ impl AppState {
         }
     }
 
+    /// Profil utilisé par tous les calculs : le profil enregistré, dont les hypothèses sont remplacées par les
+    /// réponses recueillies dans la feuille de route (taux, assurance, frais, garantie…), et les champs ainsi
+    /// verrouillés. Chaque enregistrement du profil ou de la feuille de route y écrit déjà ces réponses :
+    /// l'application à la lecture garantit seulement qu'une sauvegarde importée reste cohérente.
+    pub fn effective_profile(&self) -> Result<(BorrowerProfile, Vec<CollectedLock>)> {
+        let mut profile = self.storage.get_profile()?;
+        let locks = self.storage.get_roadmap()?.apply_to_profile(&mut profile);
+        Ok((profile, locks))
+    }
+
     pub fn invalidate_stations_cache(&self) {
         if let Ok(mut guard) = self.stations_cache.write() {
             *guard = None;
@@ -270,7 +281,7 @@ impl AppState {
     }
 
     pub fn recalculate_all_listings(&self) -> Result<()> {
-        let profile = self.storage.get_profile()?;
+        let (profile, _) = self.effective_profile()?;
         let baremes = self.storage.get_baremes()?;
         let weights = self.storage.get_weights()?;
         let stations = self.build_stations_with_cache();
@@ -712,7 +723,10 @@ struct BootstrapResponse {
     build_sha: String,
     port: u16,
     local_token: String,
+    /// Profil effectif : hypothèses remplacées par les réponses recueillies dans la feuille de route.
     profile: BorrowerProfile,
+    /// Champs du profil fixés par une réponse recueillie : en lecture seule dans l'onglet Crédit.
+    profile_locks: Vec<CollectedLock>,
     baremes: Baremes2026,
     weights: ScoringWeights,
     envelopes: Vec<FinancingEnvelope>,
@@ -726,7 +740,7 @@ struct BootstrapResponse {
 async fn api_bootstrap(
     State(state): State<AppState>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, profile_locks) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
     let local_token = state.local_token.clone();
@@ -766,6 +780,7 @@ async fn api_bootstrap(
         port: state.port,
         local_token,
         profile,
+        profile_locks,
         baremes,
         weights,
         envelopes: calc.envelopes,
@@ -781,6 +796,12 @@ async fn api_update_profile(
     State(state): State<AppState>,
     Json(mut profile): Json<BorrowerProfile>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    // Un champ fixé par une réponse recueillie ne se modifie que dans la feuille de route
+    state
+        .storage
+        .get_roadmap()
+        .map_err(internal_err)?
+        .apply_to_profile(&mut profile);
     profile
         .validate()
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Profil refusé : {}", e)))?;
@@ -832,7 +853,7 @@ struct SyncIsochronesResponse {
 async fn api_sync_isochrones(
     State(state): State<AppState>,
 ) -> Result<Json<SyncIsochronesResponse>, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let stations = default_east_paris_stations();
     let total = stations.len();
     if state
@@ -4532,7 +4553,7 @@ async fn api_ingest_listing(
         tax_is_estimated = true;
     }
 
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
     let stations = state.build_stations_with_cache();
@@ -4775,7 +4796,7 @@ struct ReclassifyAllResponse {
 async fn api_reclassify_all_listings(
     State(state): State<AppState>,
 ) -> Result<Json<ReclassifyAllResponse>, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
     let stations = state.build_stations_with_cache();
@@ -5253,7 +5274,7 @@ async fn api_patch_listing(
         listing.postal_code = cp.trim().to_string();
     }
 
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
     if let Some(med) = listing.dvf_local_median_m2 {
@@ -5289,7 +5310,7 @@ async fn api_resolve_listing_address(
         .map_err(internal_err)?
         .ok_or((StatusCode::NOT_FOUND, "Annonce introuvable".to_string()))?;
 
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let weights = state.storage.get_weights().map_err(internal_err)?;
     let stations = state.build_stations_with_cache();
@@ -5401,7 +5422,7 @@ async fn api_delete_listing(
 async fn api_feasibility_dossier(
     State(state): State<AppState>,
 ) -> Result<Html<String>, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let envelopes = compute_all_envelopes(&profile, &baremes);
     let checklist = state.storage.list_checklist().map_err(internal_err)?;
@@ -5414,7 +5435,7 @@ async fn api_property_dossier(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Html<String>, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let envelopes = compute_all_envelopes(&profile, &baremes);
     let checklist = state.storage.list_checklist().map_err(internal_err)?;
@@ -5462,7 +5483,7 @@ fn bank_comparison_response(
     state: &AppState,
     stored: BankOffersBook,
 ) -> Result<BankComparisonResponse, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
     let envelopes = state
         .bootstrap_cache
@@ -5508,6 +5529,8 @@ async fn api_put_bank_comparison(
 struct VefaResponse {
     /// Réglages enregistrés, complétés par un calendrier par défaut si des mois manquent (non enregistré).
     settings: VefaSettings,
+    /// Champs fixés par le lot recueilli dans la feuille de route : en lecture seule dans le simulateur.
+    locks: Vec<CollectedLock>,
     /// Prix simulé quand le champ prix est vide : prix maximal de l'enveloppe « neuf » du profil.
     default_price: Decimal,
     simulation: VefaSimulation,
@@ -5531,10 +5554,15 @@ fn vefa_with_default_months(mut settings: VefaSettings, today_index: i32) -> Vef
 
 fn vefa_response(
     state: &AppState,
-    stored: VefaSettings,
+    mut stored: VefaSettings,
 ) -> Result<VefaResponse, (StatusCode, String)> {
-    let profile = state.storage.get_profile().map_err(internal_err)?;
+    let (profile, _) = state.effective_profile().map_err(internal_err)?;
     let baremes = state.storage.get_baremes().map_err(internal_err)?;
+    let locks = state
+        .storage
+        .get_roadmap()
+        .map_err(internal_err)?
+        .apply_to_vefa(&mut stored);
     let today = Utc::now().date_naive();
     let today_index = today.year() * 12 + today.month0() as i32;
     let settings = vefa_with_default_months(stored, today_index);
@@ -5543,6 +5571,7 @@ fn vefa_response(
     let simulation = maxence_immo_finance::vefa::simulate_vefa(&profile, &baremes, &settings);
     Ok(VefaResponse {
         settings,
+        locks,
         default_price,
         simulation,
     })
@@ -5559,6 +5588,12 @@ async fn api_put_vefa(
     State(state): State<AppState>,
     Json(mut settings): Json<VefaSettings>,
 ) -> Result<Json<VefaResponse>, (StatusCode, String)> {
+    // Prix, TVA et dates du lot recueillis dans la feuille de route : non modifiables ici
+    state
+        .storage
+        .get_roadmap()
+        .map_err(internal_err)?
+        .apply_to_vefa(&mut settings);
     settings
         .validate()
         .map_err(|msg| (StatusCode::BAD_REQUEST, format!("Réglages refusés : {msg}")))?;
@@ -5583,8 +5618,43 @@ async fn api_put_roadmap(
     roadmap
         .validate()
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    // Les réponses recueillies s'écrivent dans le profil et le simulateur d'achat sur plan : elles y restent
+    // si l'information est ensuite effacée (le champ redevient modifiable avec la dernière valeur connue).
+    let stored_profile = state.storage.get_profile().map_err(internal_err)?;
+    let mut profile = stored_profile.clone();
+    roadmap.apply_to_profile(&mut profile);
+    profile.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Profil (onglet Crédit) : {e}"),
+        )
+    })?;
+    let stored_vefa = state.storage.get_vefa_settings().map_err(internal_err)?;
+    let mut vefa = stored_vefa.clone();
+    roadmap.apply_to_vefa(&mut vefa);
+    vefa.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Simulateur Achat sur plan (onglet Crédit) : {e}"),
+        )
+    })?;
+    let profile_changed = serde_json::to_value(&profile).map_err(internal_err)?
+        != serde_json::to_value(&stored_profile).map_err(internal_err)?;
     roadmap.updated_at = Some(Utc::now());
     state.storage.save_roadmap(&roadmap).map_err(internal_err)?;
+    if vefa != stored_vefa {
+        state
+            .storage
+            .save_vefa_settings(&vefa)
+            .map_err(internal_err)?;
+    }
+    if profile_changed {
+        profile.updated_at = Utc::now();
+        state.storage.save_profile(&profile).map_err(internal_err)?;
+        state.invalidate_calc_cache();
+        state.recalculate_all_listings().map_err(internal_err)?;
+        state.emit_event("profile_updated", serde_json::json!({}));
+    }
     Ok(Json(roadmap))
 }
 
@@ -5642,6 +5712,25 @@ async fn api_import_backup(
         (
             StatusCode::BAD_REQUEST,
             format!("Sauvegarde refusée (simulateur VEFA) : {}", e),
+        )
+    })?;
+    // Réponses recueillies appliquées : le profil et le simulateur qui en résultent doivent rester valides
+    let mut effective_profile = bundle.profile.clone();
+    bundle.roadmap.apply_to_profile(&mut effective_profile);
+    effective_profile.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Sauvegarde refusée (profil après les informations recueillies) : {e}"),
+        )
+    })?;
+    let mut effective_vefa = bundle.vefa_settings.clone();
+    bundle.roadmap.apply_to_vefa(&mut effective_vefa);
+    effective_vefa.validate().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Sauvegarde refusée (simulateur VEFA après les informations recueillies) : {e}"
+            ),
         )
     })?;
     state.storage.import_backup(&bundle).map_err(internal_err)?;
@@ -10622,6 +10711,223 @@ mod tests {
         assert_eq!(
             app.clone().oneshot(cross).await.unwrap().status(),
             StatusCode::FORBIDDEN
+        );
+    }
+
+    /// Réponses recueillies dans la feuille de route : elles remplacent les hypothèses du profil et du
+    /// simulateur, verrouillent les champs concernés et restent la seule voie pour les modifier.
+    #[tokio::test]
+    async fn collected_facts_fill_the_profile_and_simulator_which_cannot_override_them() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+        let req = |method: Method, uri: &str, body: String| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "127.0.0.1:8787")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let call = |method: Method, uri: &'static str, body: String| {
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(req(method, uri, body)).await.unwrap();
+                let status = res.status();
+                let bytes = axum::body::to_bytes(res.into_body(), 1 << 23)
+                    .await
+                    .unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                    serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+                });
+                (status, json)
+            }
+        };
+
+        // Hypothèses de départ, sans réponse recueillie : rien n'est verrouillé
+        let (st, boot) = call(Method::GET, "/api/bootstrap", String::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(boot["profile_locks"], serde_json::json!([]));
+        let base_rate = boot["profile"]["lbp_nominal_rate_pct"].clone();
+        let base_borrowed = boot["envelopes"][0]["total_borrowed"].as_f64().unwrap();
+
+        // Accord de principe noté dans la feuille de route
+        let roadmap = serde_json::json!({
+            "steps": {},
+            "facts": {
+                "bank-accord-date": "2027-01-12",
+                "bank-accord-rate": "4.4",
+                "bank-accord-dossier-fees": "350",
+                "bank-accord-guarantee": "hypotheque_ppd",
+                "bank-accord-amount": "180000"
+            }
+        });
+        let (st, _) = call(Method::PUT, "/api/roadmap", roadmap.to_string()).await;
+        assert_eq!(st, StatusCode::OK);
+        let stored = storage.get_profile().unwrap();
+        assert_eq!(stored.lbp_nominal_rate_pct, Decimal::new(44, 1));
+        assert_eq!(stored.lbp_dossier_fees, Decimal::from(350));
+        assert!(stored.lbp_dossier_fees_negotiated);
+        assert_eq!(
+            stored.guarantee_type,
+            maxence_immo_domain::GuaranteeType::HypothequePpd
+        );
+
+        let (_, boot) = call(Method::GET, "/api/bootstrap", String::new()).await;
+        assert_eq!(boot["profile"]["lbp_nominal_rate_pct"].as_f64(), Some(4.4));
+        assert_ne!(boot["profile"]["lbp_nominal_rate_pct"], base_rate);
+        // Le calcul suit : à mensualité maximale égale, un taux plus élevé réduit le montant empruntable
+        assert!(boot["envelopes"][0]["total_borrowed"].as_f64().unwrap() < base_borrowed);
+        let locks: Vec<(String, String)> = boot["profile_locks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["field"].as_str().unwrap().to_string(),
+                    l["fact"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert!(locks.contains(&("lbp_nominal_rate_pct".into(), "bank-accord-rate".into())));
+        assert!(locks.contains(&(
+            "lbp_dossier_fees_negotiated".into(),
+            "bank-accord-dossier-fees".into()
+        )));
+        assert!(locks.contains(&("guarantee_type".into(), "bank-accord-guarantee".into())));
+        assert_eq!(locks.len(), 4, "{locks:?}");
+
+        // L'onglet Crédit ne peut pas écraser une réponse recueillie, mais modifie le reste
+        let mut profile = boot["profile"].clone();
+        profile["lbp_nominal_rate_pct"] = "2.1".into();
+        profile["guarantee_type"] = "credit_logement_auto".into();
+        profile["monthly_net_before_tax"] = "3500".into();
+        let (st, after) = call(Method::PUT, "/api/profile", profile.to_string()).await;
+        assert_eq!(st, StatusCode::OK, "{after}");
+        assert_eq!(after["profile"]["lbp_nominal_rate_pct"].as_f64(), Some(4.4));
+        assert_eq!(after["profile"]["guarantee_type"], "hypotheque_ppd");
+        assert_eq!(
+            after["profile"]["monthly_net_before_tax"].as_f64(),
+            Some(3500.0)
+        );
+        assert_eq!(
+            storage.get_profile().unwrap().lbp_nominal_rate_pct,
+            Decimal::new(44, 1)
+        );
+
+        // Offre de prêt de la banque de référence : son taux remplace celui de l'accord
+        let mut roadmap = roadmap.clone();
+        roadmap["facts"]["loan-offer-bank"] = "reference".into();
+        roadmap["facts"]["loan-offer-rate"] = "3.95".into();
+        let (st, _) = call(Method::PUT, "/api/roadmap", roadmap.to_string()).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, boot) = call(Method::GET, "/api/bootstrap", String::new()).await;
+        assert_eq!(boot["profile"]["lbp_nominal_rate_pct"].as_f64(), Some(3.95));
+        assert!(boot["profile_locks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["fact"] == "loan-offer-rate"));
+
+        // Information effacée : le champ redevient modifiable et garde la dernière valeur connue
+        let (st, _) = call(
+            Method::PUT,
+            "/api/roadmap",
+            serde_json::json!({ "steps": {}, "facts": {} }).to_string(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, boot) = call(Method::GET, "/api/bootstrap", String::new()).await;
+        assert_eq!(boot["profile_locks"], serde_json::json!([]));
+        assert_eq!(boot["profile"]["lbp_nominal_rate_pct"].as_f64(), Some(3.95));
+        let mut profile = boot["profile"].clone();
+        profile["lbp_nominal_rate_pct"] = "3.5".into();
+        let (st, after) = call(Method::PUT, "/api/profile", profile.to_string()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(after["profile"]["lbp_nominal_rate_pct"].as_f64(), Some(3.5));
+
+        // Information inconnue ou mal formée : refusée, rien n'est écrit
+        let before = storage.get_roadmap().unwrap();
+        for facts in [
+            serde_json::json!({ "inconnue": "1" }),
+            serde_json::json!({ "bank-accord-rate": "3,1" }),
+            serde_json::json!({ "bank-accord-dossier-fees": "25000" }),
+        ] {
+            let body = serde_json::json!({ "steps": {}, "facts": facts }).to_string();
+            let (st, _) = call(Method::PUT, "/api/roadmap", body.clone()).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        }
+        assert_eq!(storage.get_roadmap().unwrap(), before);
+
+        // Lot recueilli : prix, TVA et dates fixés dans le simulateur d'achat sur plan
+        let lot = serde_json::json!({
+            "steps": {},
+            "facts": {
+                "lot-price": "238000",
+                "lot-vat": "reduced",
+                "reservation-date": "2027-02-10",
+                "lot-acte-month": "2027-06",
+                "lot-delivery-month": "2028-12"
+            }
+        });
+        let (st, _) = call(Method::PUT, "/api/roadmap", lot.to_string()).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, vefa) = call(Method::GET, "/api/vefa", String::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(vefa["settings"]["price"].as_f64(), Some(238000.0));
+        assert_eq!(vefa["settings"]["reduced_vat"], true);
+        assert_eq!(vefa["settings"]["reservation_month"], "2027-02");
+        assert_eq!(vefa["settings"]["acte_month"], "2027-06");
+        assert_eq!(vefa["settings"]["delivery_month"], "2028-12");
+        assert_eq!(vefa["locks"].as_array().unwrap().len(), 5);
+        assert_eq!(vefa["simulation"]["price"].as_f64(), Some(238000.0));
+
+        // Le simulateur ne peut pas les modifier, mais garde ses autres réglages
+        let mut settings = vefa["settings"].clone();
+        settings["price"] = "300000".into();
+        settings["delivery_month"] = "2029-06".into();
+        settings["delay_months"] = 3.into();
+        let (st, after) = call(Method::PUT, "/api/vefa", settings.to_string()).await;
+        assert_eq!(st, StatusCode::OK, "{after}");
+        assert_eq!(after["settings"]["price"].as_f64(), Some(238000.0));
+        assert_eq!(after["settings"]["delivery_month"], "2028-12");
+        assert_eq!(after["settings"]["delay_months"], 3);
+
+        // Dates incohérentes avec le simulateur : refusées avec un message qui dit où corriger
+        let mut bad = lot.clone();
+        bad["facts"]["lot-delivery-month"] = "2027-03".into();
+        let (st, msg) = call(Method::PUT, "/api/roadmap", bad.to_string()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(
+            msg.as_str()
+                .unwrap()
+                .starts_with("Simulateur Achat sur plan (onglet Crédit) :"),
+            "{msg}"
+        );
+        assert_eq!(
+            storage.get_roadmap().unwrap().fact("lot-delivery-month"),
+            Some("2028-12")
         );
     }
 

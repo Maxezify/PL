@@ -1842,8 +1842,270 @@ pub struct RoadmapProgress {
     /// État de chaque étape, par identifiant stable.
     #[serde(default)]
     pub steps: BTreeMap<String, RoadmapStepState>,
+    /// Informations recueillies au fil des réponses (banque, courtier, notaire, promoteur…), par identifiant du
+    /// catalogue [`COLLECTED_FACTS`], au format canonique de leur nature (voir [`FactKind`]).
+    #[serde(default)]
+    pub facts: BTreeMap<String, String>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// Nature d'une information recueillie, et forme canonique de sa valeur enregistrée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactKind {
+    /// Date `AAAA-MM-JJ`, entre 2024 et 2040.
+    Date,
+    /// Mois `AAAA-MM`, entre 2024 et 2040.
+    Month,
+    /// Montant en euros : chiffres, point décimal, 2 décimales au plus, entre `min` et `max`.
+    Amount { min: Decimal, max: Decimal },
+    /// Taux annuel en % : 3 décimales au plus, au plus `max`, strictement positif si `positive`.
+    Rate { positive: bool, max: Decimal },
+    /// Nombre entier d'années.
+    Years { min: u16, max: u16 },
+    /// Texte d'une ligne, sans espace en tête ni en fin.
+    Text { max_chars: usize },
+    /// Une valeur d'une liste fermée.
+    Choice(&'static [&'static str]),
+    /// Numéro d'immatriculation ORIAS : 8 chiffres, sans espace.
+    Orias,
+}
+
+const FACT_AMOUNT: FactKind = FactKind::Amount {
+    min: Decimal::ZERO,
+    max: dec!(5_000_000),
+};
+/// Mêmes bornes que les frais de dossier et les honoraires du profil (`BorrowerProfile::validate`).
+const FACT_FEES: FactKind = FactKind::Amount {
+    min: Decimal::ZERO,
+    max: dec!(20_000),
+};
+/// Mêmes bornes que le taux nominal du profil.
+const FACT_RATE: FactKind = FactKind::Rate {
+    positive: true,
+    max: dec!(20),
+};
+const FACT_TAEG: FactKind = FactKind::Rate {
+    positive: true,
+    max: dec!(25),
+};
+/// Mêmes bornes que les taux d'assurance du profil.
+const FACT_INSURANCE: FactKind = FactKind::Rate {
+    positive: false,
+    max: dec!(3),
+};
+/// Valeurs de [`GuaranteeType`].
+pub const FACT_GUARANTEES: &[&str] = &[
+    "credit_logement_auto",
+    "credit_logement_initio",
+    "credit_logement_classic",
+    "hypotheque_ppd",
+];
+
+/// Catalogue des informations recueillies dans la feuille de route : identifiant, libellé, nature.
+/// Les libellés, étapes et aides affichés sont dans ui/roadmap.js (`FACTS`), dont un test vérifie qu'il reprend
+/// exactement ces identifiants, libellés et natures.
+#[rustfmt::skip]
+pub const COLLECTED_FACTS: &[(&str, &str, FactKind)] = &[
+    // Banque de référence : accord de principe et attestation
+    ("bank-accord-date", "Date de l’accord de principe écrit", FactKind::Date),
+    ("bank-accord-amount", "Montant maximal financé, tous prêts compris", FACT_AMOUNT),
+    ("bank-accord-duration", "Durée retenue", FactKind::Years { min: 5, max: 30 }),
+    ("bank-accord-rate", "Taux nominal indicatif, hors assurance", FACT_RATE),
+    ("bank-accord-taeg", "TAEG indicatif", FACT_TAEG),
+    ("bank-accord-insurance", "Taux annuel de l’assurance groupe", FACT_INSURANCE),
+    ("bank-accord-monthly", "Mensualité annoncée, assurance comprise", FACT_AMOUNT),
+    ("bank-accord-dossier-fees", "Frais de dossier écrits", FACT_FEES),
+    ("bank-accord-guarantee", "Garantie proposée", FactKind::Choice(FACT_GUARANTEES)),
+    ("bank-attestation-date", "Date de l’attestation de financement", FactKind::Date),
+    ("bank-attestation-amount", "Prix d’achat attesté", FACT_AMOUNT),
+    // Action Logement
+    ("al-test-result", "Résultat du test d’éligibilité", FactKind::Choice(&["eligible", "not_eligible"])),
+    ("al-request-date", "Dépôt de la demande en ligne", FactKind::Date),
+    ("al-granted-amount", "Montant accordé par Action Logement", FACT_AMOUNT),
+    ("al-granted-date", "Date de l’accord écrit d’Action Logement", FactKind::Date),
+    // Courtier
+    ("broker-name", "Courtier retenu (nom, société)", FactKind::Text { max_chars: 120 }),
+    ("broker-orias", "Numéro d’immatriculation ORIAS", FactKind::Orias),
+    ("broker-mandate-date", "Signature du mandat", FactKind::Date),
+    ("broker-mandate-end", "Fin du mandat écrite au contrat", FactKind::Date),
+    ("broker-mandate-fees", "Honoraires écrits au mandat", FACT_FEES),
+    ("broker-study-amount", "Capacité d’emprunt étudiée par le courtier", FACT_AMOUNT),
+    ("broker-study-rate", "Taux nominal indiqué par le courtier", FACT_RATE),
+    ("broker-invoice-amount", "Montant facturé par le courtier", FACT_AMOUNT),
+    ("broker-invoice-date", "Date de la facture du courtier", FactKind::Date),
+    // Le bien et l'offre d'achat
+    ("property-address", "Adresse du bien (ou programme et lot)", FactKind::Text { max_chars: 200 }),
+    ("purchase-price", "Prix convenu avec le vendeur", FACT_AMOUNT),
+    ("offer-accepted-date", "Date d’acceptation de l’offre d’achat", FactKind::Date),
+    ("lot-price", "Prix TTC du lot, parking compris", FactKind::Amount { min: dec!(20_000), max: dec!(2_000_000) }),
+    ("lot-vat", "Taux de TVA du lot", FactKind::Choice(&["reduced", "standard"])),
+    ("lot-acte-month", "Mois prévu pour l’acte de vente", FactKind::Month),
+    ("lot-delivery-month", "Mois de livraison prévu au contrat", FactKind::Month),
+    // Avant-contrat et notaire
+    ("notary-name", "Votre notaire (nom, étude, ville)", FactKind::Text { max_chars: 160 }),
+    ("precontract-date", "Signature du compromis ou de la promesse", FactKind::Date),
+    ("reservation-date", "Signature du contrat de réservation", FactKind::Date),
+    ("loan-condition-deadline", "Date limite pour obtenir l’offre de prêt", FactKind::Date),
+    ("loan-condition-amount", "Montant maximal des prêts écrit dans la clause", FACT_AMOUNT),
+    ("loan-condition-rate", "Taux nominal maximal écrit dans la clause", FACT_RATE),
+    ("deposit-amount", "Dépôt de garantie versé", FACT_AMOUNT),
+    // Demandes de prêt et assurance
+    ("loan-request-date", "Dépôt des demandes de prêt", FactKind::Date),
+    ("delegation-insurer", "Assureur retenu pour la délégation", FactKind::Text { max_chars: 120 }),
+    ("delegation-rate", "Taux annuel de l’assurance déléguée", FACT_INSURANCE),
+    ("delegation-accepted-date", "Acceptation écrite de la délégation par la banque", FactKind::Date),
+    // Offre de prêt et signature
+    ("loan-offer-bank", "Banque qui émet l’offre de prêt", FactKind::Choice(&["reference", "other"])),
+    ("loan-offer-received-date", "Réception de l’offre de prêt", FactKind::Date),
+    ("loan-offer-amount", "Montant total des prêts de l’offre", FACT_AMOUNT),
+    ("loan-offer-rate", "Taux nominal de l’offre de prêt", FACT_RATE),
+    ("loan-offer-taeg", "TAEG de l’offre de prêt", FACT_TAEG),
+    ("loan-offer-accepted-date", "Envoi de votre acceptation de l’offre", FactKind::Date),
+    ("notary-funds-amount", "Somme à virer au notaire (décompte)", FACT_AMOUNT),
+    ("act-date", "Date de signature de l’acte fixée par le notaire", FactKind::Date),
+    // Après l'achat (neuf et BRS)
+    ("delivery-date", "Livraison : date du procès-verbal", FactKind::Date),
+    ("completion-date", "Achèvement des travaux", FactKind::Date),
+];
+
+/// Nature et libellé d'une information du catalogue.
+pub fn collected_fact(id: &str) -> Option<(&'static str, FactKind)> {
+    COLLECTED_FACTS
+        .iter()
+        .find(|(fid, _, _)| *fid == id)
+        .map(|(_, label, kind)| (*label, *kind))
+}
+
+/// Nombre décimal canonique (chiffres, point décimal, `max_scale` décimales au plus) : refuse signe, espace,
+/// exposant et virgule, que l'interface convertit avant l'envoi.
+fn parse_canonical_decimal(raw: &str, max_scale: usize) -> Option<Decimal> {
+    let (int_part, frac) = match raw.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (raw, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(int_part) || int_part.len() > 10 {
+        return None;
+    }
+    if let Some(f) = frac {
+        if !digits(f) || f.len() > max_scale {
+            return None;
+        }
+    }
+    raw.parse::<Decimal>().ok()
+}
+
+fn fact_date_in_range(d: NaiveDate) -> bool {
+    let min = NaiveDate::from_ymd_opt(2024, 1, 1).expect("date fixe");
+    let max = NaiveDate::from_ymd_opt(2040, 12, 31).expect("date fixe");
+    (min..=max).contains(&d)
+}
+
+/// Vérifie qu'une valeur respecte la nature de l'information ; renvoie un message lisible sinon.
+pub fn validate_fact_value(kind: FactKind, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("valeur vide (supprimez plutôt l'information)".into());
+    }
+    match kind {
+        FactKind::Date => {
+            let ok = value.len() == 10
+                && NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                    .ok()
+                    .filter(|d| fact_date_in_range(*d))
+                    .is_some();
+            if !ok {
+                return Err(format!(
+                    "date attendue au format AAAA-MM-JJ, entre 2024 et 2040 (reçu : « {value} »)"
+                ));
+            }
+        }
+        FactKind::Month => {
+            let ok = value.len() == 7
+                && vefa_month_index(value)
+                    .filter(|m| (2024 * 12..=2040 * 12 + 11).contains(m))
+                    .is_some();
+            if !ok {
+                return Err(format!(
+                    "mois attendu au format AAAA-MM, entre 2024 et 2040 (reçu : « {value} »)"
+                ));
+            }
+        }
+        FactKind::Amount { min, max } => {
+            let v = parse_canonical_decimal(value, 2)
+                .ok_or_else(|| format!("montant illisible (reçu : « {value} »)"))?;
+            if v < min || v > max {
+                return Err(format!(
+                    "montant attendu entre {min} et {max} € (reçu : {v})"
+                ));
+            }
+        }
+        FactKind::Rate { positive, max } => {
+            let v = parse_canonical_decimal(value, 3)
+                .ok_or_else(|| format!("taux illisible (reçu : « {value} »)"))?;
+            if (positive && v <= Decimal::ZERO) || v > max {
+                let low = if positive {
+                    "strictement positif"
+                } else {
+                    "positif"
+                };
+                return Err(format!(
+                    "taux {low} et au plus {max} % attendu (reçu : {v})"
+                ));
+            }
+        }
+        FactKind::Years { min, max } => {
+            let ok = value.len() <= 2
+                && value.bytes().all(|b| b.is_ascii_digit())
+                && value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|y| (min..=max).contains(y))
+                    .is_some();
+            if !ok {
+                return Err(format!(
+                    "nombre entier d'années entre {min} et {max} attendu (reçu : « {value} »)"
+                ));
+            }
+        }
+        FactKind::Text { max_chars } => {
+            if value.trim() != value {
+                return Err("texte avec des espaces en tête ou en fin".into());
+            }
+            if has_forbidden_text_chars(value, false) {
+                return Err(
+                    "texte avec des caractères de contrôle ou d'inversion du sens d'écriture"
+                        .into(),
+                );
+            }
+            if value.chars().count() > max_chars {
+                return Err(format!("texte trop long ({max_chars} caractères au plus)"));
+            }
+        }
+        FactKind::Choice(options) => {
+            if !options.contains(&value) {
+                return Err(format!("valeur inconnue : « {value} »"));
+            }
+        }
+        FactKind::Orias => {
+            if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!(
+                    "numéro ORIAS attendu : 8 chiffres (reçu : « {value} »)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Champ du profil ou du simulateur d'achat sur plan fixé par une information recueillie : il s'affiche en
+/// lecture seule et ne se modifie plus que dans la feuille de route.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CollectedLock {
+    /// Nom du champ JSON (`lbp_nominal_rate_pct`, `price`…).
+    pub field: String,
+    /// Identifiant de l'information recueillie qui le fixe.
+    pub fact: String,
 }
 
 impl RoadmapProgress {
@@ -1929,7 +2191,112 @@ impl RoadmapProgress {
                 check_date(d, "Date de réalisation")?;
             }
         }
+        for (id, value) in &self.facts {
+            let (label, kind) = collected_fact(id)
+                .ok_or_else(|| format!("Information recueillie inconnue : « {id} »."))?;
+            validate_fact_value(kind, value).map_err(|e| format!("{label} : {e}."))?;
+        }
         Ok(())
+    }
+
+    /// Valeur enregistrée d'une information recueillie.
+    pub fn fact(&self, id: &str) -> Option<&str> {
+        self.facts.get(id).map(String::as_str)
+    }
+
+    fn fact_decimal(&self, id: &str) -> Option<Decimal> {
+        self.fact(id).and_then(|v| v.parse::<Decimal>().ok())
+    }
+
+    /// Applique au profil les réponses recueillies qui remplacent une hypothèse de l'onglet Crédit, et renvoie
+    /// les champs ainsi verrouillés. Le taux de l'offre de prêt de la banque de référence prime sur celui de
+    /// l'accord de principe ; l'offre d'une autre banque se compare dans l'onglet Banques et ne change pas le
+    /// profil (qui décrit la banque de référence).
+    pub fn apply_to_profile(&self, profile: &mut BorrowerProfile) -> Vec<CollectedLock> {
+        let mut locks = Vec::new();
+        let mut lock = |field: &str, fact: &str| {
+            locks.push(CollectedLock {
+                field: field.to_string(),
+                fact: fact.to_string(),
+            })
+        };
+        let offer_rate = if self.fact("loan-offer-bank") == Some("reference") {
+            self.fact_decimal("loan-offer-rate")
+        } else {
+            None
+        };
+        if let Some(rate) = offer_rate {
+            profile.lbp_nominal_rate_pct = rate;
+            lock("lbp_nominal_rate_pct", "loan-offer-rate");
+        } else if let Some(rate) = self.fact_decimal("bank-accord-rate") {
+            profile.lbp_nominal_rate_pct = rate;
+            lock("lbp_nominal_rate_pct", "bank-accord-rate");
+        }
+        if let Some(rate) = self.fact_decimal("bank-accord-insurance") {
+            profile.insurance_rate_pct = rate;
+            lock("insurance_rate_pct", "bank-accord-insurance");
+        }
+        if let Some(fees) = self.fact_decimal("bank-accord-dossier-fees") {
+            profile.lbp_dossier_fees = fees;
+            profile.lbp_dossier_fees_negotiated = true;
+            lock("lbp_dossier_fees", "bank-accord-dossier-fees");
+            lock("lbp_dossier_fees_negotiated", "bank-accord-dossier-fees");
+        }
+        let guarantee = self.fact("bank-accord-guarantee").and_then(|g| {
+            serde_json::from_value::<GuaranteeType>(serde_json::Value::String(g.to_string())).ok()
+        });
+        if let Some(g) = guarantee {
+            profile.guarantee_type = g;
+            lock("guarantee_type", "bank-accord-guarantee");
+        }
+        if let Some(result) = self.fact("al-test-result") {
+            profile.private_sector_action_logement = result == "eligible";
+            lock("private_sector_action_logement", "al-test-result");
+        }
+        if let Some(fees) = self.fact_decimal("broker-mandate-fees") {
+            profile.broker_fees_eur = fees;
+            profile.broker_fees_negotiated = true;
+            lock("broker_fees_eur", "broker-mandate-fees");
+            lock("broker_fees_negotiated", "broker-mandate-fees");
+        }
+        if let Some(rate) = self.fact_decimal("delegation-rate") {
+            profile.delegation_insurance_rate_pct = rate;
+            lock("delegation_insurance_rate_pct", "delegation-rate");
+        }
+        locks
+    }
+
+    /// Applique au simulateur d'achat sur plan le prix, la TVA et les dates du lot recueillis, et renvoie les
+    /// champs ainsi verrouillés.
+    pub fn apply_to_vefa(&self, settings: &mut VefaSettings) -> Vec<CollectedLock> {
+        let mut locks = Vec::new();
+        let mut lock = |field: &str, fact: &str| {
+            locks.push(CollectedLock {
+                field: field.to_string(),
+                fact: fact.to_string(),
+            })
+        };
+        if let Some(price) = self.fact_decimal("lot-price") {
+            settings.price = price;
+            lock("price", "lot-price");
+        }
+        if let Some(vat) = self.fact("lot-vat") {
+            settings.reduced_vat = vat == "reduced";
+            lock("reduced_vat", "lot-vat");
+        }
+        if let Some(month) = self.fact("reservation-date").and_then(|d| d.get(..7)) {
+            settings.reservation_month = month.to_string();
+            lock("reservation_month", "reservation-date");
+        }
+        if let Some(month) = self.fact("lot-acte-month") {
+            settings.acte_month = month.to_string();
+            lock("acte_month", "lot-acte-month");
+        }
+        if let Some(month) = self.fact("lot-delivery-month") {
+            settings.delivery_month = month.to_string();
+            lock("delivery_month", "lot-delivery-month");
+        }
+        locks
     }
 }
 
@@ -2423,6 +2790,242 @@ mod tests {
             },
         );
         assert!(r.validate().is_err());
+    }
+
+    fn with_facts(pairs: &[(&str, &str)]) -> RoadmapProgress {
+        let mut r = RoadmapProgress::default();
+        for (k, v) in pairs {
+            r.facts.insert((*k).into(), (*v).into());
+        }
+        r
+    }
+
+    #[test]
+    fn collected_facts_catalog_is_unique_and_well_formed() {
+        let mut ids = std::collections::BTreeSet::new();
+        for (id, label, _) in COLLECTED_FACTS {
+            assert!(ids.insert(*id), "identifiant en double : {id}");
+            assert!(
+                !id.is_empty()
+                    && id.len() <= 48
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                "identifiant mal formé : {id}"
+            );
+            assert!(!label.trim().is_empty(), "libellé vide pour {id}");
+        }
+        // Les valeurs de garantie proposées sont exactement celles du profil
+        for g in FACT_GUARANTEES {
+            let parsed: GuaranteeType =
+                serde_json::from_value(serde_json::Value::String((*g).into())).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), *g);
+        }
+    }
+
+    #[test]
+    fn collected_facts_validation_accepts_canonical_values_and_rejects_the_rest() {
+        let ok = with_facts(&[
+            ("bank-accord-date", "2027-01-12"),
+            ("bank-accord-amount", "245000"),
+            ("bank-accord-duration", "25"),
+            ("bank-accord-rate", "3.15"),
+            ("bank-accord-taeg", "3.874"),
+            ("bank-accord-insurance", "0.3"),
+            ("bank-accord-dossier-fees", "500.50"),
+            ("bank-accord-guarantee", "credit_logement_initio"),
+            ("al-test-result", "not_eligible"),
+            ("broker-name", "Courtier Exemple SARL"),
+            ("broker-orias", "12345678"),
+            ("lot-price", "249000"),
+            ("lot-vat", "reduced"),
+            ("lot-acte-month", "2027-09"),
+            ("delegation-rate", "0"),
+            ("loan-offer-bank", "reference"),
+        ]);
+        assert_eq!(ok.validate(), Ok(()));
+
+        let rejected = [
+            ("inconnue", "1"),
+            ("bank-accord-date", "12/01/2027"),
+            ("bank-accord-date", "2027-1-12"),
+            ("bank-accord-date", "2041-01-01"),
+            ("bank-accord-date", ""),
+            ("lot-acte-month", "2027-9"),
+            ("lot-acte-month", "2023-12"),
+            ("bank-accord-amount", "245 000"),
+            ("bank-accord-amount", "245000,50"),
+            ("bank-accord-amount", "-1"),
+            ("bank-accord-amount", "1e5"),
+            ("bank-accord-amount", "12.345"),
+            ("bank-accord-amount", "5000000.01"),
+            ("bank-accord-dossier-fees", "20000.01"),
+            ("bank-accord-rate", "0"),
+            ("bank-accord-rate", "20.001"),
+            ("bank-accord-rate", "3.1234"),
+            ("bank-accord-insurance", "3.01"),
+            ("bank-accord-duration", "4"),
+            ("bank-accord-duration", "25.5"),
+            ("bank-accord-guarantee", "caution"),
+            ("broker-orias", "1234 5678"),
+            ("broker-orias", "1234567"),
+            ("broker-name", " Courtier"),
+            ("broker-name", "Courtier\u{202E}"),
+            ("lot-price", "19999"),
+        ];
+        for (id, value) in rejected {
+            let r = with_facts(&[(id, value)]);
+            assert!(r.validate().is_err(), "accepté à tort : {id} = {value:?}");
+        }
+        let long = "a".repeat(121);
+        assert!(with_facts(&[("broker-name", long.as_str())])
+            .validate()
+            .is_err());
+        // Le message nomme l'information en clair
+        let err = with_facts(&[("bank-accord-rate", "0")])
+            .validate()
+            .unwrap_err();
+        assert!(
+            err.starts_with("Taux nominal indicatif, hors assurance :"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn collected_facts_replace_the_profile_hypotheses_and_lock_them() {
+        let base = BorrowerProfile::default();
+        let mut p = base.clone();
+        assert!(RoadmapProgress::default()
+            .apply_to_profile(&mut p)
+            .is_empty());
+
+        let r = with_facts(&[
+            ("bank-accord-rate", "3.05"),
+            ("bank-accord-insurance", "0.28"),
+            ("bank-accord-dossier-fees", "0"),
+            ("bank-accord-guarantee", "hypotheque_ppd"),
+            ("al-test-result", "not_eligible"),
+            ("broker-mandate-fees", "2400"),
+            ("delegation-rate", "0.09"),
+            // Informations affichées seulement : aucun effet sur le profil
+            ("bank-accord-amount", "200000"),
+            ("loan-offer-rate", "2.5"),
+        ]);
+        let mut p = base.clone();
+        let locks = r.apply_to_profile(&mut p);
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(3.05));
+        assert_eq!(p.insurance_rate_pct, dec!(0.28));
+        assert_eq!(p.lbp_dossier_fees, Decimal::ZERO);
+        assert!(p.lbp_dossier_fees_negotiated);
+        assert_eq!(p.guarantee_type, GuaranteeType::HypothequePpd);
+        assert!(!p.private_sector_action_logement);
+        assert_eq!(p.broker_fees_eur, dec!(2400));
+        assert!(p.broker_fees_negotiated);
+        assert_eq!(p.delegation_insurance_rate_pct, dec!(0.09));
+        let fields: Vec<(&str, &str)> = locks
+            .iter()
+            .map(|l| (l.field.as_str(), l.fact.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("lbp_nominal_rate_pct", "bank-accord-rate"),
+                ("insurance_rate_pct", "bank-accord-insurance"),
+                ("lbp_dossier_fees", "bank-accord-dossier-fees"),
+                ("lbp_dossier_fees_negotiated", "bank-accord-dossier-fees"),
+                ("guarantee_type", "bank-accord-guarantee"),
+                ("private_sector_action_logement", "al-test-result"),
+                ("broker_fees_eur", "broker-mandate-fees"),
+                ("broker_fees_negotiated", "broker-mandate-fees"),
+                ("delegation_insurance_rate_pct", "delegation-rate"),
+            ]
+        );
+        assert_eq!(p.validate(), Ok(()));
+        // Les autres champs ne bougent pas
+        assert_eq!(p.monthly_net_before_tax, base.monthly_net_before_tax);
+        assert_eq!(p.target_duration_years, base.target_duration_years);
+
+        // Test Action Logement positif : la case passe à vrai
+        let mut p = BorrowerProfile {
+            private_sector_action_logement: false,
+            ..base.clone()
+        };
+        with_facts(&[("al-test-result", "eligible")]).apply_to_profile(&mut p);
+        assert!(p.private_sector_action_logement);
+    }
+
+    #[test]
+    fn the_reference_bank_loan_offer_rate_wins_over_the_accord_but_not_another_bank_offer() {
+        let base = BorrowerProfile::default();
+        let both = |bank: &str| {
+            with_facts(&[
+                ("bank-accord-rate", "3.20"),
+                ("loan-offer-bank", bank),
+                ("loan-offer-rate", "2.95"),
+            ])
+        };
+        let mut p = base.clone();
+        let locks = both("reference").apply_to_profile(&mut p);
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(2.95));
+        assert_eq!(locks[0].fact, "loan-offer-rate");
+
+        let mut p = base.clone();
+        let locks = both("other").apply_to_profile(&mut p);
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(3.20));
+        assert_eq!(locks[0].fact, "bank-accord-rate");
+
+        // Offre de la banque de référence sans accord de principe noté
+        let mut p = base.clone();
+        with_facts(&[
+            ("loan-offer-bank", "reference"),
+            ("loan-offer-rate", "2.95"),
+        ])
+        .apply_to_profile(&mut p);
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(2.95));
+        // Banque non précisée : l'offre ne change pas le profil
+        let mut p = base.clone();
+        assert!(with_facts(&[("loan-offer-rate", "2.95")])
+            .apply_to_profile(&mut p)
+            .is_empty());
+        assert_eq!(p.lbp_nominal_rate_pct, base.lbp_nominal_rate_pct);
+    }
+
+    #[test]
+    fn collected_lot_facts_fill_and_lock_the_off_plan_simulator() {
+        let mut s = VefaSettings::default();
+        assert!(RoadmapProgress::default().apply_to_vefa(&mut s).is_empty());
+        let r = with_facts(&[
+            ("lot-price", "251000.50"),
+            ("lot-vat", "reduced"),
+            ("reservation-date", "2027-02-15"),
+            ("lot-acte-month", "2027-05"),
+            ("lot-delivery-month", "2029-03"),
+            ("precontract-date", "2027-02-20"),
+        ]);
+        let locks = r.apply_to_vefa(&mut s);
+        assert_eq!(s.price, dec!(251000.50));
+        assert!(s.reduced_vat);
+        assert_eq!(s.reservation_month, "2027-02");
+        assert_eq!(s.acte_month, "2027-05");
+        assert_eq!(s.delivery_month, "2029-03");
+        let fields: Vec<&str> = locks.iter().map(|l| l.field.as_str()).collect();
+        assert_eq!(
+            fields,
+            vec![
+                "price",
+                "reduced_vat",
+                "reservation_month",
+                "acte_month",
+                "delivery_month"
+            ]
+        );
+        assert_eq!(s.validate(), Ok(()));
+        let mut s = VefaSettings {
+            reduced_vat: true,
+            ..VefaSettings::default()
+        };
+        with_facts(&[("lot-vat", "standard")]).apply_to_vefa(&mut s);
+        assert!(!s.reduced_vat);
     }
 
     #[test]

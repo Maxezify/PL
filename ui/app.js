@@ -56,6 +56,9 @@
     /** Dernier modèle affiché : sert à comparer un courrier modifié à son exemple pendant la frappe. */
     roadmapModel: null,
     roadmapSaveTimer: null,
+    roadmapSaving: Promise.resolve(),
+    roadmapFactErrors: new Map(),
+    collectedOpen: new Map(),
     mapFilter: 'all',
     mapPointTypes: loadSavedPointTypes(),
     mapIsoSelectedOnly: false,
@@ -456,6 +459,9 @@
     const seq = ++state.bootstrapSeq;
     const data = await api('/api/bootstrap');
     if (seq !== state.bootstrapSeq) return;
+    // Après l'enregistrement d'une information recueillie : la feuille de route locale (notes en cours de frappe)
+    // reste celle de l'écran ; tout le reste (profil effectif, budgets, verrous) vient du serveur.
+    if (opts.keepRoadmap && state.data && state.data.roadmap) data.roadmap = state.data.roadmap;
     state.data = data;
     renderAll(opts);
   }
@@ -574,21 +580,43 @@
     state.roadmapModel = model;
     // Conserver la saisie en cours d'une note ou d'un courrier pendant un re-rendu
     const active = document.activeElement;
-    const ds = active && active.dataset ? active.dataset : {};
+    const ds = active && rootEl.contains(active) && active.dataset ? active.dataset : {};
     const selector = ds.rmNote
       ? `[data-rm-note="${CSS.escape(ds.rmNote)}"]`
       : ds.rmLetter && ds.rmLetterId
         ? `[data-rm-letter="${CSS.escape(ds.rmLetter)}"][data-rm-letter-id="${CSS.escape(ds.rmLetterId)}"]`
-        : null;
-    const caret = selector ? [active.selectionStart, active.selectionEnd, active.scrollTop] : null;
+        : ds.rmFact && ds.rmFactStep
+          ? `[data-rm-fact="${CSS.escape(ds.rmFact)}"][data-rm-fact-step="${CSS.escape(ds.rmFactStep)}"]`
+          : null;
+    // Champ texte : curseur et défilement ; champ d'information : aussi la saisie pas encore validée
+    const typing = selector && typeof active.selectionStart === 'number';
+    const caret = typing ? [active.selectionStart, active.selectionEnd, active.scrollTop] : null;
+    const pendingValue = ds.rmFact ? active.value : null;
+    const pendingError = ds.rmFact ? active.getAttribute('aria-invalid') === 'true' : false;
     rootEl.innerHTML = window.MaxenceRoadmap.renderRoadmapHtml(model, { openIds: state.roadmapOpen });
     if (selector) {
       const again = rootEl.querySelector(selector);
       if (again) {
+        if (pendingValue != null && again.value !== pendingValue) again.value = pendingValue;
+        if (pendingError) again.setAttribute('aria-invalid', 'true');
         again.focus();
-        again.setSelectionRange(caret[0], caret[1]);
-        again.scrollTop = caret[2];
+        if (caret && typeof again.selectionStart === 'number') {
+          try {
+            again.setSelectionRange(caret[0], caret[1]);
+          } catch (_) {
+            // type sans sélection (date, mois) : rien à restaurer
+          }
+          again.scrollTop = caret[2];
+        }
       }
+    }
+    // Saisies refusées : le texte tapé et le message restent affichés jusqu'à correction
+    for (const [key, entry] of state.roadmapFactErrors) {
+      const [factId, stepId] = key.split('|');
+      const el = rootEl.querySelector(`[data-rm-fact="${CSS.escape(factId)}"][data-rm-fact-step="${CSS.escape(stepId)}"]`);
+      if (!el) continue;
+      if (el !== document.activeElement && entry.value != null) el.value = entry.value;
+      showFactError(el, entry.error);
     }
     updateRoadmapBadge(model);
   }
@@ -598,15 +626,105 @@
     state.roadmapSaveTimer = setTimeout(saveRoadmapNow, 600);
   }
 
-  async function saveRoadmapNow() {
+  /** Enregistrements de la feuille de route, sérialisés : le dernier état local l'emporte toujours. */
+  function saveRoadmapNow() {
     clearTimeout(state.roadmapSaveTimer);
-    const progress = roadmapProgress();
-    try {
-      const saved = await api('/api/roadmap', { method: 'PUT', body: JSON.stringify(progress) });
-      if (state.data && saved) state.data.roadmap.updated_at = saved.updated_at;
-    } catch (err) {
-      toast(`Feuille de route non enregistrée : ${err.message}`, 'error');
+    state.roadmapSaving = state.roadmapSaving.then(async () => {
+      try {
+        const saved = await api('/api/roadmap', { method: 'PUT', body: JSON.stringify(roadmapProgress()) });
+        if (state.data && saved) state.data.roadmap.updated_at = saved.updated_at;
+      } catch (err) {
+        toast(`Feuille de route non enregistrée : ${err.message}`, 'error');
+      }
+    });
+    return state.roadmapSaving;
+  }
+
+  function showFactError(el, message) {
+    const box = el.closest('.rm-fact')?.querySelector('[data-rm-fact-error]');
+    el.setAttribute('aria-invalid', message ? 'true' : 'false');
+    if (!box) return;
+    box.textContent = message || '';
+    box.hidden = !message;
+  }
+
+  /**
+   * Information recueillie saisie dans une étape : lue à la française, vérifiée comme le serveur, puis enregistrée
+   * tout de suite. Le serveur la reporte dans le profil et le simulateur d'achat sur plan (champs verrouillés de
+   * l'onglet Crédit) et recalcule les budgets ; s'il la refuse (incohérence avec une autre date du simulateur par
+   * exemple), la valeur précédente est rétablie et le message s'affiche sous le champ.
+   */
+  function commitRoadmapFact(el) {
+    const M = window.MaxenceRoadmap;
+    const id = el.dataset.rmFact;
+    const key = `${id}|${el.dataset.rmFactStep}`;
+    const parsed = M.facts.parseFact(id, el.value);
+    if (!parsed.ok) {
+      state.roadmapFactErrors.set(key, { value: el.value, error: parsed.error, server: false });
+      showFactError(el, parsed.error);
+      return;
     }
+    state.roadmapFactErrors.delete(key);
+    showFactError(el, '');
+    const progress = roadmapProgress();
+    const facts = { ...(progress.facts || {}) };
+    const prev = Object.prototype.hasOwnProperty.call(facts, id) ? facts[id] : null;
+    if (prev === parsed.value) {
+      // Même valeur écrite autrement (« 245 000 » pour 245000) : réafficher la forme lisible
+      setTimeout(renderRoadmap, 0);
+      return;
+    }
+    if (parsed.value == null) delete facts[id];
+    else facts[id] = parsed.value;
+    progress.facts = facts;
+    const typed = el.value;
+    // Re-rendu différé : le focus a le temps de passer au champ suivant (Tab), qui est alors conservé
+    setTimeout(renderRoadmap, 0);
+    clearTimeout(state.roadmapSaveTimer);
+    state.roadmapSaving = state.roadmapSaving.then(async () => {
+      try {
+        const saved = await api('/api/roadmap', { method: 'PUT', body: JSON.stringify(roadmapProgress()) });
+        if (state.data && saved) state.data.roadmap.updated_at = saved.updated_at;
+      } catch (err) {
+        const back = { ...(roadmapProgress().facts || {}) };
+        if (prev == null) delete back[id];
+        else back[id] = prev;
+        roadmapProgress().facts = back;
+        state.roadmapFactErrors.set(key, { value: typed, error: `Non enregistré : ${err.message}`, server: true });
+        renderRoadmap();
+        toast(`Information non enregistrée : ${err.message}`, 'error');
+        return;
+      }
+      // Un refus du serveur portait sur la cohérence avec d'autres valeurs : il ne vaut plus après un enregistrement réussi
+      for (const [k, entry] of state.roadmapFactErrors) if (entry.server) state.roadmapFactErrors.delete(k);
+      // Profil effectif, budgets, verrous et simulateur recalculés par le serveur
+      await loadBootstrap({ preserveForms: true, keepRoadmap: true }).catch(() => {});
+    });
+  }
+
+  /** Ouvre l'étape de la feuille de route où saisir une information, et place le curseur dans son champ. */
+  function goToRoadmapStep(stepId, factId) {
+    state.roadmapOpen.add(stepId);
+    switchView('roadmap');
+    const rootEl = $('#roadmap-root');
+    if (!rootEl) return;
+    if (state.dirtyViews.has('roadmap') || !rootEl.querySelector(`[data-rm-step="${CSS.escape(stepId)}"] .rm-step-body:not([hidden])`)) renderRoadmap();
+    const article = rootEl.querySelector(`[data-rm-step="${CSS.escape(stepId)}"]`);
+    if (!article) return;
+    const field = factId ? article.querySelector(`[data-rm-fact="${CSS.escape(factId)}"]`) : article.querySelector('.rm-facts');
+    const target = field || article;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (field && typeof field.focus === 'function') field.focus({ preventScroll: true });
+  }
+
+  /** Étape (affichée) où se saisit une information : la première de la piste en cours. */
+  function stepOfFact(factId) {
+    const model = state.roadmapModel || buildRoadmapModel();
+    if (!model) return null;
+    for (const ph of model.phases) {
+      for (const st of ph.steps) if ((st.facts || []).some((f) => f.id === factId)) return st.id;
+    }
+    return null;
   }
 
   /** Courrier type de la feuille de route tel que le moteur le propose (exemple personnalisé). */
@@ -681,6 +799,8 @@
         roadmapProgress().route = t.value;
         renderRoadmap();
         saveRoadmapNow();
+      } else if (t.dataset.rmFact) {
+        commitRoadmapFact(t);
       }
     });
 
@@ -733,6 +853,17 @@
         else state.roadmapOpen.delete(id);
         if (body) body.hidden = !willOpen;
         expand.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        return;
+      }
+      const useTarget = ev.target.closest('[data-rm-use-target]');
+      if (useTarget) {
+        const v = useTarget.dataset.rmUseTarget;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+          roadmapProgress().target_date = v;
+          renderRoadmap();
+          saveRoadmapNow();
+          toast('Signature visée recalée sur la date fixée par le notaire : toutes les échéances suivent.', 'ok');
+        }
         return;
       }
       const jump = ev.target.closest('[data-rm-jump]');
@@ -3698,6 +3829,116 @@
     return Boolean(document.activeElement && form.contains(document.activeElement));
   }
 
+  /**
+   * Champs du profil qu'une information recueillie dans la feuille de route peut remplacer, et comment y afficher
+   * la valeur reçue. Mêmes champs que `apply_to_profile` côté serveur, qui les impose de toute façon.
+   */
+  const LOCKABLE_PROFILE_FIELDS = {
+    lbp_nominal_rate_pct: (el, p) => { el.value = Number(p.lbp_nominal_rate_pct); },
+    insurance_rate_pct: (el, p) => { el.value = Number(p.insurance_rate_pct); },
+    delegation_insurance_rate_pct: (el, p) => { el.value = Number(p.delegation_insurance_rate_pct); },
+    lbp_dossier_fees: (el, p) => { el.value = Number(p.lbp_dossier_fees); },
+    lbp_dossier_fees_negotiated: (el, p) => { el.checked = Boolean(p.lbp_dossier_fees_negotiated); },
+    guarantee_type: (el, p) => { el.value = p.guarantee_type; },
+    private_sector_action_logement: (el, p) => { el.checked = Boolean(p.private_sector_action_logement); },
+    broker_fees_eur: (el, p) => { el.value = Number(p.broker_fees_eur || 0); },
+    broker_fees_negotiated: (el, p) => { el.checked = Boolean(p.broker_fees_negotiated); },
+  };
+
+  /**
+   * Verrouille les champs du profil remplacés par une réponse notée dans la feuille de route : valeur reçue, lecture
+   * seule (case et liste désactivées), mention « Reçu » avec l'information et l'étape d'origine. Les autres champs
+   * restent vos hypothèses, modifiables.
+   */
+  function applyProfileLocks(form, locks, profile) {
+    if (!form) return;
+    const byField = new Map(locks.map((l) => [l.field, l.fact]));
+    const model = window.MaxenceRoadmap ? state.roadmapModel || buildRoadmapModel() : null;
+    const items = model && model.collected ? model.collected.groups.flatMap((g) => g.items) : [];
+    for (const [name, setValue] of Object.entries(LOCKABLE_PROFILE_FIELDS)) {
+      const el = form.elements[name];
+      if (!el) continue;
+      const label = el.closest('label');
+      const noteId = `profile-lock-${name}`;
+      let note = document.getElementById(noteId);
+      const fact = byField.get(name);
+      const toggle = el.type === 'checkbox' || el.tagName === 'SELECT';
+      if (!fact) {
+        if (toggle) el.disabled = false;
+        else el.readOnly = false;
+        el.removeAttribute('data-collected');
+        if (note) note.remove();
+        label?.classList.remove('is-collected');
+        continue;
+      }
+      setValue(el, profile);
+      if (toggle) el.disabled = true;
+      else el.readOnly = true;
+      el.setAttribute('data-collected', fact);
+      label?.classList.add('is-collected');
+      const item = items.find((it) => it.id === fact);
+      const step = item && item.steps[0];
+      const text = item
+        ? `${item.label} : ${item.display}, noté dans la feuille de route${step ? ` (étape « ${step.title} »)` : ''}. Modifiable seulement là-bas.`
+        : 'Repris de la feuille de route : modifiable seulement là-bas.';
+      if (!note) {
+        note = document.createElement('small');
+        note.id = noteId;
+        note.className = 'collected-lock-note';
+        // Case à cocher : la mention va dans le texte de la case ; sinon, sous le champ
+        const host = el.type === 'checkbox' ? label?.querySelector('span') || label : label;
+        (host || el.parentElement).appendChild(note);
+      }
+      // Dans l'étiquette du champ : lue avec son nom, comme les autres précisions du formulaire
+      note.innerHTML = `<span class="collected-badge">Reçu</span> ${esc(text)}`;
+    }
+  }
+
+  /** Panneau « Informations recueillies dans la feuille de route » de l'onglet Crédit (lecture seule). */
+  function renderCollectedPanel() {
+    const box = $('#finance-collected-root');
+    if (!box) return;
+    if (!window.MaxenceRoadmap) {
+      box.innerHTML = '';
+      return;
+    }
+    const model = buildRoadmapModel();
+    if (!model) return;
+    state.roadmapModel = model;
+    box.innerHTML = window.MaxenceRoadmap.renderCollectedPanelHtml(model, { openGroups: state.collectedOpen });
+  }
+
+  function bindCollectedEvents() {
+    const box = $('#finance-collected-root');
+    if (box && !box.dataset.bound) {
+      box.dataset.bound = '1';
+      box.addEventListener(
+        'toggle',
+        (ev) => {
+          const d = ev.target;
+          if (d.dataset && d.dataset.cfGroup) state.collectedOpen.set(d.dataset.cfGroup, d.open);
+        },
+        true
+      );
+      box.addEventListener('click', (ev) => {
+        const go = ev.target.closest('[data-rm-goto]');
+        if (go) goToRoadmapStep(go.dataset.rmGoto, go.dataset.rmGotoFact || null);
+      });
+    }
+    const vefaRoot = $('#vefa-root');
+    if (vefaRoot && !vefaRoot.dataset.collectedBound) {
+      vefaRoot.dataset.collectedBound = '1';
+      vefaRoot.addEventListener('click', (ev) => {
+        const go = ev.target.closest('[data-rm-goto-fact]');
+        if (!go) return;
+        const factId = go.dataset.rmGotoFact;
+        const stepId = stepOfFact(factId);
+        if (stepId) goToRoadmapStep(stepId, factId);
+        else toast('L’étape de cette information est masquée avec vos réglages actuels (piste de la feuille de route).', 'info');
+      });
+    }
+  }
+
   function renderFinance({ preserveForms = false } = {}) {
     const d = state.data;
     if (!d) return;
@@ -3741,6 +3982,9 @@
       form.min_surface_m2.value = p.min_surface_m2;
       updateOwnerChargesPreview();
     }
+
+    applyProfileLocks(form, d.profile_locks || [], p);
+    renderCollectedPanel();
 
     const sel = $('#amort-envelope-select');
     sel.innerHTML = d.envelopes
@@ -4357,6 +4601,7 @@
     // Le thème ne suit plus celui de Windows : clair par défaut, sombre seulement via ce bouton.
     $('#btn-toggle-theme')?.addEventListener('click', toggleTheme);
     bindRoadmapEvents();
+    bindCollectedEvents();
     bindBanksEvents();
     bindVefaEvents();
     $('#btn-goto-vefa')?.addEventListener('click', () => {
@@ -4651,7 +4896,8 @@
         use_broker: e.target.use_broker.checked,
         broker_fees_eur: decStr(fd.get('broker_fees_eur') || '0'),
         broker_fees_negotiated: e.target.broker_fees_negotiated.checked,
-        guarantee_type: fd.get('guarantee_type'),
+        // Lue sur le champ : verrouillée par une réponse recueillie, la liste est désactivée et absente de FormData
+        guarantee_type: e.target.guarantee_type.value,
         max_walk_minutes: Number(fd.get('max_walk_minutes')),
         walking_speed_kmh: Number(decStr(fd.get('walking_speed_kmh'))),
         min_surface_m2: Number(decStr(fd.get('min_surface_m2'))),

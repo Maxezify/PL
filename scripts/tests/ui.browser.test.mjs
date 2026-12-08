@@ -570,3 +570,174 @@ test('mode courtier : profil, budgets, feuille de route, banques, crédit et VEF
   assert.deepEqual(errors, []);
   await ctx.close();
 });
+
+/* ------------------------------------------------------------------ v0.10.0 : informations recueillies */
+
+test('informations recueillies : saisies dans la feuille de route, reprises en lecture seule dans l’onglet Crédit', { skip: SKIP, timeout: 150000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  const puts = [];
+  await page.route('**/api/roadmap', async (route) => {
+    if (route.request().method() === 'PUT') puts.push(route.request().postDataJSON());
+    await route.continue();
+  });
+  const factPut = () => page.waitForResponse((r) => r.url().endsWith('/api/roadmap') && r.request().method() === 'PUT');
+  const bootstrap = () => page.waitForResponse((r) => r.url().endsWith('/api/bootstrap'));
+
+  // Bloc « Informations reçues » : après le courrier type, avant les notes
+  await page.click('#nav-roadmap');
+  await page.locator('[data-rm-expand="rdv-banque"]').click();
+  const step = page.locator('[data-rm-step="rdv-banque"]');
+  await step.locator('.rm-facts').waitFor();
+  const order = await step.evaluate((el) => {
+    const pos = (sel) => [...el.querySelectorAll('*')].indexOf(el.querySelector(sel));
+    return [pos('.rm-letters'), pos('.rm-facts'), pos('[data-rm-note]')];
+  });
+  assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], `ordre courriers / informations / notes : ${order}`);
+
+  // Saisie à la française, Tab : enregistrée sous forme canonique, le focus passe au champ suivant et y reste
+  const rate = step.locator('[data-rm-fact="bank-accord-rate"]');
+  await rate.fill('3,45 %');
+  const p1 = factPut();
+  const b1 = bootstrap();
+  await rate.press('Tab');
+  await p1;
+  await b1;
+  await page.waitForTimeout(300);
+  assert.equal(puts.at(-1).facts['bank-accord-rate'], '3.45');
+  assert.equal(await step.locator('[data-rm-fact="bank-accord-rate"]').inputValue(), '3,45');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.rmFact), 'bank-accord-taeg', 'focus conservé sur le champ suivant');
+  assert.match(await step.locator('.rm-facts').textContent(), /Remplace votre hypothèse, désormais en lecture seule : Taux nominal LBP/);
+
+  // Saisie illisible : message sous le champ, rien n'est envoyé
+  const before = puts.length;
+  const amount = step.locator('[data-rm-fact="bank-accord-amount"]');
+  await amount.fill('environ 200 000');
+  await amount.press('Tab');
+  await page.waitForTimeout(400);
+  assert.equal(puts.length, before, 'aucun enregistrement');
+  assert.equal(await amount.getAttribute('aria-invalid'), 'true');
+  assert.match(await step.locator('[data-rm-fact-error="bank-accord-amount"]').textContent(), /Montant attendu/);
+  await amount.fill('');
+  await amount.press('Tab');
+  await page.waitForTimeout(200);
+
+  // Garantie reçue : liste
+  const p2 = factPut();
+  const b2 = bootstrap();
+  await step.locator('[data-rm-fact="bank-accord-guarantee"]').selectOption('hypotheque_ppd');
+  await p2;
+  await b2;
+
+  // Onglet Crédit : panneau en lecture seule, champs verrouillés avec la valeur reçue
+  await page.click('#nav-finance');
+  const panel = page.locator('#finance-collected-root');
+  await panel.locator('[data-cf-group="banque"]').waitFor();
+  assert.equal(await panel.locator('input, select, textarea').count(), 0, 'aucune saisie dans le panneau');
+  assert.match(await panel.textContent(), /3,45\s%/);
+  assert.match(await panel.textContent(), /Hypothèque ou privilège de prêteur de deniers/);
+  const rateField = page.locator('#profile-form [name="lbp_nominal_rate_pct"]');
+  assert.equal(Number(await rateField.inputValue()), 3.45);
+  assert.ok(await rateField.evaluate((el) => el.readOnly), 'taux en lecture seule');
+  assert.ok(await page.isDisabled('#profile-form [name="guarantee_type"]'), 'garantie verrouillée');
+  assert.equal(await page.inputValue('#profile-form [name="guarantee_type"]'), 'hypotheque_ppd');
+  assert.match(await page.textContent('#profile-lock-lbp_nominal_rate_pct'), /Reçu.*Taux nominal indicatif, hors assurance : 3,45\s%/);
+  assert.match(await rateField.evaluate((el) => el.labels[0].textContent), /Taux nominal LBP.*Reçu/s, 'mention lue avec le nom du champ');
+  // Les autres champs restent modifiables
+  assert.ok(!(await page.locator('#profile-form [name="insurance_rate_pct"]').evaluate((el) => el.readOnly)));
+
+  // Enregistrer le profil : les informations de base passent, les valeurs reçues restent
+  let profileSent = null;
+  await page.route('**/api/profile', async (route) => {
+    if (route.request().method() === 'PUT') profileSent = route.request().postDataJSON();
+    await route.continue();
+  });
+  const resP = page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
+  await page.click('#btn-save-profile');
+  const prof = await (await resP).json();
+  assert.equal(profileSent.guarantee_type, 'hypotheque_ppd', 'liste désactivée envoyée quand même');
+  assert.equal(Number(prof.profile.lbp_nominal_rate_pct), 3.45);
+  assert.equal(prof.profile.guarantee_type, 'hypotheque_ppd');
+
+  // « Modifier dans la feuille de route » : ouvre l'étape et place le curseur dans le champ
+  await panel.locator('[data-rm-goto-fact="bank-accord-rate"]').click();
+  await page.locator('#view-roadmap.active').waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.rmFact), 'bank-accord-rate');
+
+  // Achat sur plan : le lot noté verrouille le simulateur ; une date incohérente est refusée par le serveur
+  await page.selectOption('#rm-route', 'neuf');
+  await page.locator('[data-rm-expand="reservation-choix"]').click();
+  const lot = page.locator('[data-rm-step="reservation-choix"]');
+  for (const [id, value] of [['lot-price', '238 000'], ['lot-acte-month', '2027-06']]) {
+    const p = factPut();
+    const b = bootstrap();
+    await lot.locator(`[data-rm-fact="${id}"]`).fill(value);
+    await lot.locator(`[data-rm-fact="${id}"]`).press('Tab');
+    await p;
+    await b;
+  }
+  const bad = factPut();
+  await lot.locator('[data-rm-fact="lot-delivery-month"]').fill('2027-03');
+  await lot.locator('[data-rm-fact="lot-delivery-month"]').press('Tab');
+  assert.equal((await bad).status(), 400);
+  await page.locator('[data-rm-fact-error="lot-delivery-month"]:not([hidden])').waitFor();
+  assert.match(await page.textContent('[data-rm-fact-error="lot-delivery-month"]'), /Non enregistré : .*Simulateur Achat sur plan/);
+  await page.locator('#toast-stack', { hasText: 'Information non enregistrée' }).waitFor();
+  const stored = await (await fetch(`${base}/api/roadmap`, { headers: { 'sec-fetch-site': 'same-origin' } })).json();
+  assert.equal(stored.facts['lot-delivery-month'], undefined, 'valeur refusée non enregistrée');
+  assert.equal(stored.facts['lot-price'], '238000');
+
+  await page.click('#nav-finance');
+  // Le simulateur est relu à l'ouverture de l'onglet : attendre la version verrouillée
+  await page.locator('#vefa-root #vf-price[readonly]').waitFor({ timeout: 10000 });
+  const price = page.locator('#vefa-root #vf-price');
+  assert.ok(await price.evaluate((el) => el.readOnly), 'prix du simulateur verrouillé');
+  assert.match(await price.inputValue(), /238\s000/);
+  assert.ok(await page.locator('#vefa-root #vf-acte').evaluate((el) => el.readOnly));
+  assert.ok(!(await page.locator('#vefa-root #vf-delivery').evaluate((el) => el.readOnly)), 'livraison refusée : toujours modifiable');
+  assert.match(await page.textContent('#vf-lock-price'), /Prix TTC du lot, parking compris/);
+
+  // Accessibilité des nouveaux blocs, thème clair puis sombre
+  if (AXE) {
+    await page.evaluate(AXE);
+    const axe = () =>
+      page.evaluate(async () =>
+        (
+          await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }, resultTypes: ['violations'] })
+        ).violations.map((x) => `${x.id} : ${x.nodes[0]?.target.join(' ')}`)
+      );
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+      await page.click('#nav-finance');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await axe(), [], `onglet Crédit (${theme})`);
+      await page.click('#nav-roadmap');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await axe(), [], `feuille de route, informations ouvertes (${theme})`);
+    }
+  }
+
+  // Effacer les informations : les champs redeviennent modifiables, la dernière valeur reste
+  for (const [sid, id] of [['rdv-banque', 'bank-accord-rate'], ['rdv-banque', 'bank-accord-guarantee'], ['reservation-choix', 'lot-price'], ['reservation-choix', 'lot-acte-month']]) {
+    const el = page.locator(`[data-rm-fact="${id}"][data-rm-fact-step="${sid}"]`);
+    if (!(await el.isVisible())) await page.locator(`[data-rm-expand="${sid}"]`).click();
+    const p = factPut();
+    const b = bootstrap();
+    if (id === 'bank-accord-guarantee') await el.selectOption('');
+    else {
+      await el.fill('');
+      await el.press('Tab');
+    }
+    await p;
+    await b;
+  }
+  await page.selectOption('#rm-route', 'auto');
+  await page.click('#nav-finance');
+  await page.waitForTimeout(400);
+  assert.ok(!(await rateField.evaluate((el) => el.readOnly)), 'taux de nouveau modifiable');
+  assert.equal(Number(await rateField.inputValue()), 3.45, 'dernière valeur reçue conservée');
+  assert.ok(!(await page.isDisabled('#profile-form [name="guarantee_type"]')));
+  assert.equal(await page.locator('#profile-lock-lbp_nominal_rate_pct').count(), 0);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});

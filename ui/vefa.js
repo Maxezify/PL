@@ -394,25 +394,48 @@
     </div>`;
   }
 
+  /**
+   * Champs remplacés par une information recueillie dans la feuille de route (prix, TVA et dates du lot) : en
+   * lecture seule ici, avec la source. Le serveur les impose de toute façon (`apply_to_vefa`).
+   */
+  function lockAttrs(resp, field, kind) {
+    const lock = (resp.locks || []).find((l) => l && l.field === field);
+    if (!lock) return { attrs: '', note: '', cls: '' };
+    const facts = root.MaxenceRoadmap && root.MaxenceRoadmap.facts;
+    const def = facts ? facts.FACTS.find((f) => f.id === lock.fact) : null;
+    const noteId = `vf-lock-${field}`;
+    const attrs = `${kind === 'check' ? 'disabled' : 'readonly'} aria-describedby="${esc(noteId)}" data-vf-locked="${esc(lock.fact)}"`;
+    const note = `<small class="collected-lock-note" id="${esc(noteId)}"><span class="collected-badge">Reçu</span> Repris de la feuille de route${def ? ` (${esc(def.label)})` : ''} : modifiable seulement là-bas. <button type="button" class="btn-link-xs" data-rm-goto-fact="${esc(lock.fact)}">Voir l’étape →</button></small>`;
+    return { attrs, note, cls: ' is-collected' };
+  }
+
   function renderForm(resp) {
     const st = resp.settings || {};
     const sim = resp.simulation || {};
+    const L = {
+      price: lockAttrs(resp, 'price'),
+      reduced_vat: lockAttrs(resp, 'reduced_vat', 'check'),
+      reservation_month: lockAttrs(resp, 'reservation_month'),
+      acte_month: lockAttrs(resp, 'acte_month'),
+      delivery_month: lockAttrs(resp, 'delivery_month'),
+    };
     const priceVal = num(st.price) > 0 ? frNum(st.price) : '';
     const rentVal = st.rent_override === null || st.rent_override === undefined ? '' : frNum(st.rent_override, { maximumFractionDigits: 2 });
     return `<form class="vf-form" id="vf-form" novalidate>
       <fieldset>
         <legend>Le logement</legend>
-        <label class="field"><span>Prix TTC, parking compris (€)</span>
-          <input type="text" inputmode="decimal" id="vf-price" data-vf-field="price" value="${esc(priceVal)}" placeholder="${esc(frNum(resp.default_price))} (maximum de votre enveloppe)" />
-        </label>
-        <label class="vf-check"><input type="checkbox" id="vf-reduced-vat" data-vf-field="reduced_vat" ${st.reduced_vat ? 'checked' : ''} /> TVA à 5,5 % (programme en quartier prioritaire ou proche, sous plafonds de ressources)</label>
+        <div class="field${L.price.cls}"><label class="vf-label" for="vf-price">Prix TTC, parking compris (€)</label>
+          <input type="text" inputmode="decimal" id="vf-price" data-vf-field="price" value="${esc(priceVal)}" placeholder="${esc(frNum(resp.default_price))} (maximum de votre enveloppe)" ${L.price.attrs} />
+          ${L.price.note}
+        </div>
+        <div class="vf-check-wrap${L.reduced_vat.cls}"><label class="vf-check"><input type="checkbox" id="vf-reduced-vat" data-vf-field="reduced_vat" ${st.reduced_vat ? 'checked' : ''} ${L.reduced_vat.attrs} /> TVA à 5,5 % (programme en quartier prioritaire ou proche, sous plafonds de ressources)</label>${L.reduced_vat.note}</div>
       </fieldset>
       <fieldset>
         <legend>Le calendrier</legend>
         <div class="vf-dates">
-          <label class="field vf-inline"><span>Contrat de réservation</span><input type="month" id="vf-resa" data-vf-field="reservation_month" value="${esc(st.reservation_month)}" /></label>
-          <label class="field vf-inline"><span>Acte chez le notaire</span><input type="month" id="vf-acte" data-vf-field="acte_month" value="${esc(st.acte_month)}" /></label>
-          <label class="field vf-inline"><span>Livraison prévue au contrat</span><input type="month" id="vf-delivery" data-vf-field="delivery_month" value="${esc(st.delivery_month)}" /></label>
+          <div class="field vf-inline${L.reservation_month.cls}"><label class="vf-label" for="vf-resa">Contrat de réservation</label><input type="month" id="vf-resa" data-vf-field="reservation_month" value="${esc(st.reservation_month)}" ${L.reservation_month.attrs} />${L.reservation_month.note}</div>
+          <div class="field vf-inline${L.acte_month.cls}"><label class="vf-label" for="vf-acte">Acte chez le notaire</label><input type="month" id="vf-acte" data-vf-field="acte_month" value="${esc(st.acte_month)}" ${L.acte_month.attrs} />${L.acte_month.note}</div>
+          <div class="field vf-inline${L.delivery_month.cls}"><label class="vf-label" for="vf-delivery">Livraison prévue au contrat</label><input type="month" id="vf-delivery" data-vf-field="delivery_month" value="${esc(st.delivery_month)}" ${L.delivery_month.attrs} />${L.delivery_month.note}</div>
         </div>
         <label class="field"><span>Avancement du chantier à l’acte</span><select id="vf-stage" data-vf-field="stage_at_signing">${options(STAGES, st.stage_at_signing)}</select></label>
         <label class="field vf-inline"><span>Retard de livraison simulé (mois)</span><input type="number" min="0" max="24" step="1" id="vf-delay" data-vf-field="delay_months" value="${esc(num(st.delay_months))}" /></label>

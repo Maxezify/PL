@@ -953,6 +953,13 @@ mod tests {
                 )]),
             },
         );
+        // Informations recueillies (réponses de la banque…) : sauvegardées et restaurées avec la feuille de route
+        roadmap
+            .facts
+            .insert("bank-accord-rate".into(), "3.15".into());
+        roadmap
+            .facts
+            .insert("notary-name".into(), "Maître Exemple, Vincennes".into());
         store1.save_roadmap(&roadmap).unwrap();
 
         let json = serde_json::to_string(&store1.export_backup().unwrap()).unwrap();
@@ -968,6 +975,13 @@ mod tests {
         let parsed: BackupBundle = serde_json::from_value(legacy).unwrap();
         assert_eq!(parsed.roadmap, RoadmapProgress::default());
         assert_eq!(parsed.bank_offers, BankOffersBook::default());
+
+        // Feuille de route d'une version antérieure (sans « facts ») : importable, sans information recueillie
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy["roadmap"].as_object_mut().unwrap().remove("facts");
+        let parsed: BackupBundle = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.roadmap.facts.is_empty());
+        assert_eq!(parsed.roadmap.steps, roadmap.steps);
     }
 
     #[test]

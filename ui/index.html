@@ -460,12 +460,15 @@
           </div>
         </header>
 
+        <section class="panel collected-panel" id="finance-collected-root" aria-labelledby="collected-title"></section>
+
         <div class="finance-grid">
           <form class="panel form-panel" id="profile-form">
             <div class="panel-head">
               <div>
                 <h2>Votre profil financier local</h2>
                 <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément toutes les gares et toutes les annonces</p>
+                <p class="panel-sub profile-split-intro">Vos informations de base se saisissent ici. Les réponses que vous recevrez (banque, Action Logement, courtier, notaire, promoteur) se notent dans la feuille de route : elles apparaissent ci-dessus et remplacent les hypothèses concernées, alors verrouillées et marquées « Reçu ».</p>
               </div>
               <button type="submit" class="btn btn-primary" id="btn-save-profile">Enregistrer &amp; Recalculer</button>
             </div>
@@ -628,6 +631,7 @@
             </div>
 
             <div class="form-section-title">4. Paramètres du crédit La Banque Postale &amp; critères recherche</div>
+            <p class="panel-sub profile-split-intro">Durée et critères de recherche : vos choix. Taux, assurances, frais de dossier et garantie : des hypothèses, jusqu’à ce que l’accord de principe, l’offre de prêt ou l’assurance déléguée soient notés dans la feuille de route.</p>
             <div class="form-grid-3">
               <label class="field">
                 <span>Durée du prêt (ans)</span>
@@ -682,7 +686,7 @@
             </div>
 
             <div class="form-section-title">5. Mode courtier (facultatif)</div>
-            <p class="panel-sub broker-profile-intro">Cochez la première case si un courtier cherche votre prêt. Ses honoraires s’ajoutent alors au coût du projet, comme les frais de notaire : enveloppes, plans de financement, TAEG, contrôle d’usure et simulation VEFA les incluent, et la feuille de route ajoute le chapitre « Courtier » avec ses courriers. Le guide complet est en bas de cet onglet et dans l’onglet Banques.</p>
+            <p class="panel-sub broker-profile-intro">Cochez la première case si un courtier cherche votre prêt. Ses honoraires s’ajoutent alors au coût du projet, comme les frais de notaire : enveloppes, plans de financement, TAEG, contrôle d’usure et simulation VEFA les incluent, et la feuille de route ajoute le chapitre « Courtier » avec ses courriers. Les honoraires écrits au mandat se notent ensuite dans la feuille de route (étape « Signer un mandat de courtage clair et chiffré ») : ils remplacent alors les deux champs d’honoraires ci-dessous. Le guide complet est en bas de cet onglet et dans l’onglet Banques.</p>
             <div class="form-grid-3">
               <label class="field checkbox-field">
                 <input type="checkbox" name="use_broker" />
