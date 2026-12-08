@@ -474,6 +474,15 @@ test('mode courtier : profil, budgets, feuille de route, banques, crédit et VEF
   const opened = page.waitForRequest((r) => r.url().includes('/api/open-external'));
   await page.locator('#banks-root [data-broker-link]').first().click();
   await opened;
+  // Règles citées au plus près des textes (audit v0.9.1) : R519-26, L519-6-1, liens Légifrance ouverts par le serveur
+  const rules = page.locator('#banks-root [data-broker-section="regles"]');
+  assert.match(await rules.textContent(), /R519-26/);
+  assert.match(await rules.textContent(), /L519-6-1/);
+  const legal = rules.locator('[data-broker-link^="https://www.legifrance.gouv.fr/"]');
+  assert.ok((await legal.count()) >= 4, 'liens Légifrance');
+  const openedLegal = page.waitForRequest((r) => r.url().includes('/api/open-external'));
+  await legal.first().click();
+  assert.match((await openedLegal).postData() || '', /legifrance\.gouv\.fr/);
 
   // Accessibilité des nouveaux blocs (guide déplié, courriers ouverts)
   if (AXE) {

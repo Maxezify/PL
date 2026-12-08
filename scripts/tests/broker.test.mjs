@@ -137,3 +137,36 @@ test('rendu : état du mode, chiffres, liens et échappement', () => {
   assert.equal(none.figures.fee, 0);
   assert.match(none.feeLine, /Aucun prêt/);
 });
+
+test('audit v0.9.1 : règles citées au plus près des textes (R519-26, L519-6-1, L313-14 et L313-15), liens Légifrance', () => {
+  const g = B.buildBrokerGuide({ profile: profile({ use_broker: true }), envelope: env({ broker_fees: 2000 }), baremes: BAREMES });
+  const all = JSON.stringify(g);
+  // Accord écrit sur les frais AVANT tout travail sur le dossier (R519-26), pas « avant le contrat de crédit »
+  assert.match(all, /R519-26/);
+  assert.match(all, /avant (?:qu’il ne commence|de commencer) à travailler sur votre dossier/);
+  assert.ok(!/Avant la signature du contrat de crédit, vous convenez/.test(all), 'moment de l’accord écrit inexact');
+  // Exception du conseil indépendant : L519-6-1, définie par L313-14 et L313-15 (payé par l'emprunteur seul)
+  assert.match(all, /L519-6-1/);
+  assert.match(all, /L313-14/);
+  assert.ok(!/distinct du courtage/.test(all), 'condition inventée retirée');
+  assert.ok(!/écrit obligatoire : sans lui, pas de courtier/.test(all), 'affirmation non sourcée retirée');
+  // Réforme du 20/11/2026 : interdiction maintenue, dite telle quelle
+  assert.match(all, /20 novembre 2026/);
+  // Chaque texte de loi cité a son lien Légifrance
+  const legal = Object.values(B.SOURCES).filter((s) => /Code (?:monétaire|de la consommation)/.test(s.label));
+  assert.ok(legal.length >= 4, 'L519-6, L519-6-1, R519-26, Code de la consommation');
+  for (const s of legal) assert.match(s.url || '', /^https:\/\/www\.legifrance\.gouv\.fr\//, s.label);
+  const regles = g.sections.find((s) => s.id === 'regles');
+  for (const key of ['cmf', 'cmfConseil', 'cmfFrais', 'consoCredit']) assert.ok(regles.sources.includes(B.SOURCES[key]), key);
+});
+
+test('audit v0.9.1 : honoraires à 0 € avec un prêt, jamais présentés comme « aucun prêt »', () => {
+  const zeroMandate = B.buildBrokerGuide({ profile: profile({ use_broker: true, broker_fees_negotiated: true, broker_fees_eur: 0 }), envelope: env(), baremes: BAREMES });
+  assert.equal(zeroMandate.figures.fee, 0);
+  assert.ok(!/Aucun prêt/.test(zeroMandate.feeLine), zeroMandate.feeLine);
+  assert.match(zeroMandate.feeLine, /0 €/);
+  const zeroGrid = B.buildBrokerGuide({ profile: profile({ use_broker: true }), envelope: env(), baremes: { broker_fee_pct: 0, broker_fee_min_eur: 0, broker_fee_max_eur: 0 } });
+  assert.ok(!/Aucun prêt/.test(zeroGrid.feeLine), zeroGrid.feeLine);
+  const noLoan = B.buildBrokerGuide({ profile: profile({ use_broker: true }), envelope: env({ total_borrowed: 0 }), baremes: BAREMES });
+  assert.match(noLoan.feeLine, /Aucun prêt/);
+});

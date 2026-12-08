@@ -1620,6 +1620,39 @@ fn down_payment_fees_note(
     Some(note)
 }
 
+/// Frais fixes du prêt principal (dossier, garantie, honoraires du courtier) quand ils pèsent au moins 5 % du prêt :
+/// un petit prêt ne peut pas les absorber et son TAEG dépasse l'usure, ce qu'une délégation d'assurance ne corrige
+/// pas. Même règle pour les enveloppes et pour le plan d'un bien, avec les pistes qui agissent sur ces frais.
+struct SmallLoanFees {
+    fixed: Decimal,
+    what: &'static str,
+    tip: &'static str,
+}
+
+impl SmallLoanFees {
+    fn of(alloc: &Allocation) -> Option<Self> {
+        let fixed =
+            round2(alloc.dossier_fees + alloc.principal_guarantee_upfront + alloc.broker_fees);
+        if alloc.principal <= Decimal::ZERO || fixed * dec!(100) < alloc.principal * dec!(5) {
+            return None;
+        }
+        Some(if alloc.broker_fees > Decimal::ZERO {
+            Self {
+                fixed,
+                what: "dossier, garantie, courtier",
+                tip: "négocier les honoraires du courtier ou la suppression du minimum de frais de dossier, quitter le mode courtier, ou un achat sans prêt",
+            }
+        } else {
+            Self {
+                fixed,
+                what: "dossier, garantie",
+                tip:
+                    "négocier la suppression du minimum de frais de dossier, ou un achat sans prêt",
+            }
+        })
+    }
+}
+
 /// Explication du mode courtier : montant retenu, son origine (mandat ou estimation) et la règle de paiement.
 fn broker_note(profile: &BorrowerProfile, baremes: &Baremes2026, fee: Decimal) -> Option<String> {
     if !profile.use_broker || fee <= Decimal::ZERO {
@@ -2002,29 +2035,15 @@ fn compute_envelope_inner(
         && !usury_ok
         && alloc.principal > Decimal::ZERO
     {
-        let fixed =
-            round2(alloc.dossier_fees + alloc.principal_guarantee_upfront + alloc.broker_fees);
-        let small_loan = fixed * dec!(100) >= alloc.principal * dec!(5);
-        let reason = if small_loan {
-            let (what, tip) = if alloc.broker_fees > Decimal::ZERO {
-                (
-                    "dossier, garantie, courtier",
-                    "négocier les honoraires du courtier ou la suppression du minimum de frais de dossier, quitter le mode courtier, ou un achat sans prêt",
-                )
-            } else {
-                (
-                    "dossier, garantie",
-                    "négocier la suppression du minimum de frais de dossier, ou un achat sans prêt",
-                )
-            };
+        let reason = if let Some(fees) = SmallLoanFees::of(alloc) {
             format!(
                 "Prêt non accordable : {} € de frais fixes ({}) sur un prêt de {} € portent son TAEG à {} %, au-delà du taux d'usure ({} %). Pistes : {}.",
-                fmt_amount(fixed),
-                what,
+                fmt_amount(fees.fixed),
+                fees.what,
                 fmt_amount(alloc.principal),
                 fmt_pct(principal_taeg_pct, 2),
                 fmt_pct(usury_cap, 2),
-                tip
+                fees.tip
             )
         } else {
             format!(
@@ -2356,6 +2375,8 @@ fn compute_property_plan_with_schedule(
     let principal_taeg_pct = montage.principal_taeg_pct;
     let usury_cap = montage.usury_cap_pct;
     let usury_ok = montage.usury_ok;
+    let small_loan_fees = SmallLoanFees::of(&montage.alloc);
+    let principal_amount = montage.alloc.principal;
     let mut montage_warnings = montage_notes(&montage);
     if let Some(note) = down_payment_fees_note(&montage, || None) {
         montage_warnings.push(note);
@@ -2530,7 +2551,17 @@ fn compute_property_plan_with_schedule(
         ));
     }
     if !usury_ok {
-        if principal_taeg_pct > usury_cap && taeg_pct <= usury_cap {
+        if let Some(fees) = &small_loan_fees {
+            warnings.push(format!(
+                "TAEG du prêt principal ({} %) supérieur au taux d'usure ({} %, art. L314-6) : {} € de frais fixes ({}) sur un prêt de {} €, ce qu'une délégation d'assurance ne compense pas. Pistes : {}.",
+                fmt_pct(principal_taeg_pct, 2),
+                fmt_pct(usury_cap, 2),
+                fmt_amount(fees.fixed),
+                fees.what,
+                fmt_amount(principal_amount),
+                fees.tip
+            ));
+        } else if principal_taeg_pct > usury_cap && taeg_pct <= usury_cap {
             warnings.push(format!(
                 "TAEG du Prêt Principal LBP seul ({} %) supérieur au taux d'usure ({} %, Art. L314-6) malgré un TAEG global de {} % : passez en délégation d'assurance.",
                 fmt_pct(principal_taeg_pct, 2),
@@ -3837,6 +3868,56 @@ mod tests {
             "{:?}",
             plan.warnings
         );
+    }
+
+    /// Audit du mode courtier (v0.9.1) : sur un petit prêt, les frais fixes (dossier, garantie, honoraires minimum)
+    /// font dépasser l'usure. Le plan du bien doit le dire et proposer les bonnes pistes (honoraires, mode courtier),
+    /// pas seulement une délégation d'assurance qui ne suffit pas.
+    #[test]
+    fn small_loan_plan_blames_fixed_fees_and_the_broker_for_the_usury_breach() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        p.use_broker = true;
+        p.is_first_time_buyer = false;
+        let listing = test_listing(dec!(160000), 40.0, PropertyType::Ancien);
+        // Apport presque égal au coût du projet : prêt principal d'environ 8 000 €
+        p.total_savings = p.safety_cushion + dec!(160000) + dec!(4000);
+        let plan = compute_property_plan(&p, &baremes, &listing);
+        assert!(
+            plan.total_borrowed > Decimal::ZERO && plan.total_borrowed < dec!(20000),
+            "{}",
+            plan.total_borrowed
+        );
+        assert_eq!(plan.broker_fees, dec!(1500), "minimum d'honoraires");
+        assert!(
+            !plan.usury_ok,
+            "TAEG du prêt principal {} %",
+            plan.principal_taeg_pct
+        );
+        let usury = plan
+            .warnings
+            .iter()
+            .find(|w| w.contains("usure"))
+            .unwrap_or_else(|| panic!("alerte d'usure attendue : {:?}", plan.warnings));
+        assert!(
+            usury.contains("frais fixes") && usury.contains("courtier"),
+            "{usury}"
+        );
+        assert!(
+            usury.contains("honoraires du courtier"),
+            "piste : négocier les honoraires : {usury}"
+        );
+        assert!(
+            !usury.ends_with("passez en délégation d'assurance."),
+            "{usury}"
+        );
+
+        // Sans courtier, même bien : l'alerte nomme les frais de dossier et de garantie, sans parler de courtier
+        p.use_broker = false;
+        let plan = compute_property_plan(&p, &baremes, &listing);
+        if let Some(w) = plan.warnings.iter().find(|w| w.contains("usure")) {
+            assert!(!w.contains("courtier"), "{w}");
+        }
     }
 
     /// Tarifs particuliers LBP 2026 et 2027 : frais de dossier du prêt amortissable 1 %, minimum 500 €.

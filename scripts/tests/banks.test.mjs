@@ -319,3 +319,15 @@ test('rendu : verdicts « rester », « négocier », « à compléter » sans t
   }
   assert.match(B.renderBanksHtml(null), /Chargement/);
 });
+
+test('audit courtier v0.9.1 : note du modèle « courtier » fidèle aux barèmes affichés', () => {
+  const t = B.offerTemplates({ duration_years: 25 }, { principal: 300000 }, { brokerFee: 4500, brokerFeeSource: 'estimation', brokerFeeRule: '1,50 % du montant total emprunté, minimum 1 000 €, maximum 6 000 €' });
+  const broker = t.find((x) => x.key === 'broker');
+  assert.equal(broker.offer.broker_fees_eur, 4500);
+  assert.match(broker.offer.notes, /1,50 % du montant total emprunté/);
+  assert.ok(!/1 % du montant total emprunté, entre 1 500 et 5 000/.test(broker.offer.notes));
+  const dir = B.DIRECTORY.find((d) => d.key === 'broker');
+  const facts = JSON.stringify(dir.facts);
+  assert.match(facts, /R519-26|avant tout travail/);
+  for (const s of dir.sources) if (/Code monétaire/.test(s.label)) assert.match(s.url || '', /^https:\/\/www\.legifrance\.gouv\.fr\//);
+});

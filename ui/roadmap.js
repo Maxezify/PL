@@ -177,6 +177,15 @@
     return `${frNum(Math.round(num(v)))}\u00a0€`;
   }
 
+  /** Règle d'estimation des honoraires de courtier, lue dans les barèmes affichés (mêmes défauts que le moteur). */
+  function brokerFeeRule(baremes) {
+    const b = baremes || {};
+    const pct = b.broker_fee_pct == null ? 1 : Math.max(0, num(b.broker_fee_pct));
+    const min = b.broker_fee_min_eur == null ? 1500 : Math.max(0, num(b.broker_fee_min_eur));
+    const max = Math.max(min, b.broker_fee_max_eur == null ? 5000 : num(b.broker_fee_max_eur));
+    return `${fmtPct(pct)} du montant total emprunté, minimum ${fmtEur(min)}, maximum ${fmtEur(max)}`;
+  }
+
   function fmtPct(v, digits = 2) {
     return `${frNum(v, { minimumFractionDigits: digits, maximumFractionDigits: digits })}\u00a0%`;
   }
@@ -411,7 +420,7 @@
       today, start, target, routes, R, P, picked, profile, apport, cushion, savings, rent, rate, years, mainLoan,
       saving10bp, insuranceSaving, housingNow, housingAfter, offerYear, loanOfferIssued, primaryStations,
       backupStations, m15Stations, visited, favourites, bankDocs, bankDocsDone, listings, bank, usesPtz,
-      useBroker, brokerFee, brokerBreakEven,
+      useBroker, brokerFee, brokerBreakEven, brokerFeeRule: brokerFeeRule(input.baremes),
     };
 
     const phases = buildPhases(ctx).map((ph) => ({
@@ -650,9 +659,17 @@
     const R = c.R;
     const ref = c.bank.referenceName;
     const fee = c.brokerFee;
-    const feeTxt = fee > 0
-      ? `${fmtEur(fee)} d’honoraires${c.profile.broker_fees_negotiated ? ', montant de votre mandat' : ', estimation prudente (1 % du montant emprunté, minimum 1 500 €, maximum 5 000 € selon les barèmes) à remplacer par le montant de votre mandat dans le profil'}`
-      : 'aucun honoraire tant que votre plan ne comporte pas de prêt';
+    const hasLoan = c.R.borrowed > 0;
+    let feeTxt;
+    if (fee > 0) {
+      feeTxt = `${fmtEur(fee)} d’honoraires${c.profile.broker_fees_negotiated ? ', montant de votre mandat' : `, estimation prudente des barèmes (${c.brokerFeeRule}) à remplacer par le montant de votre mandat dans le profil`}`;
+    } else if (!hasLoan) {
+      feeTxt = 'aucun honoraire tant que votre plan ne comporte pas de prêt';
+    } else if (c.profile.broker_fees_negotiated) {
+      feeTxt = `${fmtEur(0)} d’honoraires selon le montant saisi pour votre mandat : vérifiez-le dans le profil. Un courtier qui ne vous facture rien est payé par les banques, et doit vous dire par écrit combien (article R519-26 du Code monétaire et financier)`;
+    } else {
+      feeTxt = `${fmtEur(0)} d’honoraires selon l’estimation des barèmes (${c.brokerFeeRule}) : vérifiez-la dans l’onglet Barèmes`;
+    }
     return {
       id: 'p2-courtier',
       title: 'Courtier : choisir et mandater',
@@ -710,8 +727,8 @@
           due: addDays(c.start, BROKER_DUE.mandate),
           why: 'Le mandat fixe ce que vous paierez et à quelles conditions : ce qui n’y est pas écrit se discute trop tard.',
           details: [
-            'Le mandat autorise le courtier à présenter votre dossier aux banques et à leur transmettre vos documents. Avant le contrat de crédit, vous devez convenir par écrit de ses frais et de sa rémunération ; il doit aussi vous dire s’il est payé par la banque, et combien ou selon quel calcul.',
-            'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés. Un courtier qui demande un acompte ou des « frais d’ouverture de dossier » avant enfreint la loi : refusez. Seule exception : un service de conseil indépendant, distinct du courtage, dont le prix est convenu par écrit à l’avance.',
+            'Le mandat autorise le courtier à présenter votre dossier aux banques et à leur transmettre vos documents. Ses frais et sa rémunération doivent être convenus avec vous par écrit (ou sur un autre support durable) avant qu’il ne commence à travailler sur votre dossier ; il doit aussi vous dire s’il est payé par la banque pour votre prêt, et combien ou selon quel calcul (article R519-26 du Code monétaire et financier).',
+            'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés (article L519-6, règle maintenue par la réforme du 20 novembre 2026). Un courtier qui demande un acompte ou des « frais d’ouverture de dossier » avant enfreint la loi : refusez. Seule exception : un service de conseil indépendant (article L519-6-1), qui compare un nombre suffisant de crédits du marché et n’est payé que par vous, jamais par une banque (articles L313-14 et L313-15 du Code de la consommation) ; son prix vous est indiqué par écrit avant de le commander.',
             'Certaines clauses rendent les honoraires dus même si vous obtenez vous-même votre prêt pendant le mandat, ou si vous refusez une offre conforme qu’il a obtenue. Ce n’est pas forcément illégal : c’est à négocier avant de signer.',
           ],
           actions: [
@@ -1550,7 +1567,7 @@
           '- durée : [3] mois, sans reconduction tacite, résiliable [conditions] ;',
           `- exclusivité : [aucune / limitée aux autres courtiers] ; je reste libre de solliciter moi-même ${ref} ;`,
           '- transmission de la liste des banques consultées, de chaque proposition écrite et de chaque refus ;',
-          '- information sur toute rémunération que vous recevriez des banques.',
+          '- le montant de toute rémunération que vous recevriez des banques pour ce prêt, ou son mode de calcul (article R519-26 du Code monétaire et financier).',
           '',
           'Bien cordialement,',
           '',
@@ -2169,14 +2186,14 @@
             why: c.saving10bp > 0 ? `Chaque 0,10 point vaut ${fmtEur(c.saving10bp)} d’intérêts sur votre prêt principal.` : 'Une offre concurrente écrite est le seul levier qui fait baisser un taux.',
             details: [
               'Les conditions publiques diffèrent nettement d’un réseau à l’autre : frais de dossier de 1 % du prêt avec un minimum de 400 € au CIC, 500 € à La Banque Postale et 850 € chez LCL ; prêts jeunes à taux zéro à la Caisse d’Épargne Île-de-France et à la Banque Populaire ; garantie Crédit Logement (en partie restituée en fin de prêt) ou caution propre au réseau. L’onglet Banques résume ces différences, sources officielles à l’appui.',
-              'Courtier : il doit être immatriculé à l’ORIAS et ne peut rien vous faire payer avant l’obtention effective du prêt (article L519-6 du Code monétaire et financier). Ses honoraires s’ajoutent au coût du crédit : saisissez-les dans son offre pour comparer honnêtement.',
+              'Courtier : il doit être immatriculé à l’ORIAS et ne peut rien vous faire payer avant le versement effectif des fonds prêtés (article L519-6 du Code monétaire et financier). Ses honoraires s’ajoutent au coût du crédit : saisissez-les dans son offre pour comparer honnêtement.',
               'Faire jouer la concurrence ne vous engage à rien : une demande de prêt n’est pas un contrat, et refuser une offre de prêt ne coûte rien (ni la banque ni un intermédiaire ne peut alors vous demander de frais d’étude).',
             ],
             actions: [
               ...(c.useBroker
                 ? [
                     'Demander au courtier, une semaine après le dépôt, la liste des banques sollicitées et l’état de chaque demande (courrier ci-dessous) ; exiger chaque proposition écrite et chaque refus.',
-                    `Saisir chaque proposition dans l’onglet Banques avec le modèle « Offre obtenue par un courtier » : ses honoraires (${fmtEur(c.brokerFee)}) y sont pré-remplis et comptés dans le coût réel.`,
+                    'Saisir chaque proposition dans l’onglet Banques avec le modèle « Offre obtenue par un courtier » : ses honoraires y sont pré-remplis et comptés dans le coût réel ; corrigez-les s’ils diffèrent de votre mandat.',
                   ]
                 : []),
               'Relancer chaque banque une semaine après le dépôt : comptez 2 à 3 semaines pour obtenir une réponse écrite.',

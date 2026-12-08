@@ -770,3 +770,28 @@ test('mode courtier : chapitre dédié, étapes adaptées et dates clés', () =>
   assert.match(html, /1\u00a0900\u00a0€ d’honoraires/, 'montant insécable');
   assert.match(step(m, 'dossier-pret').actions.join(' '), /courtier/);
 });
+
+test('audit courtier v0.9.1 : règle d’estimation reprise des barèmes, accord écrit avant tout travail, exception exacte', () => {
+  const base = {
+    today: '2026-12-01',
+    profile: { lbp_nominal_rate_pct: 3.3, target_duration_years: 25, total_savings: 45000, safety_cushion: 6000, use_broker: true, broker_fees_eur: 0, broker_fees_negotiated: false },
+    envelopes: [{ kind: 'ancien_primo', title: 'Ancien', eligible: true, total_borrowed: 300000, ptz_amount: 0, action_logement_amount: 0, broker_fees: 4500, max_purchase_price: 280000 }],
+    opportunities: [],
+    progress: { route: 'ancien', steps: {} },
+    baremes: { broker_fee_pct: 1.5, broker_fee_min_eur: 1000, broker_fee_max_eur: 6000 },
+  };
+  const m = R.buildRoadmap(base);
+  const phase = m.phases.find((p) => p.id === 'p2-courtier');
+  const text = JSON.stringify(phase);
+  assert.match(text, /1,50 % du montant total emprunté, minimum 1 000 €, maximum 6 000 €/, 'règle des barèmes affichés, pas la règle par défaut');
+  assert.match(text, /R519-26/);
+  assert.ok(!/distinct du courtage/.test(text));
+  assert.ok(!/Avant le contrat de crédit, vous devez convenir/.test(text));
+  assert.match(text, /L519-6-1/);
+  // Mandat saisi à 0 € avec un prêt : jamais « aucun honoraire tant que votre plan ne comporte pas de prêt »
+  const zero = R.buildRoadmap({ ...base, profile: { ...base.profile, broker_fees_negotiated: true }, envelopes: [{ ...base.envelopes[0], broker_fees: 0 }] });
+  const zeroText = JSON.stringify(zero.phases.find((p) => p.id === 'p2-courtier'));
+  assert.ok(!/tant que votre plan ne comporte pas de prêt/.test(zeroText), 'un prêt existe');
+  const all = JSON.stringify(m);
+  assert.ok(!/obtention effective du prêt/.test(all), 'formulation exacte : versement effectif des fonds');
+});

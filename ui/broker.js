@@ -3,7 +3,7 @@
  * personnalisés, partagés par les onglets Banques, Crédit et la feuille de route. Module sans dépendance, testé par
  * scripts/tests/broker.test.mjs.
  *
- * Règles retenues (vérifiées le 08/12/2026) :
+ * Règles retenues (vérifiées le 08/12/2026, textes relus sur Légifrance lors de l'audit du mode courtier) :
  *  - Le courtier en crédit est un intermédiaire en opérations de banque et en services de paiement (IOBSP), immatriculé
  *    au registre de l'ORIAS et contrôlé par l'ACPR ; il agit en vertu d'un mandat (Banque de France, fiche 221).
  *  - Le mandat de courtage est écrit et fixe le champ d'intervention ; honoraires « autour de 1 % du montant emprunté »,
@@ -11,10 +11,16 @@
  *  - La rémunération du courtier fait partie du montant total à financer (service-public.fr F16123) et entre dans le TAEG
  *    (« frais payés ou dus à des intermédiaires », service-public.fr F2456).
  *  - Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés (Code monétaire et financier,
- *    art. L519-6 ; texte non consultable depuis l'environnement de développement, règle reprise par toutes les sources).
+ *    art. L519-6, version en vigueur depuis le 20/11/2026 après l'ordonnance n° 2025-880 : interdiction maintenue).
+ *  - Exception : le conseil indépendant peut être rémunéré par le client (art. L519-6-1 CMF) ; il n'est indépendant
+ *    que s'il porte sur un nombre suffisant de contrats du marché et n'est payé que par l'emprunteur, jamais par un
+ *    prêteur (Code de la consommation, art. L313-14 et L313-15).
+ *  - Avant tout travail préparatoire, l'intermédiaire convient avec le client, par écrit ou sur un autre support
+ *    durable, de ses frais et de sa rémunération ; en crédit immobilier, il précise s'il est payé par le prêteur et
+ *    combien (ou le mode de calcul), et rappelle l'art. L519-6 (art. R519-26 CMF).
  *  - Une demande de prêt adressée à un courtier vaut demande de prêt (Cass. 3e civ., 12/02/2014, ANIL).
- *  - Avant le contrat de crédit, accord écrit sur les frais ; information sur toute rémunération reçue du prêteur
- *    (DGCCRF, fiche « Crédit immobilier » ; page lue via un moteur de recherche, le site refusant l'accès automatisé).
+ *  - L'offre de prêt ne peut être acceptée que 10 jours après sa réception ; elle est maintenue au moins 30 jours
+ *    (Code de la consommation, art. L313-34).
  */
 (function (root) {
   'use strict';
@@ -47,7 +53,22 @@
       url: 'https://www.economie.gouv.fr/dgccrf/les-fiches-pratiques-et-les-faq/credit-immobilier-lisez-attentivement-les-documents-remis',
     },
     orias: { label: 'ORIAS — registre des intermédiaires (recherche par nom ou numéro)', url: 'https://www.orias.fr/' },
-    cmf: { label: 'Code monétaire et financier, art. L519-6', url: null },
+    cmf: {
+      label: 'Code monétaire et financier, art. L519-6 (rien avant le versement des fonds)',
+      url: 'https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000022436309',
+    },
+    cmfConseil: {
+      label: 'Code monétaire et financier, art. L519-6-1 (conseil indépendant)',
+      url: 'https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000032298066',
+    },
+    cmfFrais: {
+      label: 'Code monétaire et financier, art. R519-26 (frais convenus par écrit, rémunération par la banque)',
+      url: 'https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000039324564',
+    },
+    consoCredit: {
+      label: 'Code de la consommation, crédit immobilier (art. L313-14, L313-15 et L313-34)',
+      url: 'https://www.legifrance.gouv.fr/codes/section_lc/LEGITEXT000006069565/LEGISCTA000032222201/',
+    },
   };
 
   /* ------------------------------------------------------------------ utilitaires */
@@ -157,11 +178,18 @@
   function buildBrokerGuide(input) {
     const f = brokerFigures(input);
     const bankName = (input && input.bankName) || 'La Banque Postale';
-    const feeLine = f.fee > 0
-      ? f.negotiated
+    let feeLine;
+    if (f.fee > 0) {
+      feeLine = f.negotiated
         ? `Honoraires de votre mandat : ${fmtEur(f.fee)}.`
-        : `Honoraires estimés : ${fmtEur(f.fee)} (${f.feeRule}). C’est une estimation prudente tirée des repères publics, pas un tarif : remplacez-la par le montant de votre mandat dans le profil (onglet Crédit).`
-      : 'Aucun prêt dans le plan affiché : pas d’honoraires de courtier.';
+        : `Honoraires estimés : ${fmtEur(f.fee)} (${f.feeRule}). C’est une estimation prudente tirée des repères publics, pas un tarif : remplacez-la par le montant de votre mandat dans le profil (onglet Crédit).`;
+    } else if (f.borrowed <= 0) {
+      feeLine = 'Aucun prêt dans le plan affiché : pas d’honoraires de courtier.';
+    } else if (f.negotiated) {
+      feeLine = `Honoraires de votre mandat : ${fmtEur(0)}. Vérifiez ce montant dans le profil (onglet Crédit) : un courtier qui ne vous facture rien est payé par les banques, et doit vous dire par écrit combien (article R519-26 du Code monétaire et financier).`;
+    } else {
+      feeLine = `Honoraires estimés : ${fmtEur(0)} (${f.feeRule}). Vérifiez l’estimation dans l’onglet Barèmes, ou saisissez le montant de votre mandat dans le profil.`;
+    }
     const valueLines = [];
     if (f.fee > 0 && f.saving10bp > 0) {
       valueLines.push(
@@ -186,10 +214,10 @@
           title: 'Ce qu’est un courtier en crédit, légalement',
           paragraphs: [
             'Le courtier en crédit immobilier est un intermédiaire en opérations de banque et en services de paiement (IOBSP) : il met en rapport un emprunteur et des banques, contre une rémunération. Il doit être immatriculé au registre unique des intermédiaires tenu par l’ORIAS, et son activité est contrôlée par l’Autorité de contrôle prudentiel et de résolution (ACPR, adossée à la Banque de France).',
-            'Il agit en vertu d’un mandat : vous signez un mandat de courtage (on dit aussi « mandat de recherche de capitaux ») qui l’autorise à présenter votre dossier aux banques, à leur transmettre vos documents et qui fixe sa rémunération. Le mandat est un écrit obligatoire : sans lui, pas de courtier.',
-            'Il ne prête pas et ne décide pas : seule une banque peut émettre une offre de prêt, à votre nom. C’est vous qui l’acceptez, au plus tôt le 11e jour après l’avoir reçue, et c’est votre signature qui vous engage, pas celle du courtier.',
+            'Il agit en vertu d’un mandat : vous signez un mandat de courtage (on dit aussi « mandat de recherche de capitaux ») qui l’autorise à présenter votre dossier aux banques, à leur transmettre vos documents et qui fixe sa rémunération. La loi impose que ses frais et sa rémunération soient convenus avec vous par écrit (ou sur un autre support durable) avant qu’il ne commence à travailler sur votre dossier (article R519-26 du Code monétaire et financier) : ne laissez rien commencer sans ce document signé.',
+            'Il ne prête pas et ne décide pas : seule une banque peut émettre une offre de prêt, à votre nom. C’est vous qui l’acceptez, au plus tôt le 11e jour après l’avoir reçue (article L313-34 du Code de la consommation), et c’est votre signature qui vous engage, pas celle du courtier.',
           ],
-          sources: [SOURCES.bdf, SOURCES.caisseEpargne],
+          sources: [SOURCES.bdf, SOURCES.cmfFrais, SOURCES.consoCredit, SOURCES.caisseEpargne],
         },
         {
           id: 'deroulement',
@@ -199,7 +227,7 @@
           ],
           steps: [
             ['Avant la recherche (semaines 1 à 4)', 'Vous interrogez 2 ou 3 courtiers par écrit (questions toutes prêtes dans la feuille de route), vérifiez leur immatriculation à l’ORIAS et comparez leurs réponses. Vous gardez en parallèle votre accord de principe chez votre banque : c’est votre point de comparaison.'],
-            ['Signature du mandat', 'Vous signez le mandat seulement quand il dit noir sur blanc : le montant des honoraires et sur quelle base ils sont calculés, à quel moment ils sont dus, la durée, l’exclusivité éventuelle et la possibilité de résilier.'],
+            ['Signature du mandat', 'Vous signez le mandat seulement quand il dit noir sur blanc : le montant des honoraires et sur quelle base ils sont calculés, à quel moment ils sont dus, la durée, l’exclusivité éventuelle et la possibilité de résilier. Le courtier ne commence pas avant : ses frais doivent être convenus par écrit avant tout travail sur votre dossier.'],
             ['Étude de faisabilité', 'Le courtier calcule votre capacité d’emprunt et peut vous remettre une attestation de faisabilité à joindre à vos offres d’achat. Comme l’attestation d’une banque, elle n’engage aucun prêteur.'],
             ['Recherche et offre d’achat', 'Vous cherchez, visitez et négociez le bien : c’est votre rôle, pas le sien. Demandez-lui une attestation au montant de chaque offre plutôt qu’à votre plafond.'],
             ['Avant-contrat signé : dépôt du dossier', 'Dans la semaine, vous lui remettez le dossier complet avec l’avant-contrat. Une demande de prêt adressée à un courtier vaut demande de prêt (Cour de cassation, 12 février 2014) : exigez un accusé de réception daté, c’est votre preuve si la condition suspensive doit jouer.'],
@@ -208,7 +236,7 @@
             ['Choix de la banque et offre de prêt', 'Vous retenez une proposition ; la banque instruit (elle peut redemander des pièces), puis vous adresse l’offre de prêt. Délai de réflexion de 10 jours, acceptation au plus tôt le 11e jour, offre maintenue au moins 30 jours. Vous prévenez le notaire.'],
             ['Signature chez le notaire, puis facture', 'Le jour de l’acte, la banque verse les fonds au notaire. C’est seulement à partir de ce versement que le courtier peut être payé : aucune somme ne peut être exigée avant (article L519-6 du Code monétaire et financier).'],
           ],
-          sources: [SOURCES.anilBroker, SOURCES.cmf],
+          sources: [SOURCES.anilBroker, SOURCES.cmf, SOURCES.cmfFrais, SOURCES.consoCredit],
         },
         {
           id: 'choisir',
@@ -222,12 +250,12 @@
             'Honoraires : forfait ou pourcentage, et sur quelle base (prêt principal seul, ou montant total avec PTZ et prêt Action Logement). Ils se négocient avant la signature.',
             'Moment où ils sont dus : seulement si un prêt est effectivement versé grâce à lui ? Et si vous obtenez vous-même une offre pendant le mandat, ou si vous refusez une offre conforme qu’il a obtenue ? Ces clauses existent : faites-les préciser avant de signer.',
             'Durée et exclusivité : préférez une durée courte (quelques mois), sans reconduction tacite, et gardez le droit de solliciter vous-même votre banque.',
-            'Rémunération versée par les banques : il doit vous dire s’il en perçoit une, et son montant ou son mode de calcul. Elle n’est pas illégale, mais c’est un intérêt à connaître quand il vous recommande une banque.',
+            'Rémunération versée par les banques : il doit vous dire par écrit s’il en perçoit une pour votre prêt, et son montant ou son mode de calcul (article R519-26 du Code monétaire et financier). Elle n’est pas illégale, mais c’est un intérêt à connaître quand il vous recommande une banque.',
             'Assurance emprunteur : est-il aussi courtier en assurance ? Comment est-il alors rémunéré (commission de l’assureur) ?',
             'Suivi : un interlocuteur nommé, des délais annoncés, la transmission de chaque proposition écrite et de chaque refus.',
             'En ligne ou en agence : le courtier en ligne affiche parfois des frais plus bas ; l’agence offre un interlocuteur que vous rencontrez. Le service attendu, lui, est le même.',
           ],
-          sources: [SOURCES.orias, SOURCES.dgccrf, SOURCES.caisseEpargne],
+          sources: [SOURCES.orias, SOURCES.cmfFrais, SOURCES.dgccrf, SOURCES.caisseEpargne],
         },
         {
           id: 'services',
@@ -259,13 +287,14 @@
           id: 'regles',
           title: 'Les règles qui vous protègent',
           checklist: [
-            'Rien à payer avant le versement effectif des fonds prêtés (article L519-6 du Code monétaire et financier). Si un courtier vous demande un acompte ou des « frais de dossier » avant, refusez : la feuille de route contient un courrier prêt à l’emploi. Seul un service de conseil indépendant, distinct du courtage et dont le prix est convenu par écrit à l’avance, peut être payé sans attendre le prêt.',
-            'Avant la signature du contrat de crédit, vous convenez par écrit avec le courtier des frais et de sa rémunération, et il doit vous dire s’il est aussi payé par la banque.',
+            'Rien à payer avant le versement effectif des fonds prêtés (article L519-6 du Code monétaire et financier, règle maintenue par la réforme du crédit entrée en vigueur le 20 novembre 2026). Si un courtier vous demande un acompte ou des « frais de dossier » avant, refusez : la feuille de route contient un courrier prêt à l’emploi.',
+            'Seule exception : un service de conseil indépendant peut vous être facturé directement (article L519-6-1). Il n’est indépendant que s’il compare un nombre suffisant de crédits du marché et n’est payé que par vous, jamais par une banque (articles L313-14 et L313-15 du Code de la consommation), et son prix doit vous être indiqué par écrit avant de le commander. Un courtier payé aussi par les banques ne fait pas de conseil indépendant.',
+            'Avant qu’il ne commence à travailler sur votre dossier, le courtier doit convenir avec vous, par écrit ou sur un autre support durable, de ses frais et de sa rémunération. Il doit aussi vous dire s’il est payé par la banque pour votre prêt, et combien (ou selon quel calcul), et vous rappeler la règle du versement des fonds (article R519-26 du Code monétaire et financier).',
             'Ses honoraires entrent dans le TAEG de l’offre : le taux d’usure s’applique honoraires compris.',
             'Votre demande déposée auprès du courtier vaut demande de prêt pour la condition suspensive : gardez l’accusé de réception daté.',
             'Une demande de prêt n’est pas un contrat : vous pouvez refuser les propositions et les offres. Lisez seulement, dans le mandat, la clause qui dit quand les honoraires sont dus.',
           ],
-          sources: [SOURCES.cmf, SOURCES.dgccrf, SOURCES.spTaeg, SOURCES.anilBroker],
+          sources: [SOURCES.cmf, SOURCES.cmfConseil, SOURCES.cmfFrais, SOURCES.consoCredit, SOURCES.spTaeg, SOURCES.anilBroker, SOURCES.dgccrf],
         },
         {
           id: 'utile',

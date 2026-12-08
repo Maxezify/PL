@@ -130,7 +130,14 @@
       label: 'Banque de France — Crédit immobilier',
       url: 'https://www.banque-france.fr/fr/a-votre-service/particuliers/connaitre-pratiques-bancaires-assurance/credit/credit-immobilier',
     },
-    cmf: { label: 'Code monétaire et financier, art. L519-6', url: null },
+    cmf: {
+      label: 'Code monétaire et financier, art. L519-6 (rien avant le versement des fonds)',
+      url: 'https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000022436309',
+    },
+    cmfFrais: {
+      label: 'Code monétaire et financier, art. R519-26 (frais convenus par écrit)',
+      url: 'https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000039324564',
+    },
     caisseEpargne: {
       label: 'Caisse d’Épargne — Courtier en prêt immobilier : utile ?',
       url: 'https://www.caisse-epargne.fr/emprunter/credit-immobilier/courtier-pret-immobilier/',
@@ -379,13 +386,13 @@
       role: 'Une seule demande, plusieurs banques consultées',
       confidence: 'official',
       facts: [
-        ['Statut', 'Intermédiaire en opérations de banque immatriculé à l’ORIAS, contrôlé par l’ACPR ; il agit en vertu d’un mandat écrit.'],
+        ['Statut', 'Intermédiaire en opérations de banque immatriculé à l’ORIAS, contrôlé par l’ACPR ; il agit en vertu d’un mandat. Ses frais et sa rémunération sont convenus par écrit avant tout travail sur votre dossier, et il doit dire s’il est payé par la banque, et combien (art. R519-26 du Code monétaire et financier).'],
         ['Paiement', 'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés. Ses honoraires entrent dans le TAEG et dans le coût du projet.'],
         ['Montant', 'Libre et fixé par le mandat : autour de 1 % du montant emprunté, ou un forfait chez certains (Caisse d’Épargne). Il se négocie avant la signature.'],
         ['Condition suspensive', 'Une demande de prêt déposée par un courtier vaut demande de prêt (Cour de cassation, 12/02/2014) : gardez la preuve de la date de dépôt.'],
       ],
       ask: ['Quelles banques consultez-vous, et lesquelles acceptent la VEFA ou le BRS ?', 'Vos honoraires sont-ils dus si je signe une offre que j’ai obtenue seul ?', 'Percevez-vous une rémunération des banques, et laquelle ?'],
-      sources: [SRC.cmf, SRC.anilBroker, SRC.spCredit, SRC.caisseEpargne, SRC.orias],
+      sources: [SRC.cmf, SRC.cmfFrais, SRC.anilBroker, SRC.spCredit, SRC.caisseEpargne, SRC.orias],
       template: 'broker',
     },
   ];
@@ -478,9 +485,10 @@
     const givenFee = num(opts && opts.brokerFee);
     const totalBorrowed = principal + ptz + al;
     const brokerFee = Math.min(20000, givenFee > 0 ? cents(givenFee) : totalBorrowed > 0 ? Math.min(5000, Math.max(1500, cents(totalBorrowed / 100))) : 1500);
+    const feeRule = givenFee > 0 && opts.brokerFeeRule ? String(opts.brokerFeeRule) : '1 % du montant total emprunté, entre 1 500 et 5 000 €';
     const brokerFeeNote = givenFee > 0 && opts.brokerFeeSource === 'mandat'
       ? 'Honoraires : montant de votre mandat (profil). Rien n’est dû avant le versement effectif des fonds.'
-      : 'Honoraires estimés (1 % du montant total emprunté, entre 1 500 et 5 000 €) : remplacez-les par le montant exact du mandat. Rien n’est dû avant le versement effectif des fonds.';
+      : `Honoraires estimés (${feeRule}) : remplacez-les par le montant exact du mandat. Rien n’est dû avant le versement effectif des fonds.`;
     // Le taux reste à saisir : recopier celui de la référence ferait croire à une offre identique
     const base = {
       bank_name: '',

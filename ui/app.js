@@ -523,6 +523,7 @@
       checklist: d.checklist,
       progress: roadmapProgress(),
       bankComparison: state.banks ? state.banks.comparison : null,
+      baremes: d.baremes,
     });
   }
 
@@ -806,7 +807,7 @@
   function brokerTemplateOpts() {
     if (!window.MaxenceBroker || !state.data) return {};
     const f = window.MaxenceBroker.brokerFigures({ profile: state.data.profile, envelope: brokerEnvelope(), baremes: state.data.baremes });
-    return f.fee > 0 ? { brokerFee: f.fee, brokerFeeSource: f.feeSource } : {};
+    return f.fee > 0 ? { brokerFee: f.fee, brokerFeeSource: f.feeSource, brokerFeeRule: f.feeRule } : {};
   }
 
   /** Guide complet du mode courtier (onglets Banques et Crédit), chiffré sur l'enveloppe du comparateur. */

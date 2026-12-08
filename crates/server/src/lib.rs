@@ -5679,6 +5679,8 @@ const OFFICIAL_INFO_HOSTS: &[&str] = &[
     "www.economie.gouv.fr",
     // Registre public des intermédiaires (vérification d'un courtier, mode courtier)
     "www.orias.fr",
+    // Textes de loi cités par le guide courtier (Code monétaire et financier, Code de la consommation)
+    "www.legifrance.gouv.fr",
     // Grilles tarifaires et offres officielles citées par l'annuaire des banques (onglet Banques)
     "www.labanquepostale.fr",
     "www.caisse-epargne.fr",
