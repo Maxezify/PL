@@ -106,7 +106,17 @@ test('modèles : partent de la référence, appliquent les grilles publiées, re
   }
   assert.equal(byKey.sg.modulation, 'yes');
   assert.equal(byKey.sg.transferable, 'yes');
-  assert.equal(byKey.broker.broker_fees_eur, 1500);
+  // Sans mode courtier : même estimation que le moteur, 1 % du montant total emprunté (150 000 + 60 000 + 30 000 €)
+  assert.equal(byKey.broker.broker_fees_eur, 2400);
+  assert.match(byKey.broker.notes, /estimés/);
+  // Bornes de l'estimation : 1 500 € au moins, 5 000 € au plus
+  const feeFor = (principal) => B.offerTemplates(reference, { principal }).find((t) => t.key === 'broker').offer.broker_fees_eur;
+  assert.equal(feeFor(60000), 1500);
+  assert.equal(feeFor(900000), 5000);
+  // Mode courtier : le montant du mandat (ou l'estimation du moteur) est repris tel quel
+  const viaMandate = B.offerTemplates(reference, cmp, { brokerFee: 1990, brokerFeeSource: 'mandat' }).find((t) => t.key === 'broker').offer;
+  assert.equal(viaMandate.broker_fees_eur, 1990);
+  assert.match(viaMandate.notes, /montant de votre mandat/);
   const ids = new Set(Array.from({ length: 200 }, () => B.newOfferId()));
   assert.equal(ids.size, 200);
   for (const id of ids) assert.match(id, /^[a-z0-9-]{1,40}$/);

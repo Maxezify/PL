@@ -946,6 +946,11 @@ mod tests {
                 done: true,
                 done_at: Some("2026-12-12".into()),
                 note: "Accord de principe à 3,15 %".into(),
+                // Courrier modifié par l'utilisateur : conservé par la sauvegarde et la restauration
+                letters: std::collections::BTreeMap::from([(
+                    "accord-principe".to_string(),
+                    "Objet : demande d'accord de principe\n\nBonjour,\n[à compléter]".to_string(),
+                )]),
             },
         );
         store1.save_roadmap(&roadmap).unwrap();

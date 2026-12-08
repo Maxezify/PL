@@ -131,6 +131,11 @@
       url: 'https://www.banque-france.fr/fr/a-votre-service/particuliers/connaitre-pratiques-bancaires-assurance/credit/credit-immobilier',
     },
     cmf: { label: 'Code monétaire et financier, art. L519-6', url: null },
+    caisseEpargne: {
+      label: 'Caisse d’Épargne — Courtier en prêt immobilier : utile ?',
+      url: 'https://www.caisse-epargne.fr/emprunter/credit-immobilier/courtier-pret-immobilier/',
+    },
+    orias: { label: 'ORIAS — registre des intermédiaires', url: 'https://www.orias.fr/' },
     lemoine: { label: 'Code de la consommation, art. L313-30 et L313-31 (loi Lemoine)', url: null },
     observatoire: { label: 'Observatoire Crédit Logement/CSA, octobre 2026', url: null },
   };
@@ -374,12 +379,13 @@
       role: 'Une seule demande, plusieurs banques consultées',
       confidence: 'official',
       facts: [
-        ['Paiement', 'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés. Ses honoraires entrent dans le TAEG.'],
-        ['Montant', 'Libre et fixé par le mandat : lisez-le avant de signer (souvent de l’ordre de 1 % du prêt).'],
+        ['Statut', 'Intermédiaire en opérations de banque immatriculé à l’ORIAS, contrôlé par l’ACPR ; il agit en vertu d’un mandat écrit.'],
+        ['Paiement', 'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés. Ses honoraires entrent dans le TAEG et dans le coût du projet.'],
+        ['Montant', 'Libre et fixé par le mandat : autour de 1 % du montant emprunté, ou un forfait chez certains (Caisse d’Épargne). Il se négocie avant la signature.'],
         ['Condition suspensive', 'Une demande de prêt déposée par un courtier vaut demande de prêt (Cour de cassation, 12/02/2014) : gardez la preuve de la date de dépôt.'],
       ],
-      ask: ['Quelles banques consultez-vous, et lesquelles acceptent la VEFA ou le BRS ?', 'Vos honoraires sont-ils dus si je signe une offre que j’ai obtenue seul ?'],
-      sources: [SRC.cmf, SRC.anilBroker, SRC.spCredit],
+      ask: ['Quelles banques consultez-vous, et lesquelles acceptent la VEFA ou le BRS ?', 'Vos honoraires sont-ils dus si je signe une offre que j’ai obtenue seul ?', 'Percevez-vous une rémunération des banques, et laquelle ?'],
+      sources: [SRC.cmf, SRC.anilBroker, SRC.spCredit, SRC.caisseEpargne, SRC.orias],
       template: 'broker',
     },
   ];
@@ -447,7 +453,12 @@
    * (même durée, même assurance) pour ne changer que ce que la banque publie ; ce qui n'est pas publié reprend la
    * valeur de la référence (comparaison neutre) et la note le dit. Le taux reste toujours à saisir.
    */
-  function offerTemplates(reference, comparison) {
+  /**
+   * Modèles d'offre pré-remplis. `opts.brokerFee` : honoraires du mode courtier (montant du mandat ou estimation du
+   * moteur) repris dans le modèle « courtier » ; sans lui, même estimation que le moteur par défaut (1 % du montant
+   * total emprunté, entre 1 500 et 5 000 €).
+   */
+  function offerTemplates(reference, comparison, opts = {}) {
     const ref = reference || {};
     const principal = num(comparison && comparison.principal);
     const ptz = num(comparison && comparison.ptz_amount);
@@ -463,6 +474,13 @@
     const creditLogement = refIsCreditLogement
       ? { guarantee_kind: ref.guarantee_kind, guarantee_upfront_eur: refUpfront, guarantee_refund_eur: refRefund }
       : { guarantee_kind: 'unknown', guarantee_upfront_eur: refUpfront, guarantee_refund_eur: refRefund };
+    // Honoraires de courtier : ceux du mode courtier, sinon l'estimation par défaut du moteur (montant total emprunté)
+    const givenFee = num(opts && opts.brokerFee);
+    const totalBorrowed = principal + ptz + al;
+    const brokerFee = Math.min(20000, givenFee > 0 ? cents(givenFee) : totalBorrowed > 0 ? Math.min(5000, Math.max(1500, cents(totalBorrowed / 100))) : 1500);
+    const brokerFeeNote = givenFee > 0 && opts.brokerFeeSource === 'mandat'
+      ? 'Honoraires : montant de votre mandat (profil). Rien n’est dû avant le versement effectif des fonds.'
+      : 'Honoraires estimés (1 % du montant total emprunté, entre 1 500 et 5 000 €) : remplacez-les par le montant exact du mandat. Rien n’est dû avant le versement effectif des fonds.';
     // Le taux reste à saisir : recopier celui de la référence ferait croire à une offre identique
     const base = {
       bank_name: '',
@@ -616,8 +634,8 @@
           ...base,
           ...creditLogement,
           bank_name: 'Banque (via courtier)',
-          broker_fees_eur: Math.min(20000, Math.round(principal * 0.01) || 1500),
-          notes: 'Honoraires : 1 % du prêt par défaut, rien n’est dû avant le versement des fonds. Saisissez le montant exact du mandat.',
+          broker_fees_eur: brokerFee,
+          notes: brokerFeeNote,
         },
       },
     ];
@@ -884,7 +902,7 @@
       })
       .join('');
 
-    const templates = offerTemplates(book.offers.find((o) => o.is_reference) || book.offers[0], cmp)
+    const templates = offerTemplates(book.offers.find((o) => o.is_reference) || book.offers[0], cmp, opts)
       .map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`)
       .join('');
 
@@ -946,6 +964,8 @@
       </div>
 
       <div class="bk-offers">${book.offers.map((o) => renderOffer(o, byId.get(o.id), cmp, opts.detailsState)).join('')}</div>
+
+      ${opts.brokerGuideHtml || ''}
 
       ${renderDirectory(canAdd)}
 

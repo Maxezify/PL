@@ -406,8 +406,8 @@ test('liens officiels : uniquement des domaines autorisés par le serveur', () =
   const block = src.slice(src.indexOf('const OFFICIAL_INFO_HOSTS'), src.indexOf('];', src.indexOf('const OFFICIAL_INFO_HOSTS')));
   const hosts = new Set([...block.matchAll(/"([a-z0-9.-]+)"/g)].map((x) => x[1]));
   assert.ok(hosts.size > 10);
-  for (const route of ['ancien', 'neuf', 'brs']) {
-    const m = R.buildRoadmap(baseInput({ progress: { route, steps: {} }, bankComparison: bankComparison('switch') }));
+  for (const [route, useBroker] of ['ancien', 'neuf', 'brs'].flatMap((r) => [[r, false], [r, true]])) {
+    const m = R.buildRoadmap(baseInput({ progress: { route, steps: {} }, bankComparison: bankComparison('switch'), profile: { ...baseInput().profile, use_broker: useBroker } }));
     for (const s of allSteps(m)) {
       for (const l of s.links || []) {
         const u = new URL(l.url);
@@ -638,4 +638,135 @@ test('prime de vacances : la feuille de route explique le 1 % et l’aide qui le
   assert.match(all, /prime de vacances/);
   assert.match(all, /1 % du salaire de l’année, 13e mois compris/);
   assert.match(all, /2 626 €/, 'exemple chiffré : 2 400 € par mois, 13e mois de 2 400 €');
+});
+
+/* ------------------------------------------------------------------ v0.9.0 : demandes écrites et mode courtier */
+
+const brokerInput = (over = {}) => {
+  const base = baseInput(over);
+  return {
+    ...base,
+    profile: { ...base.profile, display_name: 'Camille Test', use_broker: true, ...(over.profile || {}) },
+    envelopes: base.envelopes.map((e) => ({ ...e, broker_fees: e.kind === 'neuf_brs' ? 1900 : e.kind === 'neuf_vefa' ? 2050 : 1600 })),
+  };
+};
+
+/** Étapes dont l'action principale est une demande écrite : chacune doit proposer son courrier. */
+const WRITTEN_STEPS = [
+  'rdv-banque', 'attestation-financement', 'docs-copro', 'negocier-faits', 'offre-ecrite', 'reservation-choix', 'notaire',
+  'conditions-suspensives', 'contrat-reservation', 'dossier-pret', 'action-logement', 'concurrence-banques', 'assurance-delegation',
+  'banque-negocier', 'banque-accord-nouvelle', 'banque-notaire', 'banque-aides', 'banque-assurance', 'banque-offre', 'offre-pret',
+  'preparer-signature', 'livraison-reserves', 'revue-annuelle',
+];
+const BROKER_WRITTEN_STEPS = ['courtier-comparer', 'courtier-mandat', 'courtier-etude', 'courtier-honoraires'];
+
+test('demandes écrites : chaque étape qui demande un écrit propose un courrier type complet', () => {
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    for (const useBroker of [false, true]) {
+      const input = (useBroker ? brokerInput : baseInput)({ progress: { route, steps: {} }, bankComparison: bankComparison('switch') });
+      const m = R.buildRoadmap(input);
+      const present = new Set(stepIds(m));
+      const expected = [...WRITTEN_STEPS, ...(useBroker ? BROKER_WRITTEN_STEPS : [])].filter((id) => present.has(id));
+      assert.ok(expected.length >= 18, `${route}/${useBroker} : ${expected.length} étapes`);
+      for (const id of expected) {
+        const s = step(m, id);
+        assert.ok(s.letters.length >= 1, `${route}/${useBroker} : ${id} sans courrier`);
+      }
+      const ids = new Set();
+      for (const s of allSteps(m)) {
+        assert.ok(s.letters.length <= 8, 'au plus 8 courriers par étape (limite du serveur)');
+        for (const l of s.letters) {
+          const ctx = `${route}/${useBroker} ${s.id}/${l.id}`;
+          assert.match(l.id, /^[a-z0-9-]{1,48}$/, ctx);
+          assert.ok(!ids.has(`${s.id}/${l.id}`), `doublon ${ctx}`);
+          ids.add(`${s.id}/${l.id}`);
+          for (const k of ['title', 'to', 'channel', 'body', 'example']) assert.ok(String(l[k]).trim().length > 3, `${ctx} : ${k}`);
+          assert.equal(l.body, l.example, `${ctx} : sans saisie, le texte est l’exemple`);
+          assert.equal(l.edited, false, ctx);
+          assert.ok(l.body.length < 8000, `${ctx} : ${l.body.length} caractères (limite 8 000)`);
+          assert.ok(!/\bundefined\b|NaN|\bnull\b|\[object /.test(`${l.title} ${l.to} ${l.body}`), ctx);
+          assert.ok(!/[‪-‮⁦-⁩\u0000-\u0008]/.test(l.body), `${ctx} : caractère refusé par le serveur`);
+          assert.match(l.body, /Objet :|LETTRE RECOMMANDÉE|Offre d’achat/, `${ctx} : objet du courrier`);
+          assert.ok(l.body.includes('Camille Test') || !useBroker, `${ctx} : signé avec le nom du profil`);
+        }
+      }
+    }
+  }
+});
+
+test('demandes écrites : personnalisées avec vos chiffres, sans révéler votre plafond au vendeur', () => {
+  const m = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {} }, bankComparison: bankComparison('switch') }));
+  const letter = (sid, lid) => step(m, sid).letters.find((l) => l.id === lid);
+  const offer = letter('offre-ecrite', 'offre-achat');
+  assert.match(offer.body, /Aucune somme n’est versée avec cette offre/);
+  assert.match(offer.body, /taux nominal maximal de 3,60/, 'taux du profil + 0,30 point');
+  for (const leak of ['172', '160']) assert.ok(!offer.body.includes(leak), `ni le budget ni le prêt maximal dans l’offre au vendeur (${leak})`);
+  const promoter = letter('dossier-pret', 'demande-pret');
+  assert.match(promoter.body, /25 ans/);
+  assert.match(letter('dossier-pret', 'courtier-depot').body, /accuser réception de ce dossier par écrit, avec sa date de dépôt/);
+  assert.match(letter('courtier-honoraires', 'courtier-rappel-l519-6').body, /L519-6/);
+  assert.match(letter('revue-annuelle', 'substitution-assurance').body, /L313-30 et L313-31/);
+  assert.match(letter('revue-annuelle', 'substitution-assurance').body, /10 jours ouvrés/);
+  assert.equal(letter('revue-annuelle', 'substitution-assurance').channel, 'Lettre recommandée avec avis de réception');
+  const q = letter('courtier-comparer', 'courtier-questions').body;
+  for (const must of [/ORIAS/, /honoraires/, /rémunération des banques/, /exclusivité/]) assert.match(q, must);
+  // Sans PTZ ni Action Logement dans le plan ancien, aucun prêt aidé n'est cité dans la demande à la concurrence
+  const comp = letter('concurrence-banques', 'demande-concurrence').body;
+  assert.ok(!/PTZ de/.test(comp), comp);
+});
+
+test('demandes écrites : la version modifiée est restituée, l’exemple reste disponible', () => {
+  const edited = 'Objet : ma version\n\nBonjour,\nTexte modifié 1 500 € sur 25 ans.';
+  const input = baseInput({ progress: { steps: { 'rdv-banque': { done: false, note: '', letters: { 'accord-principe': edited, inconnu: 'x' } } } } });
+  const m = R.buildRoadmap(input);
+  const l = step(m, 'rdv-banque').letters.find((x) => x.id === 'accord-principe');
+  assert.equal(l.body, edited);
+  assert.equal(l.edited, true);
+  assert.notEqual(l.example, edited);
+  assert.match(l.example, /accord de principe/i);
+  assert.equal(step(m, 'rdv-banque').letters.length, 1, 'une clé inconnue n’ajoute pas de courrier');
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
+  assert.ok(html.includes('>Objet : ma version\n\nBonjour,\nTexte modifié 1 500 € sur 25 ans.</textarea>'), 'texte restitué tel quel, sans espace insécable ajoutée');
+  assert.match(html, /data-rm-letter-reset="rdv-banque" data-rm-letter-id="accord-principe" >/, 'réinitialisation possible');
+  assert.match(html, /Modifié par vous/);
+  // Version identique à l'exemple : considérée comme non modifiée
+  const same = R.buildRoadmap(baseInput({ progress: { steps: { 'rdv-banque': { letters: { 'accord-principe': l.example } } } } }));
+  assert.equal(step(same, 'rdv-banque').letters[0].edited, false);
+});
+
+test('demandes écrites : rendu accessible (zone étiquetée, boutons copier et revenir à l’exemple)', () => {
+  const m = R.buildRoadmap(baseInput());
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['offre-ecrite']) });
+  const block = html.slice(html.indexOf('data-rm-step="offre-ecrite"'));
+  assert.match(block, /<label class="rm-visually-hidden" for="rm-letter-offre-ecrite-offre-achat">/);
+  assert.match(block, /<textarea id="rm-letter-offre-ecrite-offre-achat" class="rm-letter-text" data-rm-letter="offre-ecrite" data-rm-letter-id="offre-achat"[^>]*maxlength="8000"/);
+  assert.match(block, /data-rm-letter-copy="offre-ecrite" data-rm-letter-id="offre-achat">Copier le texte</);
+  assert.match(block, /data-rm-letter-reset="offre-ecrite" data-rm-letter-id="offre-achat" disabled>/, 'rien à réinitialiser tant que l’exemple est intact');
+  assert.match(block, /passages? entre \[crochets\] à compléter/);
+  assert.ok(!/<[^>]+\son[a-z]+=/i.test(html), 'aucun gestionnaire en ligne (CSP)');
+  assert.equal(R.placeholderCount('[date] et [montant] €, pas [ici\nlà]'), 2);
+});
+
+test('mode courtier : chapitre dédié, étapes adaptées et dates clés', () => {
+  const off = R.buildRoadmap(baseInput());
+  assert.ok(!off.phases.some((p) => p.id === 'p2-courtier'), 'pas de chapitre courtier par défaut');
+  assert.ok(!stepIds(off).some((id) => id.startsWith('courtier-')));
+
+  const m = R.buildRoadmap(brokerInput({ progress: { route: 'brs', steps: {} } }));
+  assert.equal(m.useBroker, true);
+  const ph = m.phases.find((p) => p.id === 'p2-courtier');
+  assert.ok(ph, 'chapitre courtier');
+  assert.ok(ph.intro.length >= 4);
+  assert.ok(m.phases.findIndex((p) => p.id === 'p2-courtier') < m.phases.findIndex((p) => p.id === 'p3'), 'avant la recherche');
+  for (const id of ['courtier-comparer', 'courtier-orias', 'courtier-mandat', 'courtier-etude', 'courtier-honoraires']) assert.ok(step(m, id), id);
+  // Honoraires payables après le versement des fonds : vérification juste avant la signature
+  assert.ok(phaseOf(m, 'courtier-honoraires') === phaseOf(m, 'signature'));
+  assert.ok(m.money.brokerFee === 1900, 'honoraires de la piste BRS repris du moteur');
+  assert.ok(m.money.brokerBreakEven > 0 && m.money.brokerBreakEven < 1);
+  assert.ok(m.keyDates.some((d) => /Mandat de courtage/.test(d.label)));
+  assert.ok(m.guardrails.some((g) => /courtier/i.test(g) && /L519-6/.test(g)));
+  const html = R.renderRoadmapHtml(m, {});
+  assert.match(html, /class="rm-broker-line"/);
+  assert.match(html, /1\u00a0900\u00a0€ d’honoraires/, 'montant insécable');
+  assert.match(step(m, 'dossier-pret').actions.join(' '), /courtier/);
 });

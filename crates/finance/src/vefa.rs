@@ -42,6 +42,8 @@ const AL: usize = 2;
 struct Inputs {
     price: Decimal,
     fees: Decimal,
+    /// Honoraires de courtier compris dans `fees` (nuls hors mode courtier) : nommés dans l'évènement de l'acte.
+    broker_fees: Decimal,
     apport: Decimal,
     loans: [Decimal; 3],
     rates: [Decimal; 3],
@@ -384,6 +386,11 @@ fn run(inputs: &Inputs, settings: &VefaSettings, tl: Timeline, sc: Scenario) -> 
         }
 
         if m == tl.acte {
+            let what = if inputs.broker_fees > Decimal::ZERO {
+                "frais de notaire, de garantie, de dossier et honoraires du courtier"
+            } else {
+                "frais de notaire, de garantie et de dossier"
+            };
             let from_apport = inputs.fees.min(apport_left);
             apport_left -= from_apport;
             row.from_savings += from_apport;
@@ -395,14 +402,14 @@ fn run(inputs: &Inputs, settings: &VefaSettings, tl: Timeline, sc: Scenario) -> 
             }
             row.events.push(if rest > Decimal::ZERO {
                 format!(
-                    "Signature de l'acte chez le notaire : frais de notaire, de garantie et de dossier ({}), dont {} payés par l'apport et {} par les prêts.",
+                    "Signature de l'acte chez le notaire : {what} ({}), dont {} payés par l'apport et {} par les prêts.",
                     eur(inputs.fees),
                     eur(from_apport),
                     eur(financed)
                 )
             } else {
                 format!(
-                    "Signature de l'acte chez le notaire : frais de notaire, de garantie et de dossier ({}) payés par l'apport.",
+                    "Signature de l'acte chez le notaire : {what} ({}) payés par l'apport.",
                     eur(inputs.fees)
                 )
             });
@@ -704,11 +711,15 @@ fn inputs_from_plan(
     let ptz = plan.ptz_amount.max(Decimal::ZERO);
     let al = plan.action_logement_amount.max(Decimal::ZERO);
     let main = (plan.total_borrowed - ptz - al).max(Decimal::ZERO);
-    let fees = round2(plan.notary_fees + plan.guarantee_upfront + plan.dossier_fees);
+    // Frais réglés à l'acte : notaire, garantie, dossier et, en mode courtier, ses honoraires (payables au
+    // versement des fonds, art. L519-6 CMF).
+    let fees =
+        round2(plan.notary_fees + plan.guarantee_upfront + plan.dossier_fees + plan.broker_fees);
     let apport = (price + fees - plan.total_borrowed).max(Decimal::ZERO);
     Inputs {
         price,
         fees,
+        broker_fees: plan.broker_fees.max(Decimal::ZERO),
         apport,
         loans: [main, ptz, al],
         rates: [
@@ -1005,6 +1016,7 @@ pub fn simulate_vefa(
         notary_fees: plan.notary_fees,
         guarantee_fees: plan.guarantee_upfront,
         dossier_fees: plan.dossier_fees,
+        broker_fees: plan.broker_fees,
         deposit_amount: inputs.deposit,
         deposit_cap_pct: deposit_cap,
         apport_used: inputs.apport,
@@ -1129,16 +1141,43 @@ mod tests {
 
     #[test]
     fn every_euro_of_price_and_fees_is_paid_exactly_once() {
-        for order in [
-            VefaDisbursementOrder::ApportThenProrata,
-            VefaDisbursementOrder::ApportThenAidedLoans,
-            VefaDisbursementOrder::LoansFirst,
+        let broker = BorrowerProfile {
+            use_broker: true,
+            ..Default::default()
+        };
+        for (profile, order) in [
+            (
+                BorrowerProfile::default(),
+                VefaDisbursementOrder::ApportThenProrata,
+            ),
+            (
+                BorrowerProfile::default(),
+                VefaDisbursementOrder::ApportThenAidedLoans,
+            ),
+            (
+                BorrowerProfile::default(),
+                VefaDisbursementOrder::LoansFirst,
+            ),
+            (broker.clone(), VefaDisbursementOrder::ApportThenProrata),
+            (broker, VefaDisbursementOrder::LoansFirst),
         ] {
             let mut s = base_settings();
             s.disbursement_order = order;
-            let r = sim(&s);
+            let r = simulate_vefa(&profile, &Baremes2026::default(), &s);
             assert!(r.available);
-            let fees = r.notary_fees + r.guarantee_fees + r.dossier_fees;
+            assert_eq!(
+                r.broker_fees > Decimal::ZERO,
+                profile.use_broker,
+                "{order:?}"
+            );
+            // L'évènement de l'acte nomme les honoraires du courtier seulement en mode courtier
+            let named = r
+                .rows
+                .iter()
+                .flat_map(|x| x.events.iter())
+                .any(|e| e.contains("honoraires du courtier"));
+            assert_eq!(named, profile.use_broker, "{order:?}");
+            let fees = r.notary_fees + r.guarantee_fees + r.dossier_fees + r.broker_fees;
             assert_eq!(sum(&r.rows, |x| x.called), r.price, "{order:?}");
             let from_savings = sum(&r.rows, |x| x.from_savings);
             let main = sum(&r.rows, |x| x.disbursed_main);

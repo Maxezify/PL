@@ -1226,6 +1226,8 @@ struct Allocation {
     guarantee: GuaranteeBreakdown,
     principal_guarantee_upfront: Decimal,
     dossier_fees: Decimal,
+    /// Honoraires du courtier (0 hors mode courtier).
+    broker_fees: Decimal,
     total_project_cost: Decimal,
     down_payment_used: Decimal,
 }
@@ -1279,7 +1281,23 @@ pub fn lbp_dossier_fees(
     grid.max(baremes.lbp_dossier_fee_min_eur.max(Decimal::ZERO))
 }
 
-/// Répartit le besoin (prix + notaire + garantie + dossier − apport) entre PTZ, Action Logement et prêt principal,
+/// Honoraires du courtier en mode courtier : montant écrit dans le mandat si le profil l'indique, sinon estimation
+/// des barèmes « % du montant total emprunté, borné par un minimum et un maximum » (repères publics : environ 1 %
+/// du capital, forfaits d'environ 1 000 à 5 000 € ; aucun tarif réglementé). Rien hors mode courtier ni sans prêt :
+/// le courtier ne peut rien encaisser avant le versement effectif des fonds prêtés (art. L519-6 CMF).
+pub fn broker_fees(profile: &BorrowerProfile, baremes: &Baremes2026, borrowed: Decimal) -> Decimal {
+    if !profile.use_broker || borrowed <= Decimal::ZERO {
+        return Decimal::ZERO;
+    }
+    if profile.broker_fees_negotiated {
+        return profile.broker_fees_eur.max(Decimal::ZERO);
+    }
+    let min = baremes.broker_fee_min_eur.max(Decimal::ZERO);
+    let max = baremes.broker_fee_max_eur.max(min);
+    round2(borrowed * baremes.broker_fee_pct.max(Decimal::ZERO) / dec!(100)).clamp(min, max)
+}
+
+/// Répartit le besoin (prix + notaire + garantie + dossier + courtier − apport) entre PTZ, Action Logement et prêt principal,
 /// dans la limite des plafonds d'aides donnés. Le PTZ ne dépasse jamais les autres prêts (principal + AL).
 /// Le couplage garantie ↔ capital emprunté est itéré jusqu'à stabilité au centime.
 fn allocate(
@@ -1299,17 +1317,19 @@ fn allocate(
     );
     let mut principal_guarantee_upfront = Decimal::ZERO;
     let mut dossier_fees = Decimal::ZERO;
+    let mut broker = Decimal::ZERO;
     let mut principal = Decimal::ZERO;
     let mut ptz_amount = Decimal::ZERO;
     let mut al_amount = Decimal::ZERO;
 
     for _ in 0..12 {
-        let project_cost = round2(price + notary_total + guarantee.upfront + dossier_fees);
+        let project_cost = round2(price + notary_total + guarantee.upfront + dossier_fees + broker);
         let borrowed = (project_cost - ctx.down_payment).max(Decimal::ZERO);
         ptz_amount = ptz_limit.max(Decimal::ZERO).min(floor2(borrowed / dec!(2)));
         al_amount = al_limit.max(Decimal::ZERO).min(borrowed - ptz_amount);
         principal = borrowed - ptz_amount - al_amount;
         let next_dossier = lbp_dossier_fees(profile, ctx.baremes, principal);
+        let next_broker = broker_fees(profile, ctx.baremes, borrowed);
         let (next_guarantee, next_principal_upfront) = compute_guarantee_bundle(
             principal,
             ptz_amount,
@@ -1318,17 +1338,21 @@ fn allocate(
             ctx.is_neuf,
             ctx.baremes,
         );
-        let stable = next_guarantee.upfront == guarantee.upfront && next_dossier == dossier_fees;
+        let stable = next_guarantee.upfront == guarantee.upfront
+            && next_dossier == dossier_fees
+            && next_broker == broker;
         guarantee = next_guarantee;
         principal_guarantee_upfront = next_principal_upfront;
         dossier_fees = next_dossier;
+        broker = next_broker;
         if stable {
             break;
         }
     }
 
     // Besoin = ressources au centime près : aucun sur-emprunt, aucun trou de financement.
-    let total_project_cost = round2(price + notary_total + guarantee.upfront + dossier_fees);
+    let total_project_cost =
+        round2(price + notary_total + guarantee.upfront + dossier_fees + broker);
     let borrowed = principal + ptz_amount + al_amount;
     Allocation {
         principal,
@@ -1337,6 +1361,7 @@ fn allocate(
         guarantee,
         principal_guarantee_upfront,
         dossier_fees,
+        broker_fees: broker,
         total_project_cost,
         down_payment_used: (total_project_cost - borrowed).max(Decimal::ZERO),
     }
@@ -1389,15 +1414,17 @@ fn evaluate_allocation(
         ctx.profile.delegation_insurance_rate_pct,
         ctx.brs_fee,
     );
+    // Honoraires du courtier : « frais payés ou dus à des intermédiaires » inclus dans le TAEG (service-public F2456).
+    // Prudence : ils sont imputés en totalité au prêt principal pour le contrôle de l'usure.
     let taeg_pct = compute_taeg_pct(
         sched.total_borrowed,
-        alloc.guarantee.upfront + alloc.dossier_fees,
+        alloc.guarantee.upfront + alloc.dossier_fees + alloc.broker_fees,
         &sched.monthly_cashflows,
     );
     let principal_taeg_pct = if alloc.principal > Decimal::ZERO {
         compute_taeg_pct(
             alloc.principal,
-            alloc.principal_guarantee_upfront + alloc.dossier_fees,
+            alloc.principal_guarantee_upfront + alloc.dossier_fees + alloc.broker_fees,
             &sched.principal_monthly_cashflows,
         )
     } else {
@@ -1528,9 +1555,9 @@ fn solve_max_price(ctx: &MontageContext, cap: Decimal) -> (Decimal, Montage) {
     (price, build_montage(ctx, price, Some(cap)))
 }
 
-/// Frais d'achat à régler en plus du prix : notaire, garantie versée au départ, frais de dossier.
+/// Frais d'achat à régler en plus du prix : notaire, garantie versée au départ, frais de dossier, courtier.
 fn purchase_fees(m: &Montage) -> Decimal {
-    round2(m.notary.total + m.alloc.guarantee.upfront + m.alloc.dossier_fees)
+    round2(m.notary.total + m.alloc.guarantee.upfront + m.alloc.dossier_fees + m.alloc.broker_fees)
 }
 
 /// Prix maximal (au centime) dont le montage est valide sous le plafond ET dont l'apport couvre les frais d'achat,
@@ -1562,13 +1589,19 @@ fn down_payment_fees_note(
     if m.alloc.down_payment_used >= fees {
         return None;
     }
+    let broker = if m.alloc.broker_fees > Decimal::ZERO {
+        format!(", courtier {} €", fmt_amount(m.alloc.broker_fees))
+    } else {
+        String::new()
+    };
     let mut note = format!(
-        "Votre apport ({} €) ne couvre pas les frais d'achat ({} € : notaire {} €, garantie {} €, dossier {} €) : ce montage suppose que la banque prête aussi {} € de frais, soit plus que le prix du bien. Aucune loi ne l'interdit, mais la plupart des banques demandent un apport au moins égal à ces frais.",
+        "Votre apport ({} €) ne couvre pas les frais d'achat ({} € : notaire {} €, garantie {} €, dossier {} €{}) : ce montage suppose que la banque prête aussi {} € de frais, soit plus que le prix du bien. Aucune loi ne l'interdit, mais la plupart des banques demandent un apport au moins égal à ces frais.",
         fmt_amount(m.alloc.down_payment_used),
         fmt_amount(fees),
         fmt_amount(m.notary.total),
         fmt_amount(m.alloc.guarantee.upfront),
         fmt_amount(m.alloc.dossier_fees),
+        broker,
         fmt_amount(fees - m.alloc.down_payment_used)
     );
     match price_if_covered() {
@@ -1585,6 +1618,28 @@ fn down_payment_fees_note(
         )),
     }
     Some(note)
+}
+
+/// Explication du mode courtier : montant retenu, son origine (mandat ou estimation) et la règle de paiement.
+fn broker_note(profile: &BorrowerProfile, baremes: &Baremes2026, fee: Decimal) -> Option<String> {
+    if !profile.use_broker || fee <= Decimal::ZERO {
+        return None;
+    }
+    let origin = if profile.broker_fees_negotiated {
+        "montant de votre mandat".to_string()
+    } else {
+        format!(
+            "estimation : {} % du montant emprunté, minimum {} €, maximum {} € — remplacez-la par le montant de votre mandat dans le profil",
+            fmt_pct(baremes.broker_fee_pct, 2),
+            fmt_amount(baremes.broker_fee_min_eur),
+            fmt_amount(baremes.broker_fee_max_eur.max(baremes.broker_fee_min_eur))
+        )
+    };
+    Some(format!(
+        "Mode courtier : {} € d'honoraires ({}) s'ajoutent au coût du projet et au TAEG. Le courtier ne peut rien encaisser avant le versement effectif des fonds prêtés (art. L519-6 du Code monétaire et financier).",
+        fmt_amount(fee),
+        origin
+    ))
 }
 
 /// Notes d'explication communes (aides réduites, usure structurelle, contrôle d'intégrité).
@@ -1947,15 +2002,29 @@ fn compute_envelope_inner(
         && !usury_ok
         && alloc.principal > Decimal::ZERO
     {
-        let fixed = round2(alloc.dossier_fees + alloc.principal_guarantee_upfront);
+        let fixed =
+            round2(alloc.dossier_fees + alloc.principal_guarantee_upfront + alloc.broker_fees);
         let small_loan = fixed * dec!(100) >= alloc.principal * dec!(5);
         let reason = if small_loan {
+            let (what, tip) = if alloc.broker_fees > Decimal::ZERO {
+                (
+                    "dossier, garantie, courtier",
+                    "négocier les honoraires du courtier ou la suppression du minimum de frais de dossier, quitter le mode courtier, ou un achat sans prêt",
+                )
+            } else {
+                (
+                    "dossier, garantie",
+                    "négocier la suppression du minimum de frais de dossier, ou un achat sans prêt",
+                )
+            };
             format!(
-                "Prêt non accordable : {} € de frais fixes (dossier, garantie) sur un prêt de {} € portent son TAEG à {} %, au-delà du taux d'usure ({} %). Pistes : négocier la suppression du minimum de frais de dossier, ou un achat sans prêt.",
+                "Prêt non accordable : {} € de frais fixes ({}) sur un prêt de {} € portent son TAEG à {} %, au-delà du taux d'usure ({} %). Pistes : {}.",
                 fmt_amount(fixed),
+                what,
                 fmt_amount(alloc.principal),
                 fmt_pct(principal_taeg_pct, 2),
-                fmt_pct(usury_cap, 2)
+                fmt_pct(usury_cap, 2),
+                tip
             )
         } else {
             format!(
@@ -2006,6 +2075,9 @@ fn compute_envelope_inner(
     let delegation_total_savings = sched.delegation_total_savings;
 
     let mut advisor_notes = montage_notes(&montage);
+    if let Some(note) = broker_note(profile, baremes, montage.alloc.broker_fees) {
+        advisor_notes.push(note);
+    }
     if let Some(note) = down_payment_fees_note(&montage, || {
         Some(max_price_with_fees_covered(&ctx, max_monthly_credit))
     }) {
@@ -2102,6 +2174,7 @@ fn compute_envelope_inner(
         guarantee_estimated_refund: alloc.guarantee.estimated_refund,
         guarantee_label: alloc.guarantee.label.clone(),
         dossier_fees: alloc.dossier_fees,
+        broker_fees: alloc.broker_fees,
         down_payment_used: alloc.down_payment_used,
         total_borrowed: sched.total_borrowed,
         ptz_amount: alloc.ptz_amount,
@@ -2133,7 +2206,8 @@ fn compute_envelope_inner(
             sched.total_interest
                 + sched.total_insurance
                 + alloc.guarantee.net_cost
-                + alloc.dossier_fees,
+                + alloc.dossier_fees
+                + alloc.broker_fees,
         ),
         delegation_total_savings,
         loan_lines: sched.loan_lines.clone(),
@@ -2272,6 +2346,7 @@ fn compute_property_plan_with_schedule(
     let notary = montage.notary.clone();
     let guar = montage.alloc.guarantee.clone();
     let dossier_fees_eff = montage.alloc.dossier_fees;
+    let broker_fees_eff = montage.alloc.broker_fees;
     let total_project_cost = montage.alloc.total_project_cost;
     let down_payment_used = montage.alloc.down_payment_used;
     let ptz_eff = montage.alloc.ptz_amount;
@@ -2525,6 +2600,7 @@ fn compute_property_plan_with_schedule(
         guarantee_upfront: guar.upfront,
         guarantee_label: guar.label,
         dossier_fees: dossier_fees_eff,
+        broker_fees: broker_fees_eff,
         total_project_cost,
         down_payment_used,
         total_borrowed: sched.total_borrowed,
@@ -3626,6 +3702,143 @@ mod tests {
         );
     }
 
+    /// Mode courtier (v0.9.0) : estimation « 1 % du montant total emprunté, minimum 1 500 €, maximum 5 000 € »
+    /// tant que le mandat n'est pas signé, montant du mandat ensuite ; rien hors mode courtier ni sans prêt.
+    #[test]
+    fn broker_fees_follow_the_estimate_unless_the_mandate_amount_is_set() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        assert_eq!(broker_fees(&p, &baremes, dec!(200000)), Decimal::ZERO);
+        p.use_broker = true;
+        assert_eq!(broker_fees(&p, &baremes, Decimal::ZERO), Decimal::ZERO);
+        assert_eq!(broker_fees(&p, &baremes, dec!(100000)), dec!(1500));
+        assert_eq!(broker_fees(&p, &baremes, dec!(200000)), dec!(2000));
+        assert_eq!(broker_fees(&p, &baremes, dec!(187654.32)), dec!(1876.54));
+        assert_eq!(broker_fees(&p, &baremes, dec!(800000)), dec!(5000));
+        p.broker_fees_negotiated = true;
+        p.broker_fees_eur = dec!(2400);
+        assert_eq!(broker_fees(&p, &baremes, dec!(200000)), dec!(2400));
+        assert_eq!(broker_fees(&p, &baremes, Decimal::ZERO), Decimal::ZERO);
+        p.broker_fees_eur = Decimal::ZERO;
+        assert_eq!(broker_fees(&p, &baremes, dec!(200000)), Decimal::ZERO);
+        // Barèmes incohérents (maximum < minimum) : le minimum l'emporte, jamais de panique
+        let mut odd = baremes.clone();
+        odd.broker_fee_max_eur = dec!(100);
+        p.broker_fees_negotiated = false;
+        assert_eq!(broker_fees(&p, &odd, dec!(200000)), dec!(1500));
+    }
+
+    /// Mode courtier : les honoraires s'ajoutent aux emplois (financés par l'apport puis le prêt), au TAEG global ET
+    /// à celui du prêt principal (contrôle de l'usure), au coût du crédit et aux frais d'achat ; le prix maximal baisse.
+    #[test]
+    fn broker_mode_adds_the_fee_to_costs_taeg_and_lowers_the_envelopes() {
+        let baremes = Baremes2026::default();
+        let base = BorrowerProfile::default();
+        let mut broker = base.clone();
+        broker.use_broker = true;
+        let without = compute_all_envelopes(&base, &baremes);
+        let with = compute_all_envelopes(&broker, &baremes);
+        assert_eq!(without.len(), with.len());
+        let mut compared = 0;
+        for (a, b) in without.iter().zip(with.iter()) {
+            assert_eq!(a.kind, b.kind);
+            assert_eq!(
+                a.broker_fees,
+                Decimal::ZERO,
+                "{:?} : aucun courtier",
+                a.kind
+            );
+            assert_eq!(
+                b.broker_fees,
+                broker_fees(&broker, &baremes, b.total_borrowed),
+                "{:?} : honoraires = estimation sur le montant total emprunté",
+                b.kind
+            );
+            assert_eq!(
+                b.max_purchase_price
+                    + b.notary_fees
+                    + b.guarantee_upfront
+                    + b.dossier_fees
+                    + b.broker_fees,
+                b.total_borrowed + b.down_payment_used,
+                "{:?} : emplois = ressources, honoraires compris",
+                b.kind
+            );
+            if a.eligible && b.eligible && b.total_borrowed > Decimal::ZERO {
+                compared += 1;
+                assert!(b.broker_fees >= dec!(1500), "{:?}", b.kind);
+                assert!(
+                    b.max_purchase_price < a.max_purchase_price,
+                    "{:?} : le courtier coûte, le prix maximal doit baisser ({} ≥ {})",
+                    b.kind,
+                    b.max_purchase_price,
+                    a.max_purchase_price
+                );
+                assert!(
+                    b.advisor_notes
+                        .iter()
+                        .any(|n| n.contains("courtier") && n.contains("L519-6")),
+                    "{:?} : note d'explication du mode courtier attendue",
+                    b.kind
+                );
+            }
+        }
+        assert!(compared >= 2, "au moins deux enveloppes comparées");
+
+        // Même bien, même prix : coût du projet, TAEG (global et prêt principal) et coût du crédit augmentent
+        let listing = test_listing(dec!(200000), 40.0, PropertyType::Ancien);
+        let plan_a = compute_property_plan(&base, &baremes, &listing);
+        let plan_b = compute_property_plan(&broker, &baremes, &listing);
+        assert_eq!(plan_a.broker_fees, Decimal::ZERO);
+        assert_eq!(
+            plan_b.broker_fees,
+            broker_fees(&broker, &baremes, plan_b.total_borrowed)
+        );
+        assert!(plan_b.broker_fees > Decimal::ZERO);
+        assert_eq!(
+            plan_b.total_project_cost,
+            plan_b.purchase_price
+                + plan_b.notary_fees
+                + plan_b.guarantee_upfront
+                + plan_b.dossier_fees
+                + plan_b.broker_fees
+        );
+        assert!(plan_b.total_project_cost > plan_a.total_project_cost);
+        assert!(
+            plan_b.taeg_pct > plan_a.taeg_pct,
+            "{} > {}",
+            plan_b.taeg_pct,
+            plan_a.taeg_pct
+        );
+        assert!(plan_b.principal_taeg_pct > plan_a.principal_taeg_pct);
+
+        // Montant du mandat saisi : il remplace l'estimation, au centime
+        let mut signed = broker.clone();
+        signed.broker_fees_negotiated = true;
+        signed.broker_fees_eur = dec!(990);
+        let plan_c = compute_property_plan(&signed, &baremes, &listing);
+        assert_eq!(plan_c.broker_fees, dec!(990));
+    }
+
+    /// Mode courtier : l'apport doit aussi couvrir les honoraires pour que la banque ne prête pas plus que le prix.
+    #[test]
+    fn broker_fee_counts_in_the_purchase_fees_the_down_payment_should_cover() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        p.use_broker = true;
+        p.total_savings = p.safety_cushion + dec!(1000);
+        let listing = test_listing(dec!(150000), 35.0, PropertyType::Ancien);
+        let plan = compute_property_plan(&p, &baremes, &listing);
+        assert!(plan.broker_fees > Decimal::ZERO);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("ne couvre pas les frais d'achat") && w.contains("courtier")),
+            "{:?}",
+            plan.warnings
+        );
+    }
+
     /// Tarifs particuliers LBP 2026 et 2027 : frais de dossier du prêt amortissable 1 %, minimum 500 €.
     #[test]
     fn lbp_dossier_fees_follow_the_official_grid_unless_negotiated() {
@@ -3714,7 +3927,8 @@ mod tests {
                                     env.max_purchase_price
                                         + env.notary_fees
                                         + env.guarantee_upfront
-                                        + env.dossier_fees,
+                                        + env.dossier_fees
+                                        + env.broker_fees,
                                     env.total_borrowed + env.down_payment_used,
                                     "besoins ≠ ressources : {ctx}"
                                 );

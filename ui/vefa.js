@@ -362,7 +362,7 @@
           'Le calcul est mensuel : chaque déblocage porte intérêt dès le début de son mois. La banque calcule au jour près, à partir de chaque versement réel : vos intérêts seront un peu plus bas.',
           'Sans échéancier saisi, les dates des appels sont estimées à partir des paliers légaux répartis sur la durée du chantier. Le vrai échéancier figure dans votre contrat de réservation.',
           'Un retard simulé décale l’achèvement et la livraison ; les appels précédents restent à leur date (hypothèse prudente).',
-          'Les frais de notaire, de garantie et de dossier sont payés à l’acte par l’apport en priorité, quel que soit l’ordre de déblocage choisi.',
+          'Les frais de notaire, de garantie et de dossier (et, en mode courtier, les honoraires du courtier, dus au versement des fonds) sont payés à l’acte par l’apport en priorité, quel que soit l’ordre de déblocage choisi.',
           'Les montants ne sont pas actualisés : un euro payé dans 10 ans compte comme un euro payé aujourd’hui.',
           'Les règles de La Banque Postale pendant le chantier (durée maximale de préfinancement, différé total possible ou non, base de l’assurance) ne figurent pas sur son site (pages crédit immobilier, PTZ et assurance emprunteur consultées le 03/12/2026), et les modalités de versement du prêt Action Logement n’ont pas pu être vérifiées : le simulateur les rend réglables ou les traite comme le prêt principal. Faites-les préciser par écrit avant de signer l’offre.',
         ],
@@ -621,6 +621,7 @@
       `frais de notaire ${fmtEur(sim.notary_fees)}`,
       `garantie ${fmtEur(sim.guarantee_fees)}`,
       `dossier ${fmtEur(sim.dossier_fees)}`,
+      ...(num(sim.broker_fees) > 0 ? [`honoraires de courtier ${fmtEur(sim.broker_fees)} (payés au versement des fonds)`] : []),
       `apport ${fmtEur(sim.apport_used)} (dépôt compris)`,
       `prêt principal ${fmtEur(sim.main_loan_amount)} à ${fmtPct(sim.main_rate_pct)}`,
     ];

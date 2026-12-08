@@ -5677,6 +5677,8 @@ const OFFICIAL_INFO_HOSTS: &[&str] = &[
     "www.geoportail.gouv.fr",
     "france-renov.gouv.fr",
     "www.economie.gouv.fr",
+    // Registre public des intermédiaires (vérification d'un courtier, mode courtier)
+    "www.orias.fr",
     // Grilles tarifaires et offres officielles citées par l'annuaire des banques (onglet Banques)
     "www.labanquepostale.fr",
     "www.caisse-epargne.fr",
@@ -8995,6 +8997,33 @@ mod tests {
             preserved,
             vec!["credit_logement_refund_rate_pct".to_string()]
         );
+    }
+
+    #[test]
+    fn sync_keeps_the_broker_fee_estimate_absent_from_the_official_file() {
+        // Fichier officiel sans les champs du courtier (ils n'y figurent pas) : valeurs par défaut à la lecture
+        let official: Baremes2026 = serde_json::from_value({
+            let mut v = serde_json::to_value(Baremes2026::default()).unwrap();
+            let m = v.as_object_mut().unwrap();
+            for k in ["broker_fee_pct", "broker_fee_min_eur", "broker_fee_max_eur"] {
+                m.remove(k);
+            }
+            v
+        })
+        .unwrap();
+        assert_eq!(official.broker_fee_pct, Decimal::new(100, 2));
+        assert_eq!(official.broker_fee_min_eur, Decimal::new(1500, 0));
+        assert_eq!(official.broker_fee_max_eur, Decimal::new(5000, 0));
+        // Votre estimation (1,2 %, plafond 4 000 €) survit à la synchronisation
+        let mut current = official.clone();
+        current.broker_fee_pct = Decimal::new(12, 1);
+        current.broker_fee_max_eur = Decimal::new(4000, 0);
+        let (merged, preserved) = merge_official_baremes(&current, &official, &official);
+        assert_eq!(merged.broker_fee_pct, Decimal::new(12, 1));
+        assert_eq!(merged.broker_fee_max_eur, Decimal::new(4000, 0));
+        assert_eq!(merged.broker_fee_min_eur, Decimal::new(1500, 0));
+        assert!(preserved.contains(&"broker_fee_pct".to_string()));
+        assert!(merged.validate().is_ok());
     }
 
     #[test]

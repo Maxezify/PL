@@ -134,6 +134,18 @@ pub struct BorrowerProfile {
     /// Vrai : `lbp_dossier_fees` est un montant obtenu par écrit. Faux (défaut) : grille tarifaire officielle.
     #[serde(default)]
     pub lbp_dossier_fees_negotiated: bool,
+    /// Mode courtier : un courtier (intermédiaire en opérations de banque inscrit à l'ORIAS) consulte les banques
+    /// pour vous. Ses honoraires s'ajoutent au coût du projet et entrent dans le TAEG ; ils ne peuvent être
+    /// encaissés qu'après le versement effectif des fonds prêtés (art. L519-6 du Code monétaire et financier).
+    #[serde(default)]
+    pub use_broker: bool,
+    /// Honoraires écrits dans le mandat de courtage (€), utilisés seulement si `broker_fees_negotiated` ;
+    /// sinon estimation des barèmes (% du montant emprunté, avec minimum et maximum).
+    #[serde(default)]
+    pub broker_fees_eur: Decimal,
+    /// Vrai : `broker_fees_eur` est le montant du mandat signé. Faux (défaut) : estimation des barèmes.
+    #[serde(default)]
+    pub broker_fees_negotiated: bool,
     /// Type de garantie souhaité.
     pub guarantee_type: GuaranteeType,
     /// Vitesse de marche personnelle en km/h (défaut conservateur : 4.5 km/h).
@@ -176,6 +188,9 @@ impl Default for BorrowerProfile {
             delegation_insurance_rate_pct: dec!(0.12),
             lbp_dossier_fees: dec!(1000),
             lbp_dossier_fees_negotiated: false,
+            use_broker: false,
+            broker_fees_eur: Decimal::ZERO,
+            broker_fees_negotiated: false,
             guarantee_type: GuaranteeType::CreditLogementAuto,
             walking_speed_kmh: 4.5,
             max_walk_minutes: 10,
@@ -395,6 +410,12 @@ impl BorrowerProfile {
         c.range(
             "Les frais de dossier LBP",
             self.lbp_dossier_fees,
+            z,
+            dec!(20000),
+        );
+        c.range(
+            "Les honoraires du courtier",
+            self.broker_fees_eur,
             z,
             dec!(20000),
         );
@@ -637,6 +658,30 @@ impl Baremes2026 {
             z,
             dec!(5000),
         );
+        c.range(
+            "Les honoraires de courtier estimés (% du montant emprunté)",
+            self.broker_fee_pct,
+            z,
+            dec!(5),
+        );
+        c.range(
+            "Le minimum des honoraires de courtier",
+            self.broker_fee_min_eur,
+            z,
+            dec!(20000),
+        );
+        c.range(
+            "Le maximum des honoraires de courtier",
+            self.broker_fee_max_eur,
+            z,
+            dec!(20000),
+        );
+        if self.broker_fee_min_eur > self.broker_fee_max_eur {
+            c.0.push(format!(
+                "Le minimum des honoraires de courtier ({} €) dépasse leur maximum ({} €).",
+                self.broker_fee_min_eur, self.broker_fee_max_eur
+            ));
+        }
         if self.market_rate_source.chars().count() > 200 {
             c.0.push("La source des taux du marché dépasse 200 caractères.".to_string());
         }
@@ -732,6 +777,12 @@ pub struct Baremes2026 {
     /// (tarifs particuliers LBP 2026 et 2027 : 1 %, 500 € minimum ; PTZ et Éco-PTZ gratuits).
     pub lbp_dossier_fee_pct: Decimal,
     pub lbp_dossier_fee_min_eur: Decimal,
+    /// Honoraires de courtier ESTIMÉS (mode courtier, tant que le mandat n'est pas signé) : % du montant total
+    /// emprunté, borné par un minimum et un maximum. Repères publics, pas un tarif réglementé : environ 1 % du
+    /// capital emprunté (Caisse d'Épargne), forfaits observés d'environ 1 000 à 5 000 € selon les courtiers.
+    pub broker_fee_pct: Decimal,
+    pub broker_fee_min_eur: Decimal,
+    pub broker_fee_max_eur: Decimal,
 }
 
 impl Default for Baremes2026 {
@@ -787,6 +838,9 @@ impl Default for Baremes2026 {
                     .to_string(),
             lbp_dossier_fee_pct: dec!(1.00),
             lbp_dossier_fee_min_eur: dec!(500),
+            broker_fee_pct: dec!(1.00),
+            broker_fee_min_eur: dec!(1500),
+            broker_fee_max_eur: dec!(5000),
         }
     }
 }
@@ -868,6 +922,9 @@ pub struct FinancingEnvelope {
     pub guarantee_label: String,
     /// Frais de dossier LBP.
     pub dossier_fees: Decimal,
+    /// Honoraires du courtier (0 hors mode courtier) : coût du projet et TAEG.
+    #[serde(default)]
+    pub broker_fees: Decimal,
     /// Apport personnel mobilisé (hors épargne de sécurité).
     pub down_payment_used: Decimal,
     /// Capital total emprunté (Prêt principal + PTZ + Action Logement).
@@ -947,6 +1004,9 @@ pub struct PropertyFinancingPlan {
     pub guarantee_upfront: Decimal,
     pub guarantee_label: String,
     pub dossier_fees: Decimal,
+    /// Honoraires du courtier (0 hors mode courtier).
+    #[serde(default)]
+    pub broker_fees: Decimal,
     pub total_project_cost: Decimal,
     pub down_payment_used: Decimal,
     pub total_borrowed: Decimal,
@@ -1761,6 +1821,9 @@ pub struct RoadmapStepState {
     pub done_at: Option<String>,
     #[serde(default)]
     pub note: String,
+    /// Courriers modifiés par l'utilisateur, par identifiant de modèle (absent = exemple proposé par l'interface).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub letters: BTreeMap<String, String>,
 }
 
 /// Avancement de la feuille de route personnelle (onglet « Feuille de route »).
@@ -1786,6 +1849,8 @@ pub struct RoadmapProgress {
 impl RoadmapProgress {
     pub const MAX_STEPS: usize = 200;
     pub const MAX_NOTE_CHARS: usize = 4000;
+    pub const MAX_LETTERS_PER_STEP: usize = 8;
+    pub const MAX_LETTER_CHARS: usize = 8000;
 
     /// Refuse toute donnée hors format (identifiants, dates, tailles) avant enregistrement.
     pub fn validate(&self) -> Result<(), String> {
@@ -1817,14 +1882,39 @@ impl RoadmapProgress {
                 Self::MAX_STEPS
             ));
         }
-        for (id, step) in &self.steps {
-            let id_ok = !id.is_empty()
+        fn id_ok(id: &str) -> bool {
+            !id.is_empty()
                 && id.len() <= 48
                 && id
                     .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !id_ok {
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }
+        for (id, step) in &self.steps {
+            if !id_ok(id) {
                 return Err(format!("Identifiant d'étape invalide : « {id} »."));
+            }
+            if step.letters.len() > Self::MAX_LETTERS_PER_STEP {
+                return Err(format!(
+                    "Trop de courriers pour l'étape {id} ({} > {}).",
+                    step.letters.len(),
+                    Self::MAX_LETTERS_PER_STEP
+                ));
+            }
+            for (letter_id, body) in &step.letters {
+                if !id_ok(letter_id) {
+                    return Err(format!(
+                        "Identifiant de courrier invalide pour l'étape {id} : « {letter_id} »."
+                    ));
+                }
+                if has_forbidden_text_chars(body, true) {
+                    return Err(format!("Le courrier {letter_id} de l'étape {id} contient des caractères de contrôle ou d'inversion du sens d'écriture."));
+                }
+                if body.chars().count() > Self::MAX_LETTER_CHARS {
+                    return Err(format!(
+                        "Courrier trop long pour l'étape {id} (max {} caractères).",
+                        Self::MAX_LETTER_CHARS
+                    ));
+                }
             }
             if has_forbidden_text_chars(&step.note, true) {
                 return Err(format!("La note de l'étape {id} contient des caractères de contrôle ou d'inversion du sens d'écriture."));
@@ -2170,6 +2260,9 @@ pub struct VefaSimulation {
     pub notary_fees: Decimal,
     pub guarantee_fees: Decimal,
     pub dossier_fees: Decimal,
+    /// Honoraires du courtier réglés à l'acte, sur les fonds versés (0 hors mode courtier).
+    #[serde(default)]
+    pub broker_fees: Decimal,
     pub deposit_amount: Decimal,
     /// Plafond légal du dépôt pour le délai réservation → acte (5, 2 ou 0 %).
     pub deposit_cap_pct: Decimal,
@@ -2372,6 +2465,55 @@ mod tests {
         );
         assert!(bad.validate().is_err());
 
+        // Courriers modifiés (v0.9.0) : identifiants, taille, caractères et nombre contrôlés
+        let mut with_letter = ok.clone();
+        with_letter.steps.insert(
+            "offre-ecrite".into(),
+            RoadmapStepState {
+                letters: BTreeMap::from([(
+                    "offre-achat".to_string(),
+                    "Madame, Monsieur,\n\nJe vous propose 230 000 €.\n\tCordialement".to_string(),
+                )]),
+                ..Default::default()
+            },
+        );
+        assert!(with_letter.validate().is_ok());
+        for (key, body) in [
+            ("Offre Achat", "texte".to_string()),
+            (
+                "offre-achat",
+                "x".repeat(RoadmapProgress::MAX_LETTER_CHARS + 1),
+            ),
+            ("offre-achat", "texte\u{202E}inversé".to_string()),
+            ("offre-achat", "texte\u{0}nul".to_string()),
+        ] {
+            let mut bad = ok.clone();
+            bad.steps.insert(
+                "offre-ecrite".into(),
+                RoadmapStepState {
+                    letters: BTreeMap::from([(key.to_string(), body)]),
+                    ..Default::default()
+                },
+            );
+            assert!(bad.validate().is_err(), "courrier accepté à tort : {key}");
+        }
+        let mut bad = ok.clone();
+        bad.steps.insert(
+            "offre-ecrite".into(),
+            RoadmapStepState {
+                letters: (0..=RoadmapProgress::MAX_LETTERS_PER_STEP)
+                    .map(|i| (format!("c{i}"), "texte".to_string()))
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        assert!(bad.validate().is_err());
+        // Ancienne sauvegarde sans courriers : relue telle quelle ; un état sans courrier ne les sérialise pas
+        let old: RoadmapStepState =
+            serde_json::from_str(r#"{"done":true,"done_at":"2026-12-01","note":"ok"}"#).unwrap();
+        assert!(old.letters.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("letters"));
+
         let mut bad = ok.clone();
         for i in 0..=RoadmapProgress::MAX_STEPS {
             bad.steps
@@ -2384,6 +2526,48 @@ mod tests {
     fn default_profile_and_baremes_are_valid() {
         assert!(BorrowerProfile::default().validate().is_ok());
         assert!(Baremes2026::default().validate().is_ok());
+    }
+
+    /// Mode courtier (v0.9.0) : désactivé par défaut et pour les profils enregistrés avant ; montants bornés.
+    #[test]
+    fn broker_mode_is_off_by_default_and_its_amounts_are_bounded() {
+        let p = BorrowerProfile::default();
+        assert!(!p.use_broker && !p.broker_fees_negotiated);
+        assert_eq!(p.broker_fees_eur, Decimal::ZERO);
+        let mut json = serde_json::to_value(&p).unwrap();
+        for key in ["use_broker", "broker_fees_eur", "broker_fees_negotiated"] {
+            json.as_object_mut().unwrap().remove(key);
+        }
+        let old: BorrowerProfile = serde_json::from_value(json).unwrap();
+        assert!(!old.use_broker && !old.broker_fees_negotiated);
+        assert_eq!(old.broker_fees_eur, Decimal::ZERO);
+
+        for fees in [dec!(-1), dec!(20000.01)] {
+            let mut bad = BorrowerProfile::default();
+            bad.broker_fees_eur = fees;
+            assert!(
+                bad.validate().is_err(),
+                "honoraires acceptés à tort : {fees}"
+            );
+        }
+
+        let b = Baremes2026::default();
+        assert_eq!(
+            (b.broker_fee_pct, b.broker_fee_min_eur, b.broker_fee_max_eur),
+            (dec!(1.00), dec!(1500), dec!(5000))
+        );
+        let mut json = serde_json::to_value(&b).unwrap();
+        for key in ["broker_fee_pct", "broker_fee_min_eur", "broker_fee_max_eur"] {
+            json.as_object_mut().unwrap().remove(key);
+        }
+        let old: Baremes2026 = serde_json::from_value(json).unwrap();
+        assert_eq!(old.broker_fee_min_eur, dec!(1500));
+        let mut bad = Baremes2026::default();
+        bad.broker_fee_min_eur = dec!(6000);
+        assert!(bad.validate().is_err(), "minimum > maximum accepté");
+        let mut bad = Baremes2026::default();
+        bad.broker_fee_pct = dec!(5.01);
+        assert!(bad.validate().is_err());
     }
 
     /// Composition du foyer (audit du 08/12/2026) : absente des profils enregistrés avant la v0.8.10, elle vaut

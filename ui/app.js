@@ -47,10 +47,14 @@
     banks: null,
     banksSaving: Promise.resolve(),
     banksDetails: new Map(),
+    /** Guide « courtier » déplié ou replié par vous, par onglet (sinon : déplié si le mode courtier est actif). */
+    brokerGuideOpen: new Map(),
     vefa: null,
     vefaSaving: Promise.resolve(),
     vefaDetails: new Map(),
     roadmapOpen: new Set(),
+    /** Dernier modèle affiché : sert à comparer un courrier modifié à son exemple pendant la frappe. */
+    roadmapModel: null,
     roadmapSaveTimer: null,
     mapFilter: 'all',
     mapPointTypes: loadSavedPointTypes(),
@@ -566,16 +570,23 @@
     }
     const model = buildRoadmapModel();
     if (!model) return;
-    // Conserver la saisie en cours d'une note pendant un re-rendu
+    state.roadmapModel = model;
+    // Conserver la saisie en cours d'une note ou d'un courrier pendant un re-rendu
     const active = document.activeElement;
-    const activeNote = active && active.dataset ? active.dataset.rmNote : null;
-    const caret = activeNote ? [active.selectionStart, active.selectionEnd] : null;
+    const ds = active && active.dataset ? active.dataset : {};
+    const selector = ds.rmNote
+      ? `[data-rm-note="${CSS.escape(ds.rmNote)}"]`
+      : ds.rmLetter && ds.rmLetterId
+        ? `[data-rm-letter="${CSS.escape(ds.rmLetter)}"][data-rm-letter-id="${CSS.escape(ds.rmLetterId)}"]`
+        : null;
+    const caret = selector ? [active.selectionStart, active.selectionEnd, active.scrollTop] : null;
     rootEl.innerHTML = window.MaxenceRoadmap.renderRoadmapHtml(model, { openIds: state.roadmapOpen });
-    if (activeNote) {
-      const again = rootEl.querySelector(`[data-rm-note="${CSS.escape(activeNote)}"]`);
+    if (selector) {
+      const again = rootEl.querySelector(selector);
       if (again) {
         again.focus();
-        if (caret) again.setSelectionRange(caret[0], caret[1]);
+        again.setSelectionRange(caret[0], caret[1]);
+        again.scrollTop = caret[2];
       }
     }
     updateRoadmapBadge(model);
@@ -595,6 +606,53 @@
     } catch (err) {
       toast(`Feuille de route non enregistrée : ${err.message}`, 'error');
     }
+  }
+
+  /** Courrier type de la feuille de route tel que le moteur le propose (exemple personnalisé). */
+  function roadmapLetter(stepId, letterId) {
+    const model = state.roadmapModel || buildRoadmapModel();
+    if (!model) return null;
+    for (const ph of model.phases) {
+      const step = ph.steps.find((s) => s.id === stepId);
+      if (step) return (step.letters || []).find((l) => l.id === letterId) || null;
+    }
+    return null;
+  }
+
+  /**
+   * Enregistre la version modifiée d'un courrier, ou l'efface (`text` nul, ou identique à l'exemple) :
+   * seules les versions modifiées sont stockées, l'exemple suit donc vos chiffres tant que vous n'y touchez pas.
+   */
+  function setRoadmapLetter(stepId, letterId, text) {
+    const steps = roadmapProgress().steps;
+    const cur = steps[stepId] || { done: false, done_at: null, note: '' };
+    const letters = { ...(cur.letters || {}) };
+    const example = roadmapLetter(stepId, letterId);
+    const value = text == null ? null : String(text).slice(0, 8000);
+    if (value == null || (example && value === example.example)) delete letters[letterId];
+    else letters[letterId] = value;
+    steps[stepId] = { ...cur, letters };
+    if (!Object.keys(letters).length) delete steps[stepId].letters;
+  }
+
+  function letterTextarea(rootEl, stepId, letterId) {
+    return rootEl.querySelector(`[data-rm-letter="${CSS.escape(stepId)}"][data-rm-letter-id="${CSS.escape(letterId)}"]`);
+  }
+
+  /** Met à jour l'état affiché d'un courrier pendant la frappe, sans re-rendu (le curseur reste en place). */
+  function refreshLetterControls(area) {
+    const box = area.closest('.rm-letter');
+    if (!box) return;
+    const example = roadmapLetter(area.dataset.rmLetter, area.dataset.rmLetterId);
+    const edited = !example || area.value !== example.example;
+    box.classList.toggle('is-edited', edited);
+    const status = box.querySelector('.rm-letter-status');
+    if (status) status.textContent = edited ? 'Modifié par vous' : 'Exemple à adapter';
+    const resetBtn = box.querySelector('[data-rm-letter-reset]');
+    if (resetBtn) resetBtn.disabled = !edited;
+    const left = window.MaxenceRoadmap.placeholderCount(area.value);
+    const leftEl = box.querySelector('.rm-letter-left');
+    if (leftEl) leftEl.textContent = left ? `${left} passage${left > 1 ? 's' : ''} entre [crochets] à compléter` : 'Aucun passage entre crochets à compléter';
   }
 
   function bindRoadmapEvents() {
@@ -626,6 +684,12 @@
 
     rootEl.addEventListener('input', (ev) => {
       const t = ev.target;
+      if (t.dataset.rmLetter && t.dataset.rmLetterId) {
+        setRoadmapLetter(t.dataset.rmLetter, t.dataset.rmLetterId, t.value);
+        refreshLetterControls(t);
+        scheduleRoadmapSave();
+        return;
+      }
       if (!t.dataset.rmNote) return;
       const steps = roadmapProgress().steps;
       const cur = steps[t.dataset.rmNote] || { done: false, done_at: null };
@@ -634,6 +698,30 @@
     });
 
     rootEl.addEventListener('click', (ev) => {
+      const copy = ev.target.closest('[data-rm-letter-copy]');
+      if (copy) {
+        const area = letterTextarea(rootEl, copy.dataset.rmLetterCopy, copy.dataset.rmLetterId);
+        if (!area) return;
+        const left = window.MaxenceRoadmap.placeholderCount(area.value);
+        copyToClipboard(
+          area.value,
+          left
+            ? `Texte copié. Il reste ${left} passage${left > 1 ? 's' : ''} entre [crochets] à compléter avant l’envoi.`
+            : 'Texte copié : relisez-le une dernière fois avant l’envoi.'
+        );
+        return;
+      }
+      const reset = ev.target.closest('[data-rm-letter-reset]');
+      if (reset) {
+        const stepId = reset.dataset.rmLetterReset;
+        const letterId = reset.dataset.rmLetterId;
+        setRoadmapLetter(stepId, letterId, null);
+        renderRoadmap();
+        saveRoadmapNow();
+        letterTextarea(rootEl, stepId, letterId)?.focus();
+        toast('Exemple rétabli : votre version modifiée est effacée.', 'info');
+        return;
+      }
       const expand = ev.target.closest('[data-rm-expand]');
       if (expand) {
         const id = expand.dataset.rmExpand;
@@ -701,6 +789,61 @@
     }
   }
 
+  /** Enveloppe de référence du mode courtier : celle du comparateur, sinon la première finançable. */
+  function brokerEnvelope() {
+    const envs = (state.data && state.data.envelopes) || [];
+    const kind = state.banks && state.banks.comparison ? state.banks.comparison.envelope_kind : null;
+    return envs.find((e) => e.kind === kind) || envs.find((e) => e.eligible) || envs[0] || null;
+  }
+
+  function brokerReferenceName() {
+    const offers = (state.banks && state.banks.book && state.banks.book.offers) || [];
+    const ref = offers.find((o) => o.is_reference);
+    return (ref && String(ref.bank_name || '').trim()) || 'La Banque Postale';
+  }
+
+  /** Honoraires du mode courtier repris dans le modèle d'offre « courtier » du comparateur. */
+  function brokerTemplateOpts() {
+    if (!window.MaxenceBroker || !state.data) return {};
+    const f = window.MaxenceBroker.brokerFigures({ profile: state.data.profile, envelope: brokerEnvelope(), baremes: state.data.baremes });
+    return f.fee > 0 ? { brokerFee: f.fee, brokerFeeSource: f.feeSource } : {};
+  }
+
+  /** Guide complet du mode courtier (onglets Banques et Crédit), chiffré sur l'enveloppe du comparateur. */
+  function brokerGuideHtml(prefix) {
+    if (!window.MaxenceBroker || !state.data) return '';
+    const B = window.MaxenceBroker;
+    const guide = B.buildBrokerGuide({ profile: state.data.profile, envelope: brokerEnvelope(), baremes: state.data.baremes, bankName: brokerReferenceName() });
+    const open = state.brokerGuideOpen.has(prefix) ? state.brokerGuideOpen.get(prefix) : Boolean(state.data.profile.use_broker);
+    return B.renderBrokerGuideHtml(guide, { open, idPrefix: prefix });
+  }
+
+  /** Mémorise l'ouverture du guide courtier (l'évènement « toggle » ne remonte pas : écoute en capture). */
+  function bindBrokerGuide(rootEl) {
+    rootEl.addEventListener(
+      'toggle',
+      (ev) => {
+        const d = ev.target;
+        if (d.dataset && d.dataset.brokerGuide) state.brokerGuideOpen.set(d.dataset.brokerGuide, d.open);
+      },
+      true
+    );
+    rootEl.addEventListener('click', (ev) => {
+      const link = ev.target.closest('[data-broker-link]');
+      if (link) openPortalUrl(link.dataset.brokerLink, 'la source officielle');
+    });
+  }
+
+  function renderFinanceBroker() {
+    const rootEl = $('#finance-broker-root');
+    if (!rootEl) return;
+    if (!rootEl.dataset.bound) {
+      rootEl.dataset.bound = '1';
+      bindBrokerGuide(rootEl);
+    }
+    rootEl.innerHTML = brokerGuideHtml('finance');
+  }
+
   function renderBanks() {
     const rootEl = $('#banks-root');
     if (!rootEl || !state.banks || !window.MaxenceBanks) return;
@@ -710,6 +853,8 @@
     rootEl.innerHTML = window.MaxenceBanks.renderBanksHtml(state.banks, {
       envelopes: state.data ? state.data.envelopes : [],
       detailsState: state.banksDetails,
+      brokerGuideHtml: brokerGuideHtml('banks'),
+      ...brokerTemplateOpts(),
     });
     if (activeId) {
       const again = document.getElementById(activeId);
@@ -745,6 +890,7 @@
     if (!rootEl || rootEl.dataset.bound) return;
     rootEl.dataset.bound = '1';
     const B = () => window.MaxenceBanks;
+    bindBrokerGuide(rootEl);
 
     // Mémorise l'ouverture des fiches (l'évènement « toggle » ne remonte pas : écoute en capture)
     rootEl.addEventListener(
@@ -822,7 +968,7 @@
         }
         const key = fromDirectory ? fromDirectory.dataset.bkAddTemplate : ($('#bk-template') || {}).value || 'blank';
         const reference = book.offers.find((o) => o.is_reference) || book.offers[0];
-        const tpl = B().offerTemplates(reference, state.banks && state.banks.comparison).find((x) => x.key === key);
+        const tpl = B().offerTemplates(reference, state.banks && state.banks.comparison, brokerTemplateOpts()).find((x) => x.key === key);
         if (!tpl) return;
         if (!book.offers.some((o) => o.is_reference) && book.offers.length) book.offers[0].is_reference = true;
         const newId = B().newOfferId();
@@ -1052,6 +1198,9 @@
         const bankNote = bankMax > Number(env.max_purchase_price) + 1000
           ? `<div class="env-bank-note">Plafond banque HCSF brut : ${fmtEur(bankMax)} · ajusté après ${fmtEur(ownerCharges)}/m de charges proprio</div>`
           : `<div class="env-bank-note">Dont ${fmtEur(ownerCharges)}/m de charges proprio · ${esc(sautStr)}</div>`;
+        const brokerNote = Number(env.broker_fees) > 0
+          ? `<div class="env-bank-note env-broker-note">Mode courtier : ${fmtEur(env.broker_fees)} d’honoraires${d.profile.broker_fees_negotiated ? ' (mandat)' : ' (estimation)'} inclus dans le budget et le TAEG</div>`
+          : '';
         return `
           <article class="envelope-card ${env.eligible ? '' : 'disabled'}">
             <div class="env-top">
@@ -1064,6 +1213,7 @@
             <div class="env-price">${fmtEur(env.max_purchase_price)}</div>
             ${reasonLine}
             ${bankNote}
+            ${brokerNote}
             <div class="env-metrics">
               <div class="env-metric"><span>Crédit / Total proprio</span><strong>${fmtEur(creditMonthly)} · ${fmtEur(totalMonthly)}/m</strong></div>
               <div class="env-metric"><span>HCSF / Effort réel</span><strong>${fmtPct(env.debt_ratio_pct)} · ${fmtPct(env.total_effort_ratio_pct)}</strong></div>
@@ -3223,7 +3373,9 @@
                    : ''
                }
                <p style="font-size:12px;color:var(--ink-secondary);margin:4px 0 0;">
-                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> (${fmtEur(plan.guarantee_upfront)}) · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong>${
+                 Garantie : <strong>${esc(plan.guarantee_label)}</strong> (${fmtEur(plan.guarantee_upfront)})${
+                   Number(plan.broker_fees) > 0 ? ` · Honoraires courtier : <strong>${fmtEur(plan.broker_fees)}</strong> (inclus dans le TAEG)` : ''
+                 } · TAEG estimé : <strong>${fmtPct(plan.taeg_pct, 2)}</strong>${
                    Number(plan.principal_taeg_pct) > 0 && Math.abs(Number(plan.principal_taeg_pct) - Number(plan.taeg_pct)) >= 0.05
                      ? ` (Prêt LBP seul : <strong>${fmtPct(plan.principal_taeg_pct, 2)}</strong>)`
                      : ''
@@ -3548,6 +3700,7 @@
     const d = state.data;
     if (!d) return;
     const p = d.profile;
+    renderFinanceBroker();
     const form = $('#profile-form');
     if (!preserveForms || !isEditingForm('#profile-form')) {
       form.display_name.value = p.display_name;
@@ -3577,6 +3730,9 @@
       form.delegation_insurance_rate_pct.value = Number(p.delegation_insurance_rate_pct);
       form.lbp_dossier_fees.value = Number(p.lbp_dossier_fees);
       form.lbp_dossier_fees_negotiated.checked = Boolean(p.lbp_dossier_fees_negotiated);
+      form.use_broker.checked = Boolean(p.use_broker);
+      form.broker_fees_eur.value = Number(p.broker_fees_eur || 0);
+      form.broker_fees_negotiated.checked = Boolean(p.broker_fees_negotiated);
       form.guarantee_type.value = p.guarantee_type;
       form.max_walk_minutes.value = p.max_walk_minutes;
       form.walking_speed_kmh.value = p.walking_speed_kmh;
@@ -3727,6 +3883,13 @@
     if (b.credit_logement_initio_commission_rate_pct != null) f.credit_logement_initio_commission_rate_pct.value = Number(b.credit_logement_initio_commission_rate_pct);
     if (b.lbp_dossier_fee_pct != null) f.lbp_dossier_fee_pct.value = Number(b.lbp_dossier_fee_pct);
     if (b.lbp_dossier_fee_min_eur != null) f.lbp_dossier_fee_min_eur.value = Number(b.lbp_dossier_fee_min_eur);
+    if (b.broker_fee_pct != null) f.broker_fee_pct.value = Number(b.broker_fee_pct);
+    if (b.broker_fee_min_eur != null) f.broker_fee_min_eur.value = Number(b.broker_fee_min_eur);
+    if (b.broker_fee_max_eur != null) f.broker_fee_max_eur.value = Number(b.broker_fee_max_eur);
+    const hint = $('#broker-fee-rule-hint');
+    if (hint && b.broker_fee_pct != null) {
+      hint.textContent = `Sinon, estimation des barèmes : ${fmtNum(b.broker_fee_pct, 2)} % du montant total emprunté, minimum ${fmtNum(b.broker_fee_min_eur, 0)} €, maximum ${fmtNum(b.broker_fee_max_eur, 0)} €`;
+    }
   }
 
   function triggerBackupDownload() {
@@ -4483,6 +4646,9 @@
         delegation_insurance_rate_pct: decStr(fd.get('delegation_insurance_rate_pct')),
         lbp_dossier_fees: decStr(fd.get('lbp_dossier_fees')),
         lbp_dossier_fees_negotiated: e.target.lbp_dossier_fees_negotiated.checked,
+        use_broker: e.target.use_broker.checked,
+        broker_fees_eur: decStr(fd.get('broker_fees_eur') || '0'),
+        broker_fees_negotiated: e.target.broker_fees_negotiated.checked,
         guarantee_type: fd.get('guarantee_type'),
         max_walk_minutes: Number(fd.get('max_walk_minutes')),
         walking_speed_kmh: Number(decStr(fd.get('walking_speed_kmh'))),
@@ -4554,6 +4720,9 @@
         credit_logement_initio_commission_rate_pct: decStr(fd.get('credit_logement_initio_commission_rate_pct')),
         lbp_dossier_fee_pct: decStr(fd.get('lbp_dossier_fee_pct')),
         lbp_dossier_fee_min_eur: decStr(fd.get('lbp_dossier_fee_min_eur')),
+        broker_fee_pct: decStr(fd.get('broker_fee_pct')),
+        broker_fee_min_eur: decStr(fd.get('broker_fee_min_eur')),
+        broker_fee_max_eur: decStr(fd.get('broker_fee_max_eur')),
       };
       try {
         state.data = await api('/api/baremes', { method: 'PUT', body: JSON.stringify(payload) });

@@ -81,6 +81,8 @@
   };
   /** Budget validé avant la recherche, en jours après la date de départ. */
   const PRE_SEARCH_DUE = { alCheck: 14, bankMeeting: 21, attestation: 30 };
+  /** Mode courtier : questions écrites, vérification ORIAS, mandat et étude, en jours après la date de départ. */
+  const BROKER_DUE = { questions: 14, orias: 16, mandate: 21, study: 30 };
   /** Fin annoncée des offres « premier achat » de la Caisse d'Épargne et du Crédit Agricole d'Île-de-France. */
   const IDF_FIRST_BUYER_OFFERS_END = '2026-12-31';
   /** Entrée en vigueur des grilles tarifaires 2027 (La Banque Postale, LCL). */
@@ -179,6 +181,11 @@
     return `${frNum(v, { minimumFractionDigits: digits, maximumFractionDigits: digits })}\u00a0%`;
   }
 
+  /** Écart de taux en points de pourcentage (« 0,07 point »). */
+  function fmtPts(v) {
+    return `${frNum(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\u00a0point`;
+  }
+
   function fmtM2(v) {
     return `${frNum(v, { maximumFractionDigits: 0 })}\u00a0m²`;
   }
@@ -247,7 +254,8 @@
         brsFee: env ? num(env.estimated_brs_fee) : 0,
         ownerCharges: env ? num(env.estimated_owner_charges_monthly) : 0,
         notary: env ? num(env.notary_fees) : 0,
-        upfrontFees: env ? num(env.notary_fees) + num(env.guarantee_upfront) + num(env.dossier_fees) : 0,
+        brokerFees: env ? num(env.broker_fees) : 0,
+        upfrontFees: env ? num(env.notary_fees) + num(env.guarantee_upfront) + num(env.dossier_fees) + num(env.broker_fees) : 0,
         borrowed: env ? num(env.total_borrowed) : 0,
         downPayment: env ? num(env.down_payment_used) : 0,
         medianM2Top10: median(m2s),
@@ -367,8 +375,12 @@
     const insuranceSaving = insGap > 0 ? (R.borrowed * insGap * years) / 100 : 0;
     const housingNow = rent + num(profile.current_tenant_insurance_monthly);
     const housingAfter = R.monthly + R.brsFee + R.ownerCharges;
+    // Mode courtier : honoraires du moteur (montant du mandat ou estimation), déjà inclus dans les enveloppes
+    const useBroker = Boolean(profile.use_broker);
+    const brokerFee = useBroker ? R.brokerFees : 0;
+    const brokerBreakEven = brokerFee > 0 && saving10bp > 0 ? Math.ceil((brokerFee / saving10bp) * 0.1 * 100 - 1e-9) / 100 : null;
     if (apport < R.upfrontFees && R.eligible) {
-      warnings.push(`Votre apport mobilisable (${fmtEur(apport)}) ne couvre pas les frais de la piste ${R.label} (${fmtEur(R.upfrontFees)} : notaire, garantie, dossier). La banque demandera presque toujours que ces frais soient payés par l’apport.`);
+      warnings.push(`Votre apport mobilisable (${fmtEur(apport)}) ne couvre pas les frais de la piste ${R.label} (${fmtEur(R.upfrontFees)} : notaire, garantie, dossier${brokerFee > 0 ? ', courtier' : ''}). La banque demandera presque toujours que ces frais soient payés par l’apport.`);
     }
     if (savings > 0 && cushion < 3 * Math.max(housingAfter, rent)) {
       warnings.push(`Matelas de sécurité de ${fmtEur(cushion)} : moins de 3 mois de dépenses logement après achat (${fmtEur(housingAfter)}/mois). Visez au moins ${fmtEur(3 * Math.max(housingAfter, rent))}.`);
@@ -399,6 +411,7 @@
       today, start, target, routes, R, P, picked, profile, apport, cushion, savings, rent, rate, years, mainLoan,
       saving10bp, insuranceSaving, housingNow, housingAfter, offerYear, loanOfferIssued, primaryStations,
       backupStations, m15Stations, visited, favourites, bankDocs, bankDocsDone, listings, bank, usesPtz,
+      useBroker, brokerFee, brokerBreakEven,
     };
 
     const phases = buildPhases(ctx).map((ph) => ({
@@ -409,6 +422,7 @@
     // Avancement : les étapes facultatives (changement de banque non décidé) ne comptent ni dans le total, ni
     // dans les retards, ni dans la prochaine action — sauf si vous les cochez.
     const states = progress.steps || {};
+    const letters = buildLetters(ctx);
     let total = 0;
     let done = 0;
     let overdue = 0;
@@ -420,6 +434,11 @@
         s.done = Boolean(st.done);
         s.doneAt = st.done_at || null;
         s.note = st.note || '';
+        const saved = st.letters && typeof st.letters === 'object' ? st.letters : {};
+        s.letters = (letters[s.id] || []).map((l) => {
+          const edited = typeof saved[l.id] === 'string' && saved[l.id] !== l.body;
+          return { ...l, example: l.body, body: edited ? saved[l.id] : l.body, edited };
+        });
         s.overdue = !s.optional && !s.done && Boolean(s.due) && s.due < today;
         if (s.optional && !s.done) continue;
         total += 1;
@@ -440,7 +459,8 @@
       routeReason: picked.reason,
       routes,
       bank,
-      money: { savings, cushion, apport, rent, housingNow, housingAfter, rate, years, mainLoan, saving10bp, insuranceSaving },
+      money: { savings, cushion, apport, rent, housingNow, housingAfter, rate, years, mainLoan, saving10bp, insuranceSaving, brokerFee, brokerBreakEven },
+      useBroker,
       stations: { primary: primaryStations, backup: backupStations, m15: m15Stations },
       keyDates: buildKeyDates(ctx),
       warnings,
@@ -462,7 +482,9 @@
       { date: addDays(c.start, PRE_SEARCH_DUE.attestation), label: 'Accord de principe et attestation de financement', kind: 'milestone', detail: 'Avant votre première offre d’achat : ils prouvent au vendeur que vous pouvez financer. Ils n’engagent pas la banque ; la vraie demande de prêt se fera avec l’avant-contrat.' },
       { date: addDays(T, -S.offerAccepted), label: 'Offre d’achat acceptée', kind: 'milestone', detail: 'Au plus tard, pour tenir la date cible.' },
       { date: preContract, label: 'Avant-contrat signé', kind: 'milestone', detail: 'Compromis ou promesse (ancien), contrat de réservation (neuf, BRS). 10 jours de rétractation ; le délai de la condition de prêt court dès la signature.' },
-      { date: addDays(T, -S.loanFiled), label: 'Demandes de prêt déposées avec l’avant-contrat', kind: 'milestone', detail: 'Banque actuelle, deux concurrentes, un courtier et Action Logement, la même semaine. Gardez la preuve datée : c’est elle qui vous protège si le prêt est refusé.' },
+      c.useBroker
+        ? { date: addDays(T, -S.loanFiled), label: 'Dossier complet remis au courtier avec l’avant-contrat', kind: 'milestone', detail: 'Exigez son accusé de réception daté : une demande adressée à un courtier vaut demande de prêt. Action Logement en parallèle, à votre nom ; votre banque aussi si le mandat n’est pas exclusif.' }
+        : { date: addDays(T, -S.loanFiled), label: 'Demandes de prêt déposées avec l’avant-contrat', kind: 'milestone', detail: 'Banque actuelle, deux concurrentes, un courtier et Action Logement, la même semaine. Gardez la preuve datée : c’est elle qui vous protège si le prêt est refusé.' },
       { date: addDays(T, -S.loanOfferIssued), label: 'Émission de l’offre de prêt', kind: 'milestone', detail: `Maintenue 30 jours au moins. Le PTZ retiendra votre revenu fiscal de référence ${c.offerYear - 2} (avis d’imposition ${c.offerYear - 1}).` },
       { date: addDays(preContract, S.loanConditionDays), label: `Fin du délai de la condition de prêt (${S.loanConditionDays} jours)`, kind: 'deadline', detail: 'Si l’offre de prêt n’est pas émise d’ici là, demandez au notaire un avenant de prolongation, signé par le vendeur, avant cette date.' },
       { date: addDays(T, -S.loanOfferAccepted), label: 'Acceptation de l’offre de prêt', kind: 'milestone', detail: 'Pas avant le 11e jour suivant la réception (délai de réflexion légal de 10 jours).' },
@@ -488,6 +510,9 @@
       list.push({ date: PTZ_OFFER_DEADLINE, label: 'Fin du PTZ (offres émises)', kind: 'deadline', detail: 'Prolongation jusqu’au 31/12/2030 votée par le Sénat le 24/11/2026 dans le budget 2027, mais pas encore définitive : tant que la loi de finances 2027 n’est pas promulguée, le 31/12/2027 reste la règle.' });
     }
     list.push({ date: ECO_PTZ_OFFER_DEADLINE, label: 'Fin de l’Éco-PTZ (offres émises)', kind: 'deadline', detail: 'Utile pour l’ancien à rénover.' });
+    if (c.useBroker) {
+      list.push({ date: addDays(c.start, BROKER_DUE.mandate), label: 'Mandat de courtage signé', kind: 'milestone', detail: 'Après comparaison écrite de 2 ou 3 courtiers et vérification à l’ORIAS. Honoraires, moment du paiement, durée et exclusivité écrits dans le mandat.' });
+    }
     const b = c.bank;
     if (b.decision === 'negotiate' || b.decision === 'switch') {
       list.push({
@@ -513,7 +538,10 @@
       `Le matelas de sécurité (${fmtEur(c.cushion)}) ne sert pas à l’achat. Jamais.`,
       'Aucune offre au-dessus de votre prix plafond, même après un coup de cœur : vous l’avez calculé à froid.',
       'Ne versez jamais d’argent au vendeur ni à l’agence : le dépôt de garantie va chez le notaire (séquestre) ou, dans le neuf, sur un compte spécial à votre nom. Une offre d’achat accompagnée d’un versement est nulle.',
-      'Rien à payer à un courtier avant l’obtention effective du prêt : c’est la loi (article L519-6 du Code monétaire et financier).',
+      'Rien à payer à un courtier avant le versement effectif des fonds prêtés : c’est la loi (article L519-6 du Code monétaire et financier).',
+      ...(c.useBroker
+        ? ['Mode courtier : aucun mandat sans honoraires chiffrés, moment du paiement, durée et exclusivité écrits ; gardez le droit de solliciter vous-même votre banque, et exigez chaque proposition des banques par écrit.']
+        : []),
       'Ne fermez pas votre compte actuel avant le dernier prélèvement : un rejet le mois de l’achat coûte des frais et fait mauvais effet.',
       `Avec PTZ : offre de prêt émise au plus tard le ${fmtDate(PTZ_OFFER_DEADLINE)}.`,
     ];
@@ -572,6 +600,14 @@
         risk: 'Comparer le coût réel sur votre durée de détention (onglet Banques : intérêts, assurance, garantie nette, frais, indemnités à la revente), pas le seul taux nominal. Une offre moins chère mais sans modulation ni transfert peut coûter plus cher si votre vie change.',
       });
     }
+    if (c.useBroker && c.brokerFee > 0) {
+      moves.push({
+        id: 'bold-courtier',
+        title: 'Faire travailler le courtier contre votre banque',
+        pitch: `Gardez ${c.bank.referenceName} en lice et donnez au courtier un objectif chiffré : ses ${fmtEur(c.brokerFee)} d’honoraires sont remboursés à partir de ${c.brokerBreakEven != null ? fmtPts(c.brokerBreakEven) : 'quelques centièmes de point'} de taux gagné sur votre prêt principal. Sa meilleure proposition écrite devient votre argument pour faire baisser votre banque, et inversement.`,
+        risk: 'Un mandat exclusif peut vous interdire de solliciter d’autres courtiers, voire votre banque : lisez la clause avant de jouer sur les deux tableaux. Comparez toujours honoraires compris (onglet Banques).',
+      });
+    }
     if (c.bank.decision === 'switch') {
       moves.push({
         id: 'bold-switch',
@@ -607,6 +643,941 @@
       default:
         return 'L’onglet Banques n’a pas encore été ouvert : saisissez-y les offres écrites reçues pour obtenir un verdict chiffré. D’ici là, les étapes de changement restent facultatives.';
     }
+  }
+
+  /** Chapitre « Courtier : choisir et mandater » (mode courtier activé dans le profil). */
+  function brokerPhase(c) {
+    const R = c.R;
+    const ref = c.bank.referenceName;
+    const fee = c.brokerFee;
+    const feeTxt = fee > 0
+      ? `${fmtEur(fee)} d’honoraires${c.profile.broker_fees_negotiated ? ', montant de votre mandat' : ', estimation prudente (1 % du montant emprunté, minimum 1 500 €, maximum 5 000 € selon les barèmes) à remplacer par le montant de votre mandat dans le profil'}`
+      : 'aucun honoraire tant que votre plan ne comporte pas de prêt';
+    return {
+      id: 'p2-courtier',
+      title: 'Courtier : choisir et mandater',
+      window: { start: addDays(c.start, 7), end: addDays(c.start, BROKER_DUE.study) },
+      goal: 'Un courtier immatriculé, un mandat clair et chiffré, et votre banque gardée comme point de comparaison.',
+      intro: [
+        'Vous avez choisi le mode courtier : un intermédiaire en opérations de banque, immatriculé à l’ORIAS, présentera votre dossier à plusieurs banques et négociera pour vous. Il ne change pas l’ordre de l’achat : il étudie votre budget maintenant, mais ne dépose vos demandes de prêt qu’avec l’avant-contrat signé, comme vous l’auriez fait vous-même. Votre propre banque reste votre point de comparaison : gardez son accord de principe.',
+        `Ce qu’il vous coûte : ${feeTxt}. Ces honoraires sont déjà inclus dans vos budgets, vos plans de financement et le TAEG ; ils ne peuvent être payés qu’après le versement effectif des fonds, le jour de l’acte (article L519-6 du Code monétaire et financier).`,
+        c.brokerBreakEven != null
+          ? `Ce qu’il vaut : sur votre prêt principal (${fmtEur(c.mainLoan)} sur ${c.years} ans à ${fmtPct(c.rate)}), chaque 0,10 point vaut ${fmtEur(c.saving10bp)} d’intérêts. Le courtier est rentable s’il obtient au moins ${fmtPts(c.brokerBreakEven)} de taux de moins que ${ref}, à conditions égales, ou l’équivalent en frais de dossier, garantie ou assurance. En dessous, c’est le temps gagné que vous payez.`
+          : 'Ce qu’il vaut : renseignez votre taux nominal et votre durée dans le profil pour calculer le gain de taux qui rembourse ses honoraires.',
+        'Le guide complet (déroulement, grille de choix, services possibles, règles qui vous protègent) est dans les onglets Banques et Crédit. Chaque étape ci-dessous a son courrier prêt à envoyer, à compléter aux endroits entre crochets.',
+      ],
+      steps: [
+        {
+          id: 'courtier-comparer',
+          title: 'Interroger 2 ou 3 courtiers par écrit, avec les mêmes questions',
+          kind: 'must',
+          due: addDays(c.start, BROKER_DUE.questions),
+          why: 'Des réponses écrites aux mêmes questions se comparent ; un taux « à partir de » affiché sur un site ne dit rien de votre dossier.',
+          details: [
+            'Les honoraires sont libres : ils varient selon le courtier et la complexité du dossier, du forfait à un pourcentage du montant emprunté (autour de 1 % selon la Caisse d’Épargne). Ils se négocient avant la signature du mandat, jamais après.',
+            'Ce qui distingue vraiment deux courtiers : les banques qu’ils sollicitent (votre piste a-t-elle besoin d’une banque qui distribue le PTZ, finance la VEFA ou le BRS ?), le moment où leurs honoraires deviennent dus, et l’exclusivité qu’ils demandent.',
+          ],
+          actions: [
+            'Envoyer le courrier ci-dessous à 2 ou 3 courtiers (réseau d’agences, courtier en ligne, courtier indépendant recommandé).',
+            `Indiquer votre projet sans votre plafond : piste ${R.long}, signature visée en ${fmtMonth(c.target)}.`,
+            'Reporter les réponses dans vos notes, question par question, et écarter tout courtier qui refuse de répondre par écrit.',
+          ],
+          proof: 'Réponses écrites de 2 ou 3 courtiers.',
+          pitfalls: ['Signer un mandat au premier rendez-vous, avant d’avoir comparé.', 'Comparer des courtiers sur un taux affiché plutôt que sur leurs banques, leurs honoraires et leurs clauses.'],
+          tab: 'banks',
+        },
+        {
+          id: 'courtier-orias',
+          title: 'Vérifier l’immatriculation ORIAS du courtier retenu',
+          kind: 'check',
+          due: addDays(c.start, BROKER_DUE.orias),
+          why: 'Un intermédiaire en opérations de banque doit être immatriculé au registre de l’ORIAS ; sans immatriculation, il n’est ni contrôlé ni autorisé à exercer.',
+          details: [
+            'Le registre est public. La catégorie à trouver est « courtier en opérations de banque et en services de paiement » (COBSP). Un courtier qui propose aussi l’assurance emprunteur doit en plus être immatriculé comme intermédiaire en assurance.',
+          ],
+          actions: [
+            'Chercher le nom de la société ou son numéro ORIAS sur orias.fr et vérifier la catégorie COBSP et la date d’immatriculation.',
+            'Vérifier que le numéro figure sur ses documents (site, mandat, courriels).',
+          ],
+          proof: 'Capture de la fiche ORIAS du courtier, conservée.',
+          pitfalls: ['Se fier au logo d’un réseau : chaque agence ou mandataire doit avoir sa propre immatriculation.'],
+          links: [{ label: 'Registre ORIAS', url: 'https://www.orias.fr/' }],
+        },
+        {
+          id: 'courtier-mandat',
+          title: 'Signer un mandat de courtage clair et chiffré',
+          kind: 'must',
+          due: addDays(c.start, BROKER_DUE.mandate),
+          why: 'Le mandat fixe ce que vous paierez et à quelles conditions : ce qui n’y est pas écrit se discute trop tard.',
+          details: [
+            'Le mandat autorise le courtier à présenter votre dossier aux banques et à leur transmettre vos documents. Avant le contrat de crédit, vous devez convenir par écrit de ses frais et de sa rémunération ; il doit aussi vous dire s’il est payé par la banque, et combien ou selon quel calcul.',
+            'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés. Un courtier qui demande un acompte ou des « frais d’ouverture de dossier » avant enfreint la loi : refusez. Seule exception : un service de conseil indépendant, distinct du courtage, dont le prix est convenu par écrit à l’avance.',
+            'Certaines clauses rendent les honoraires dus même si vous obtenez vous-même votre prêt pendant le mandat, ou si vous refusez une offre conforme qu’il a obtenue. Ce n’est pas forcément illégal : c’est à négocier avant de signer.',
+          ],
+          actions: [
+            'Faire écrire dans le mandat : le montant ou le calcul exact des honoraires et leur base (prêt principal seul ou montant total), leur exigibilité au versement des fonds, la durée, l’exclusivité et les conditions de résiliation.',
+            `Garder le droit de solliciter vous-même ${ref}, et d’obtenir la liste des banques consultées et chaque proposition écrite.`,
+            'Reporter le montant des honoraires dans le profil (onglet Crédit, partie « 5. Mode courtier » : montant, puis case « J’ai le montant écrit de mon mandat ») : tous les budgets sont recalculés.',
+          ],
+          proof: 'Mandat signé, honoraires reportés dans le profil.',
+          pitfalls: ['Un mandat exclusif long, reconduit tacitement.', 'Des honoraires calculés sur le montant total (PTZ et Action Logement compris) sans l’avoir vu.'],
+          tab: 'finance',
+        },
+        {
+          id: 'courtier-etude',
+          title: 'Faire chiffrer votre budget par le courtier et le confronter à votre banque',
+          kind: 'must',
+          due: addDays(c.start, BROKER_DUE.study),
+          why: 'Deux études qui concordent rendent votre budget solide ; un écart doit s’expliquer avant la première offre d’achat.',
+          details: [
+            'Comme la banque, le courtier calcule votre capacité d’emprunt (35 % d’endettement au plus, assurance comprise) et peut vous remettre une attestation de faisabilité. Elle n’engage aucun prêteur : elle prouve seulement au vendeur que votre achat a été étudié.',
+          ],
+          actions: [
+            `Comparer son plafond à celui de l’accord de principe de ${ref} et au budget de l’application (${fmtEur(R.maxPrice)} en piste ${R.label}, honoraires inclus).`,
+            'Lui demander une attestation au montant de chaque offre d’achat, pas à votre plafond.',
+          ],
+          proof: 'Étude écrite du courtier, comparée à l’accord de principe de votre banque.',
+          pitfalls: ['Retenir le plafond le plus élevé sans comprendre l’écart (durée, taux, aides supposées).'],
+          tab: 'finance',
+        },
+      ],
+    };
+  }
+
+  /* ------------------------------------------------------------------ demandes écrites */
+
+  /** Canaux d'envoi affichés au-dessus de chaque courrier. */
+  const CHANNEL = {
+    email: 'E-mail (gardez l’envoi)',
+    emailOrMail: 'E-mail ou courrier, en gardant une trace datée',
+    lrar: 'Lettre recommandée avec avis de réception',
+    handOrEmail: 'Remise en main propre ou e-mail',
+  };
+
+  /**
+   * Courriers types de chaque étape qui demande un écrit, personnalisés avec le profil, la piste et les dates.
+   * Les passages entre crochets restent à compléter. Renvoie { idÉtape: [{ id, title, to, channel, body }] }.
+   */
+  function buildLetters(c) {
+    const p = c.profile || {};
+    const R = c.R;
+    const P = c.P;
+    const T = c.target;
+    const S = SCHEDULE;
+    const B = c.bank;
+    const ref = B.referenceName;
+    const best = B.bestName || '[nom de la nouvelle banque]';
+    const name = String(p.display_name || '').trim() || '[Vos prénom et nom]';
+    const sign = `${name}\n[Téléphone]\n[Adresse e-mail]`;
+    const years = c.years;
+    const rateMax = c.rate > 0 ? fmtPct(c.rate + 0.3) : '[taux maximal] %';
+    const alEligible = Boolean(p.private_sector_action_logement);
+    const offPlanRoute = R.key !== 'ancien' ? R : P && P.key !== 'ancien' ? P : null;
+    const ancien = c.routes.ancien;
+    const preContract = addDays(T, -S.preContract);
+    const conditionEnd = addDays(preContract, S.loanConditionDays);
+    const montage = (r) => {
+      const main = Math.max(0, r.borrowed - r.ptz - r.actionLogement);
+      const parts = [`prêt principal de ${fmtEur(main)}`];
+      if (r.ptz > 0) parts.push(`PTZ de ${fmtEur(r.ptz)}`);
+      if (alEligible && r.actionLogement > 0) parts.push(`prêt Action Logement de ${fmtEur(r.actionLogement)}`);
+      return parts.join(', ');
+    };
+    const lines = (...xs) => xs.filter((x) => x !== null && x !== undefined && x !== false).join('\n');
+    const rfrLine = p.rfr_n_minus_2 != null && num(p.rfr_n_minus_2) > 0
+      ? `revenu fiscal de référence ${c.offerYear - 2} : ${fmtEur(p.rfr_n_minus_2)} [à vérifier sur l’avis d’imposition]`
+      : `revenu fiscal de référence ${c.offerYear - 2} : [montant]`;
+    const household = Math.max(1, num(p.household_size) || 1);
+    const stations = c.primaryStations.map((o) => (o.station && o.station.name) || '').filter(Boolean);
+    const out = {};
+    const add = (stepId, letter) => {
+      (out[stepId] = out[stepId] || []).push(letter);
+    };
+
+    // --- Budget validé
+    add('rdv-banque', {
+      id: 'accord-principe',
+      title: 'Demande d’accord de principe écrit',
+      to: `Votre conseiller ${ref}`,
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Demande d’accord de principe écrit pour l’achat de ma résidence principale',
+        '',
+        'Madame, Monsieur,',
+        '',
+        `Je prépare l’achat de ma résidence principale en Île-de-France${p.is_first_time_buyer === false ? '' : ' (premier achat)'} et souhaite faire étudier ma capacité d’emprunt avant de commencer mes recherches.`,
+        '',
+        'Projet à chiffrer :',
+        `- piste principale : ${R.long}, prix d’achat visé jusqu’à ${fmtEur(R.maxPrice)} ;`,
+        P ? `- piste étudiée en parallèle : ${P.long}, jusqu’à ${fmtEur(P.maxPrice)} ;` : null,
+        `- montage envisagé : ${montage(R)}, sur ${years} ans ;`,
+        `- apport personnel : ${fmtEur(c.apport)} (mon épargne de précaution est conservée à part).`,
+        '',
+        'Pourriez-vous me remettre par écrit :',
+        '1. le montant maximal que vous êtes prêts à financer, la durée et le montage retenus ;',
+        '2. le taux nominal indicatif, le TAEG et la mensualité, assurance comprise ;',
+        '3. la garantie proposée (caution Crédit Logement ou hypothèque) et son coût ;',
+        '4. les frais de dossier ;',
+        '5. la fiche standardisée d’information sur l’assurance emprunteur, avec vos critères d’équivalence ;',
+        '6. une attestation de financement une fois l’étude faite.',
+        '',
+        'Je joins les pièces de mon dossier : [liste des pièces jointes].',
+        'Je suis disponible pour un rendez-vous : [vos disponibilités].',
+        '',
+        'Je vous remercie par avance et vous prie d’agréer, Madame, Monsieur, mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    add('attestation-financement', {
+      id: 'attestation',
+      title: 'Demande d’attestation de financement',
+      to: `Votre conseiller ${ref}`,
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Demande d’attestation de financement',
+        '',
+        'Madame, Monsieur,',
+        '',
+        `Suite à l’étude de mon dossier [et à notre rendez-vous du (date)], pourriez-vous m’établir une attestation de financement pour l’achat de ma résidence principale, à un prix de ${fmtEur(R.maxPrice)} au plus (frais de notaire et de garantie en plus), financé par ${montage(R)} sur ${years} ans ?`,
+        '',
+        'Elle sera jointe à mes offres d’achat. Si possible, je souhaiterais pouvoir la faire rééditer au montant exact de chaque offre, afin de ne pas révéler mon budget maximal au vendeur.',
+        '',
+        'Je vous remercie par avance. Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+
+    // --- Ciblage et chasse
+    if (R.key === 'neuf' || (P && P.key === 'neuf')) {
+      add('neuf-programmes', {
+        id: 'promoteur-tva',
+        title: 'Questions écrites au promoteur (TVA 5,5 %, lots, livraison)',
+        to: 'Service commercial du promoteur',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Programme [nom du programme] – lots T2, TVA à 5,5 % et conditions',
+          '',
+          'Madame, Monsieur,',
+          '',
+          'Je recherche un T2 pour ma résidence principale et votre programme [nom, adresse] m’intéresse. Pourriez-vous me confirmer par écrit :',
+          '1. si le programme est éligible à la TVA à taux réduit de 5,5 % (quartier prioritaire de la politique de la ville ou périmètre autour) et sous quelles conditions de ressources ;',
+          '2. la liste des T2 disponibles : prix TTC, surface habitable, étage, orientation, place de parking incluse ou non ;',
+          '3. la date de livraison prévue et la date prévue de l’acte de vente ;',
+          '4. la garantie financière d’achèvement du programme ;',
+          '5. l’échéancier des appels de fonds ;',
+          '6. les gestes commerciaux possibles (frais de notaire, parking, options).',
+          '',
+          `Ma situation : foyer de ${household} personne${household > 1 ? 's' : ''}, ${rfrLine}.`,
+          '',
+          'Je vous remercie par avance. Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+    if (R.key === 'brs' || (P && P.key === 'brs')) {
+      add('neuf-programmes', {
+        id: 'ofs-inscription',
+        title: 'Inscription auprès d’un organisme de foncier solidaire (BRS)',
+        to: 'Organisme de foncier solidaire, ou service habitat de la mairie',
+        channel: CHANNEL.emailOrMail,
+        body: lines(
+          'Objet : Inscription – achat de ma résidence principale en bail réel solidaire',
+          '',
+          'Madame, Monsieur,',
+          '',
+          `Je souhaite acheter ma résidence principale en bail réel solidaire et vous demande de m’inscrire sur la liste des candidats à vos prochaines commercialisations${stations.length ? `, en priorité près de : ${stations.join(', ')}` : ', en priorité sur [communes ciblées]'}.`,
+          '',
+          `Ma situation : foyer de ${household} personne${household > 1 ? 's' : ''}, ${rfrLine}${p.is_first_time_buyer === false ? '' : ', premier achat'}.`,
+          '',
+          'Pourriez-vous m’indiquer les programmes en cours ou à venir, les plafonds de ressources applicables, le montant de la redevance mensuelle et la formule de prix de revente ?',
+          '',
+          'Je vous remercie par avance. Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+    add('docs-copro', {
+      id: 'documents-copro',
+      title: 'Demande des documents de copropriété avant l’offre',
+      to: 'Agence ou vendeur',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : [adresse du bien] – documents de copropriété avant offre',
+        '',
+        'Bonjour,',
+        '',
+        'Le bien situé [adresse, lot] m’intéresse et j’envisage de faire une offre. Avant de la formuler, pourriez-vous me transmettre :',
+        '- les procès-verbaux des 3 dernières assemblées générales ;',
+        '- le montant des charges courantes des 2 derniers exercices et le budget prévisionnel ;',
+        '- la fiche synthétique de la copropriété ;',
+        '- le plan pluriannuel de travaux ou le diagnostic technique global, s’ils existent, et le montant du fonds de travaux ;',
+        '- le carnet d’entretien ;',
+        '- les travaux votés ou envisagés et la quote-part du lot ;',
+        '- le dernier avis de taxe foncière.',
+        '',
+        'Ces documents seront de toute façon annexés à l’avant-contrat : les avoir dès maintenant me permettra de faire une offre ferme et rapide.',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+
+    // --- Offre et négociation
+    add('negocier-faits', {
+      id: 'argumentaire',
+      title: 'Éléments écrits à l’appui de votre offre',
+      to: 'Agent immobilier ou vendeur',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : [adresse du bien] – éléments à l’appui de mon offre',
+        '',
+        'Bonjour,',
+        '',
+        'Comme convenu, voici les éléments sur lesquels repose mon offre de [montant] € :',
+        '- ventes comparables publiées par l’État (DVF, app.dvf.etalab.gouv.fr) : [adresse, date, surface, prix au m²] ; [adresse, date, surface, prix au m²] ;',
+        '- travaux à prévoir : [nature, montant du devis joint] ;',
+        '- copropriété : [travaux votés ou à venir, quote-part du lot] ;',
+        '- diagnostic de performance énergétique : classe [lettre] ;',
+        '- durée de mise en vente : [nombre] semaines.',
+        '',
+        'Mon financement est prêt : vous trouverez ci-joint mon attestation de financement, datée de moins de 3 mois.',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+    add('offre-ecrite', {
+      id: 'offre-achat',
+      title: 'Offre d’achat écrite',
+      to: 'Vendeur (par l’intermédiaire de l’agence le cas échéant)',
+      channel: CHANNEL.handOrEmail,
+      body: lines(
+        name,
+        '[Votre adresse]',
+        '',
+        'À l’attention de [nom du vendeur], [par l’intermédiaire de l’agence (nom)]',
+        '',
+        'Objet : Offre d’achat – [adresse complète du bien, numéro de lot]',
+        '',
+        'Madame, Monsieur,',
+        '',
+        'Je vous fais une offre d’achat pour le bien désigné ci-dessus, au prix de [montant en chiffres] € ([montant en lettres] euros), [honoraires d’agence inclus / à la charge du vendeur].',
+        '',
+        'Cette offre est faite aux conditions suivantes :',
+        `- obtention d’un ou plusieurs prêts immobiliers d’un montant total de [montant : prix offert + frais − apport, jamais votre plafond] € au plus, sur ${years} ans, au taux nominal maximal de ${rateMax} hors assurance ;`,
+        '- signature de l’avant-contrat au plus tard le [date], chez [votre notaire] ;',
+        `- signature de l’acte authentique au plus tard le ${fmtDate(T)} ;`,
+        '- [autres conditions : documents de copropriété, diagnostics].',
+        '',
+        'Elle est valable jusqu’au [date, 5 à 7 jours plus tard] à minuit. Aucune somme n’est versée avec cette offre.',
+        'Je joins mon attestation de financement du [date].',
+        '',
+        'Fait à [ville], le [date]',
+        name
+      ),
+    });
+    add('reservation-choix', {
+      id: 'promoteur-proposition',
+      title: 'Demande de proposition écrite au promoteur',
+      to: 'Service commercial du promoteur',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Programme [nom] – proposition pour le lot [numéro]',
+        '',
+        'Madame, Monsieur,',
+        '',
+        'Je souhaite réserver le lot [numéro] (T2, [surface] m², [étage]) au prix affiché de [prix] € TTC [TVA à 5,5 % / 20 %].',
+        '',
+        'Avant de signer le contrat de réservation, je vous remercie de me faire une proposition écrite précisant :',
+        '- [la prise en charge des frais de notaire / une remise sur la place de parking / les options cuisine et revêtements] ;',
+        '- [la prise en charge des intérêts intercalaires jusqu’à la livraison] ;',
+        '- la notice descriptive et le plan du lot ;',
+        '- la date de livraison contractuelle et la date prévue de l’acte de vente ;',
+        '- l’échéancier des appels de fonds.',
+        '',
+        'Mon financement est validé : attestation jointe.',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+
+    // --- Avant-contrat
+    add('notaire', {
+      id: 'notaire-designation',
+      title: 'Demande d’assistance à votre notaire',
+      to: 'Votre notaire',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Achat [adresse du bien ou programme et lot] – demande d’assistance',
+        '',
+        'Maître,',
+        '',
+        R.key === 'ancien'
+          ? 'Mon offre d’achat pour le bien situé [adresse], au prix de [prix] €, a été acceptée le [date]. Le vendeur est représenté par [Maître (nom), notaire à (ville) / l’agence (nom)].'
+          : 'Je m’apprête à réserver le lot [numéro] du programme [nom, adresse], au prix de [prix] € TTC, auprès de [promoteur ou organisme de foncier solidaire].',
+        '',
+        `Je souhaiterais que vous m’assistiez pour cet achat : relecture de ${R.key === 'ancien' ? 'l’avant-contrat' : 'le contrat de réservation'} avant signature, puis acte authentique, visé au plus tard le ${fmtDate(T)}.`,
+        '',
+        'Vous trouverez ci-joint : [l’offre acceptée ou la proposition du promoteur], ma pièce d’identité, [les documents reçus].',
+        '',
+        'Points auxquels je tiens :',
+        `- condition d’obtention de prêt chiffrée (montant, durée de ${years} ans, taux maximal), avec un délai de ${S.loanConditionDays} jours ;`,
+        R.key === 'ancien' ? '- dépôt de garantie versé au séquestre d’un notaire, jamais au vendeur ;' : '- dépôt de garantie versé sur un compte spécial à mon nom ;',
+        `- plan de financement : ${montage(R)}, apport de ${fmtEur(c.apport)}.`,
+        '',
+        'Pourriez-vous me confirmer votre intervention et m’indiquer les prochaines étapes ?',
+        '',
+        'Je vous prie d’agréer, Maître, l’expression de mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    add('conditions-suspensives', {
+      id: 'clauses-compromis',
+      title: 'Clauses à faire prévoir dans l’avant-contrat',
+      to: 'Votre notaire',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Avant-contrat [adresse du bien] – clauses à prévoir',
+        '',
+        'Maître,',
+        '',
+        'En vue de l’avant-contrat, je vous remercie de prévoir les clauses suivantes :',
+        '',
+        '1. Condition suspensive d’obtention de prêt(s) auprès de tout établissement de crédit :',
+        `   - montant total maximal : ${fmtEur(ancien.borrowed || R.borrowed)} (${montage(ancien.borrowed ? ancien : R)}) [à ajuster au prix convenu] ;`,
+        `   - durée : ${years} ans ;`,
+        `   - taux nominal maximal : ${rateMax} hors assurance ;`,
+        `   - délai d’obtention de l’offre : ${S.loanConditionDays} jours à compter de la signature ;`,
+        '   - si un délai de dépôt des demandes est prévu : au moins 10 jours.',
+        alEligible && (ancien.actionLogement > 0 || R.actionLogement > 0) ? '2. Le prêt Action Logement cité expressément dans la condition de prêt.' : '2. [Le cas échéant : chaque prêt aidé cité expressément.]',
+        '3. Dépôt de garantie : [5] % au plus, versé à votre séquestre, restitué si la condition de prêt ne se réalise pas.',
+        `4. Date limite de signature de l’acte authentique : ${fmtDate(T)}.`,
+        '5. [Autres conditions : documents de copropriété, urbanisme, servitudes.]',
+        '',
+        'Merci de me transmettre le projet d’avant-contrat avant la signature, pour relecture.',
+        '',
+        'Je vous prie d’agréer, Maître, l’expression de mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    if (offPlanRoute) {
+      add('contrat-reservation', {
+        id: 'clauses-reservation',
+        title: 'Pièces et clauses à obtenir avant le contrat de réservation',
+        to: 'Promoteur (copie à votre notaire)',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Contrat de réservation – lot [numéro], programme [nom]',
+          '',
+          'Madame, Monsieur,',
+          '',
+          'Avant de signer le contrat de réservation du lot [numéro], je vous remercie de me transmettre et de faire figurer au contrat :',
+          '- la notice descriptive et le plan du lot, la surface habitable et la place de parking (incluse ou non) ;',
+          '- le prix et ses éventuelles conditions de révision ;',
+          '- la date de livraison et une clause pénale fixant les pénalités de retard ;',
+          '- la garantie financière d’achèvement ;',
+          '- l’échéancier des appels de fonds (au plus 35 % aux fondations, 70 % hors d’eau, 95 % à l’achèvement, solde à la livraison) ;',
+          '- un dépôt de garantie de 5 % au plus si l’acte est signé dans l’année (2 % entre 1 et 2 ans), versé sur un compte spécial à mon nom ;',
+          `- la condition d’obtention des prêts : ${montage(offPlanRoute)}, montant total maximal ${fmtEur(offPlanRoute.borrowed)}, durée ${years} ans, taux nominal maximal ${rateMax} ;`,
+          offPlanRoute.key === 'brs' ? '- l’agrément de l’organisme de foncier solidaire, le montant de la redevance et la formule de prix de revente.' : null,
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+
+    // --- Financement
+    const loanRequestLines = [
+      `- montant total : [montant de la clause] € au plus (plan prévu : ${montage(R)}) ;`,
+      `- durée : ${years} ans ;`,
+      `- taux nominal maximal : [taux de la clause, ${rateMax} dans mon plan] hors assurance.`,
+      `Apport personnel : ${fmtEur(c.apport)}.`,
+    ];
+    add('dossier-pret', {
+      id: 'demande-pret',
+      title: c.useBroker ? `Demande de prêt à ${ref} (si le mandat le permet)` : 'Demande de prêt, avec l’avant-contrat (même texte pour chaque banque)',
+      to: c.useBroker ? `Votre conseiller ${ref}` : `${ref}, puis chaque banque sollicitée`,
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Demande de prêt immobilier – avant-contrat signé le [date]',
+        '',
+        'Madame, Monsieur,',
+        '',
+        `J’ai signé le [date] ${R.key === 'ancien' ? 'un compromis de vente' : 'un contrat de réservation'} pour l’achat de ma résidence principale, [adresse], au prix de [prix] €. Je vous adresse ma demande de prêt, avec le dossier complet et l’avant-contrat.`,
+        '',
+        'Prêts demandés, conformes à la condition suspensive :',
+        ...loanRequestLines,
+        '',
+        'L’avant-contrat prévoit l’obtention de l’offre de prêt au plus tard le [date limite de la condition suspensive]. Pourriez-vous m’accuser réception de ce dossier par écrit, avec sa date de dépôt, et m’indiquer votre délai de réponse ?',
+        '',
+        'Pièces jointes : [liste].',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+    if (c.useBroker) {
+      add('dossier-pret', {
+        id: 'courtier-depot',
+        title: 'Remise du dossier et de l’avant-contrat au courtier',
+        to: 'Votre courtier',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Mandat du [date] – transmission de mon dossier et de l’avant-contrat',
+          '',
+          'Bonjour [nom du courtier],',
+          '',
+          'J’ai signé le [date] l’avant-contrat pour [adresse], au prix de [prix] €. Vous trouverez ci-joint l’avant-contrat et mon dossier complet.',
+          '',
+          'Merci de présenter aux banques exactement le prêt décrit dans la condition suspensive :',
+          ...loanRequestLines,
+          '',
+          'Et de :',
+          '1. m’accuser réception de ce dossier par écrit, avec sa date de dépôt ;',
+          '2. me donner la liste des banques que vous sollicitez et la date de chaque dépôt ;',
+          '3. me transmettre chaque proposition écrite (taux, TAEG avec vos honoraires, assurance, garantie, frais, indemnités de remboursement anticipé, clauses) et chaque refus.',
+          `[Je consulte moi-même ${ref} : merci de ne pas la solliciter.]`,
+          '',
+          `L’offre de prêt doit être émise au plus tard le [date limite de la condition suspensive].${alEligible && R.actionLogement > 0 ? ' Je dépose moi-même ma demande de prêt Action Logement.' : ''}`,
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+    if (alEligible) {
+      add('action-logement', {
+        id: 'attestation-employeur',
+        title: 'Demande d’attestation employeur (pièce du dossier Action Logement)',
+        to: 'Service des ressources humaines de votre employeur',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Demande d’attestation employeur – prêt accession Action Logement',
+          '',
+          'Bonjour,',
+          '',
+          'Je dépose une demande de prêt accession auprès d’Action Logement pour l’achat de ma résidence principale. Pourriez-vous m’établir l’attestation employeur demandée pour ce dossier ? [Joindre le modèle ou la liste des mentions indiquée sur votre espace Action Logement.]',
+          '',
+          `J’en aurais besoin d’ici le [date], pour déposer mon dossier dans la semaine qui suit la signature de l’avant-contrat.`,
+          '',
+          'Merci par avance,',
+          '',
+          sign
+        ),
+      });
+    }
+    const otherLoans = [
+      R.ptz > 0 ? `PTZ de ${fmtEur(R.ptz)}` : null,
+      alEligible && R.actionLogement > 0 ? `prêt Action Logement de ${fmtEur(R.actionLogement)} (accordé par Action Logement)` : null,
+    ].filter(Boolean);
+    const under36 = (p.age_bracket || 'under36') === 'under36';
+    add('concurrence-banques', {
+      id: 'demande-concurrence',
+      title: c.useBroker ? 'Demande directe à une autre banque (hors courtier, si le mandat le permet)' : 'Demande de proposition à une banque concurrente',
+      to: 'Conseiller crédit immobilier de la banque sollicitée',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Demande de proposition de prêt immobilier – résidence principale',
+        '',
+        'Madame, Monsieur,',
+        '',
+        `Je finance l’achat de ma résidence principale (${R.long}, [commune]) et je compare les propositions de plusieurs établissements. L’avant-contrat a été signé le [date] ; l’offre de prêt doit être émise avant le [date limite].`,
+        '',
+        'Besoin à financer :',
+        `- prêt principal : ${fmtEur(c.mainLoan)} sur ${years} ans${otherLoans.length ? `, en complément d’un ${otherLoans.join(' et d’un ')}` : ''} ;`,
+        `- apport personnel : ${fmtEur(c.apport)}.`,
+        `Revenus : ${fmtEur(p.monthly_net_before_tax)} nets par mois avant impôt${num(p.existing_monthly_debt) > 0 ? ` ; crédits en cours : ${fmtEur(p.existing_monthly_debt)} par mois` : ' ; aucun crédit en cours'}.`,
+        '',
+        'Pourriez-vous me faire une proposition écrite (ou me remettre la fiche d’information standardisée européenne) précisant : taux nominal, TAEG, assurance (taux, quotité) et acceptation d’une délégation, garantie et son coût, frais de dossier, frais de tenue de compte, indemnités de remboursement anticipé (et leur suppression en cas de revente), modulation des échéances et transfert du prêt ?',
+        R.ptz > 0 ? 'Merci de me confirmer que vous distribuez le PTZ.' : null,
+        R.ptz > 0 && under36 ? 'Le cas échéant, merci de me préciser vos prêts réservés aux jeunes primo-accédants et leurs conditions.' : null,
+        '',
+        'Pièces jointes : [liste].',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+    if (c.useBroker) {
+      add('concurrence-banques', {
+        id: 'courtier-propositions',
+        title: 'Suivi du dossier : banques sollicitées et propositions écrites',
+        to: 'Votre courtier',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Suivi de mon dossier déposé le [date] – propositions des banques',
+          '',
+          'Bonjour [nom du courtier],',
+          '',
+          'Où en est mon dossier ? Pour comparer les propositions, merci de me transmettre :',
+          '- la liste des banques sollicitées et leur réponse, refus compris ;',
+          '- pour chaque proposition, le document écrit de la banque (proposition ou fiche d’information standardisée européenne) : taux nominal, TAEG avec vos honoraires, assurance et délégation, garantie, frais de dossier, frais de compte, indemnités de remboursement anticipé, modulation et transfert.',
+          '',
+          `Je les comparerai, vos honoraires de ${c.brokerFee > 0 ? fmtEur(c.brokerFee) : '[montant] €'} compris. La condition suspensive expire le [date] : j’ai besoin des propositions avant le [date].`,
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+    const delegationBody = (bankLabel, dossierRef) =>
+      lines(
+        `Objet : Demande de délégation d’assurance emprunteur – ${dossierRef}`,
+        '',
+        'Madame, Monsieur,',
+        '',
+        `Dans le cadre de ma demande de prêt immobilier auprès de ${bankLabel} (${dossierRef}), je choisis une assurance emprunteur auprès de [assureur], à la place du contrat de groupe proposé.`,
+        '',
+        'Vous trouverez ci-joint la proposition d’assurance (conditions générales et particulières), établie au montant et à la durée du prêt demandé, et le tableau d’équivalence avec les critères de votre fiche standardisée d’information.',
+        '',
+        'Je vous remercie de me confirmer par écrit l’acceptation de ce contrat avant l’émission de l’offre de prêt, dans le délai de 10 jours ouvrés. Un refus doit être motivé par écrit, et l’acceptation ne peut pas modifier le taux du prêt.',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      );
+    add('assurance-delegation', {
+      id: 'delegation-assurance',
+      title: 'Demande de délégation d’assurance avant l’offre',
+      to: 'La banque retenue',
+      channel: CHANNEL.email,
+      body: delegationBody('[banque retenue]', 'dossier [référence]'),
+    });
+
+    // --- Changer de banque ?
+    add('banque-negocier', {
+      id: 'demande-alignement',
+      title: `Demande d’alignement à ${ref}`,
+      to: `Votre conseiller ${ref}`,
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Votre proposition de prêt du [date] – demande d’alignement',
+        '',
+        'Madame, Monsieur,',
+        '',
+        `Je vous remercie pour votre proposition de prêt du [date]. J’ai reçu de ${B.bestName || '[banque concurrente]'} une proposition écrite plus favorable, que je joins : [taux nominal] % sur ${years} ans, assurance [conditions], frais de dossier [montant], garantie [nature et coût].`,
+        '',
+        `Je souhaite rester client(e) de ${ref}. Seriez-vous en mesure de :`,
+        `- ramener le taux nominal à ${B.breakEven != null ? fmtPct(B.breakEven) : '[taux] %'} au plus, à conditions identiques ;`,
+        '- réduire ou supprimer les frais de dossier ;',
+        '- supprimer les indemnités de remboursement anticipé en cas de revente ;',
+        '- prévoir au contrat la modulation des échéances et le transfert du prêt ?',
+        '',
+        'Sans réponse écrite d’ici le [date, une semaine plus tard], je donnerai suite à l’autre proposition.',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+    add('banque-accord-nouvelle', {
+      id: 'accord-nouvelle-banque',
+      title: 'Demande d’accord écrit à la nouvelle banque',
+      to: best,
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Acceptation de votre proposition – demande d’accord écrit',
+        '',
+        'Madame, Monsieur,',
+        '',
+        'Je retiens votre proposition de prêt du [date] et vous remercie de me confirmer par écrit votre accord sur le montage exact de mon avant-contrat :',
+        `- ${montage(R)}, sur ${years} ans ;`,
+        '- taux nominal [taux] %, assurance [déléguée / groupe], garantie [nature et coût], frais de dossier [montant].',
+        c.usesPtz ? '- distribution du PTZ prévu au plan, que je vous remercie de me confirmer.' : null,
+        '',
+        `Merci de m’indiquer les pièces complémentaires nécessaires et la date prévue d’émission de l’offre : la condition suspensive expire le ${fmtDate(conditionEnd)} [date exacte de votre avant-contrat].`,
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+    add('banque-notaire', {
+      id: 'notaire-changement-banque',
+      title: 'Information du notaire sur le changement de banque',
+      to: 'Votre notaire',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Achat [adresse] – changement de banque',
+        '',
+        'Maître,',
+        '',
+        `Le financement de mon achat sera assuré par ${best} et non par ${ref}. Coordonnées : [agence, conseiller, téléphone, e-mail].`,
+        `Plan de financement : ${montage(R)}, apport de ${fmtEur(c.apport)}.`,
+        '',
+        'Ce prêt respecte la condition suspensive de l’avant-contrat : montant au plus égal, même durée, taux au plus égal au taux maximal. [Si l’offre risque d’arriver après l’échéance de la condition : je vous remercie de préparer un avenant prolongeant son délai jusqu’au (date), à faire signer par le vendeur avant l’échéance.]',
+        '',
+        'Je vous prie d’agréer, Maître, l’expression de mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    if (alEligible && Math.max(R.actionLogement, P ? P.actionLogement : 0) > 0) {
+      add('banque-aides', {
+        id: 'action-logement-changement',
+        title: 'Information d’Action Logement sur le changement de banque',
+        to: 'Votre conseiller Action Logement (messagerie de votre espace)',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Dossier de prêt accession n° [référence] – changement de banque',
+          '',
+          'Bonjour,',
+          '',
+          `Mon prêt principal sera finalement accordé par ${best} au lieu de ${ref}. Vous trouverez ci-joint le nouveau plan de financement : ${montage(R)}, apport de ${fmtEur(c.apport)}.`,
+          '',
+          'Pouvez-vous m’indiquer les pièces à mettre à jour et si ce changement modifie le délai de traitement de mon dossier ?',
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+    add('banque-assurance', {
+      id: 'delegation-nouvelle-banque',
+      title: 'Demande de délégation d’assurance à la nouvelle banque',
+      to: best,
+      channel: CHANNEL.email,
+      body: delegationBody(best, 'dossier [référence]'),
+    });
+    add('banque-offre', {
+      id: 'refus-offre',
+      title: `Refus de l’offre de ${ref}`,
+      to: `Votre conseiller ${ref}`,
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Offre de prêt du [date], référence [numéro] – refus',
+        '',
+        'Madame, Monsieur,',
+        '',
+        `Je vous informe que je ne donnerai pas suite à votre offre de prêt du [date], référence [numéro] : j’ai retenu une autre proposition pour financer mon achat.`,
+        '',
+        'Je vous remercie pour l’étude de mon dossier.',
+        '',
+        'Bien cordialement,',
+        '',
+        sign
+      ),
+    });
+
+    // --- Offre de prêt et acte
+    add('offre-pret', {
+      id: 'notaire-offre-recue',
+      title: 'Information du notaire : offre conforme reçue',
+      to: 'Votre notaire',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Achat [adresse] – offre de prêt reçue',
+        '',
+        'Maître,',
+        '',
+        `J’ai reçu le [date] l’offre de prêt de [banque] : [montant] € sur ${years} ans au taux nominal de [taux] % (TAEG [taux] %). Elle est conforme à la condition suspensive de l’avant-contrat ; je l’accepterai à l’issue du délai de réflexion, le [date de réception + 11 jours].`,
+        '',
+        `Vous en trouverez la copie ci-jointe. Pouvez-vous fixer la date de signature de l’acte (visée : ${fmtDate(T)}) ?`,
+        '',
+        'Je vous prie d’agréer, Maître, l’expression de mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    add('offre-pret', {
+      id: 'avenant-prolongation',
+      title: 'Demande d’avenant de prolongation de la condition de prêt',
+      to: 'Votre notaire (qui le soumet au vendeur)',
+      channel: CHANNEL.email,
+      body: lines(
+        'Objet : Avant-contrat du [date] – prolongation de la condition suspensive de prêt',
+        '',
+        'Maître,',
+        '',
+        `La condition suspensive d’obtention de prêt de l’avant-contrat expire le ${fmtDate(conditionEnd)} [date exacte de votre avant-contrat]. L’offre de prêt de [banque] est attendue vers le [date] ; son accord écrit du [date] est joint.`,
+        '',
+        'Je vous remercie de préparer un avenant prolongeant ce délai jusqu’au [date] et de le soumettre au vendeur avant l’échéance.',
+        '',
+        'Je vous prie d’agréer, Maître, l’expression de mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    add('preparer-signature', {
+      id: 'projet-acte',
+      title: 'Demande du projet d’acte et du décompte',
+      to: 'Votre notaire',
+      channel: CHANNEL.email,
+      body: lines(
+        `Objet : Signature du ${fmtDate(T)} – projet d’acte et décompte des fonds`,
+        '',
+        'Maître,',
+        '',
+        `En vue de la signature prévue le ${fmtDate(T)}, pourriez-vous me transmettre :`,
+        offPlanRoute
+          ? '- le projet d’acte, pour relecture (en achat sur plan, il doit m’être notifié au moins un mois avant la signature) ;'
+          : '- le projet d’acte, pour relecture ;',
+        '- le décompte des sommes à virer (apport et frais) et les coordonnées bancaires de l’étude ;',
+        '- la liste des pièces à apporter le jour de la signature.',
+        '',
+        'Je prévois le virement le [date, 2 à 3 jours ouvrés avant]. Je vérifierai par téléphone auprès de l’étude les coordonnées bancaires reçues avant de virer.',
+        '',
+        'Je vous prie d’agréer, Maître, l’expression de mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    if (c.useBroker) {
+      add('courtier-honoraires', {
+        id: 'courtier-rappel-l519-6',
+        title: 'Réponse à une demande de paiement avant le versement des fonds',
+        to: 'Votre courtier',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Votre demande de règlement du [date] – honoraires de courtage',
+          '',
+          'Bonjour,',
+          '',
+          `J’ai bien reçu votre demande de règlement de [montant] €. Les fonds de mon prêt n’ayant pas encore été versés, je vous rappelle qu’aucune somme ne peut être exigée par un intermédiaire en opérations de banque avant le versement effectif des fonds prêtés (article L519-6 du Code monétaire et financier).`,
+          '',
+          `Je réglerai vos honoraires, conformément au mandat du [date], après la signature de l’acte et le versement des fonds, prévus le ${fmtDate(T)}.`,
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+
+    // --- Première année
+    add('livraison-reserves', {
+      id: 'lrar-reserves',
+      title: 'Dénonciation des défauts apparents dans le mois de la livraison',
+      to: 'Promoteur (vendeur)',
+      channel: CHANNEL.lrar,
+      body: lines(
+        'LETTRE RECOMMANDÉE AVEC AVIS DE RÉCEPTION',
+        '',
+        'Objet : Logement [lot n°, programme, adresse] – dénonciation de défauts apparents',
+        '',
+        'Madame, Monsieur,',
+        '',
+        'J’ai pris livraison le [date] du logement désigné ci-dessus. Le procès-verbal de livraison mentionne les réserves suivantes : [liste].',
+        '',
+        'Depuis, j’ai constaté les défauts apparents suivants, que je vous dénonce dans le mois qui suit la livraison (article 1642-1 du Code civil) : [liste précise, pièce par pièce, photos jointes].',
+        '',
+        'Je vous demande de reprendre l’ensemble de ces désordres et de me confirmer par écrit les dates d’intervention, au plus tard le [date].',
+        '[Le solde du prix est consigné auprès de (nom) jusqu’à la levée des réserves de conformité.]',
+        '',
+        'Je vous prie d’agréer, Madame, Monsieur, mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+    add('revue-annuelle', {
+      id: 'substitution-assurance',
+      title: 'Demande de changement d’assurance emprunteur (loi Lemoine)',
+      to: 'Votre banque (service crédit immobilier)',
+      channel: CHANNEL.lrar,
+      body: lines(
+        'Objet : Prêt n° [référence] – demande de substitution d’assurance emprunteur',
+        '',
+        'Madame, Monsieur,',
+        '',
+        'En application des articles L313-30 et L313-31 du Code de la consommation, je vous demande de substituer au contrat d’assurance actuel de mon prêt n° [référence] le contrat souscrit auprès de [assureur], dont je joins les conditions générales et particulières et le tableau d’équivalence des garanties.',
+        '',
+        'Je vous remercie de me notifier votre décision dans un délai de 10 jours ouvrés à compter de la réception de cette demande et, en cas d’acceptation, de m’adresser l’avenant au contrat de prêt. Le taux du prêt ne peut pas être modifié en contrepartie.',
+        '',
+        'Je vous prie d’agréer, Madame, Monsieur, mes salutations distinguées.',
+        '',
+        sign
+      ),
+    });
+
+    // --- Mode courtier
+    if (c.useBroker) {
+      const offPlan = R.key !== 'ancien' || Boolean(P && P.key !== 'ancien');
+      const brs = R.key === 'brs' || Boolean(P && P.key === 'brs');
+      add('courtier-comparer', {
+        id: 'courtier-questions',
+        title: 'Questions écrites à chaque courtier, avant tout mandat',
+        to: '2 ou 3 courtiers',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Demande d’information avant mandat – financement de ma résidence principale',
+          '',
+          'Bonjour,',
+          '',
+          `Je prépare l’achat de ma résidence principale en Île-de-France (${R.long}, signature visée en ${fmtMonth(T)}) et j’envisage de confier la recherche de mon financement à un courtier. Avant de signer un mandat, pourriez-vous me répondre par écrit :`,
+          '1. votre numéro d’immatriculation ORIAS et votre catégorie (courtier en opérations de banque et en services de paiement) ;',
+          `2. les banques avec lesquelles vous travaillez en Île-de-France${c.usesPtz ? ', celles qui distribuent le PTZ' : ''}${offPlan ? ', celles qui financent l’achat sur plan (VEFA)' : ''}${brs ? ' et le bail réel solidaire (BRS)' : ''}, et si ${ref} en fait partie ;`,
+          '3. vos honoraires : montant ou mode de calcul, base de calcul (prêt principal seul, ou montant total avec PTZ et prêt Action Logement), et moment où ils sont dus ;',
+          '4. la durée du mandat, son éventuelle exclusivité et les conditions de résiliation ;',
+          '5. si vos honoraires restent dus quand j’obtiens moi-même une offre, ou quand je refuse une offre que vous avez obtenue ;',
+          '6. si vous percevez une rémunération des banques, et laquelle (montant ou mode de calcul) ;',
+          '7. si vous proposez aussi l’assurance emprunteur, et comment vous êtes alors rémunéré ;',
+          '8. vos délais habituels entre le dépôt d’un dossier complet et les premières propositions écrites.',
+          '',
+          'Je vous remercie par avance. Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+      add('courtier-mandat', {
+        id: 'courtier-mandat-clauses',
+        title: 'Points à faire écrire dans le mandat avant signature',
+        to: 'Le courtier retenu',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Projet de mandat – points à préciser avant signature',
+          '',
+          'Bonjour [nom du courtier],',
+          '',
+          'Merci pour votre projet de mandat. Avant de le signer, je souhaite y voir écrits les points suivants :',
+          '- honoraires : [montant] € [ou (pourcentage) % de (base de calcul)], dus seulement si un prêt est effectivement versé grâce à votre intervention, et payables au versement des fonds ;',
+          '- durée : [3] mois, sans reconduction tacite, résiliable [conditions] ;',
+          `- exclusivité : [aucune / limitée aux autres courtiers] ; je reste libre de solliciter moi-même ${ref} ;`,
+          '- transmission de la liste des banques consultées, de chaque proposition écrite et de chaque refus ;',
+          '- information sur toute rémunération que vous recevriez des banques.',
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+      add('courtier-etude', {
+        id: 'courtier-attestation',
+        title: 'Demande d’étude de capacité et d’attestation',
+        to: 'Votre courtier',
+        channel: CHANNEL.email,
+        body: lines(
+          'Objet : Mandat du [date] – étude de capacité et attestation',
+          '',
+          'Bonjour [nom du courtier],',
+          '',
+          `Pouvez-vous me remettre par écrit votre étude de ma capacité d’emprunt (montant, durée de ${years} ans, montage avec ${montage(R)}, mensualité assurance comprise, taux d’endettement) ? Je la comparerai à l’accord de principe de ${ref}.`,
+          '',
+          'Je souhaiterais aussi une attestation de faisabilité à joindre à mes offres d’achat, rééditable au montant de chaque offre.',
+          '',
+          'Bien cordialement,',
+          '',
+          sign
+        ),
+      });
+    }
+    return out;
   }
 
   function buildPhases(c) {
@@ -795,7 +1766,9 @@
               'Demander la fiche standardisée d’information sur l’assurance emprunteur : la banque doit la remettre dès la première simulation. Elle liste les garanties exigées et servira à faire chiffrer une assurance déléguée.',
               'Demander ce que la banque accepte d’écrire au contrat : frais de dossier réduits, pas d’indemnités de remboursement anticipé en cas de vente, modulation des échéances, transfert du prêt. La négociation viendra avec l’avant-contrat, face aux propositions concurrentes.',
               'Faire confirmer le respect de la règle HCSF : 35 % maximum, assurance comprise.',
-              'Facultatif : demander à un courtier une étude de votre capacité d’emprunt pour recouper ce plafond.',
+              c.useBroker
+                ? 'Mode courtier : gardez ce rendez-vous. L’accord de principe de votre banque est le point de comparaison du courtier (chapitre « Courtier : choisir et mandater »).'
+                : 'Facultatif : demander à un courtier une étude de votre capacité d’emprunt pour recouper ce plafond.',
             ],
             proof: 'Accord de principe ou simulation signée par le conseiller.',
             pitfalls: ['Se contenter d’une simulation orale.', 'Prendre le taux de l’accord de principe pour acquis : seul celui de l’offre de prêt compte, et les taux peuvent bouger d’ici là.'],
@@ -825,6 +1798,7 @@
           },
         ],
       },
+      ...(c.useBroker ? [brokerPhase(c)] : []),
       {
         id: 'p3',
         title: 'Ciblage et chasse',
@@ -1144,7 +2118,9 @@
               'La Cour de cassation a jugé (3e chambre civile, 12 février 2014) qu’une clause imposant de déposer la demande de prêt dans les 10 jours de l’avant-contrat ajoute aux exigences légales, et qu’une demande adressée à un courtier vaut demande de prêt. Ne jouez pas pour autant avec les délais : un dépôt rapide et prouvé reste votre meilleure protection.',
             ],
             actions: [
-              `Envoyer le même dossier, avec l’avant-contrat signé, à ${ref}, à deux autres banques et à un courtier, la même semaine : des propositions faites au même moment, sur les mêmes chiffres, sont comparables.`,
+              c.useBroker
+                ? `Remettre au courtier, dans la semaine, le dossier complet avec l’avant-contrat signé (courrier ci-dessous) et exiger son accusé de réception daté. Si le mandat n’est pas exclusif, déposer aussi la même demande chez ${ref} : deux circuits, les mêmes chiffres, la même semaine.`
+                : `Envoyer le même dossier, avec l’avant-contrat signé, à ${ref}, à deux autres banques et à un courtier, la même semaine : des propositions faites au même moment, sur les mêmes chiffres, sont comparables.`,
               'Demander exactement le prêt décrit dans la condition suspensive : montant au plus égal, même durée, taux au plus égal au taux maximal.',
               ...(offPlan
                 ? [
@@ -1154,7 +2130,7 @@
                 : []),
               'Garder la preuve de chaque dépôt (e-mail ou courrier daté) et chaque réponse écrite, accord comme refus.',
             ],
-            proof: 'Accusés de réception datés des banques et du courtier.',
+            proof: c.useBroker ? `Accusé de réception daté du courtier (et de ${ref} si vous la sollicitez).` : 'Accusés de réception datés des banques et du courtier.',
             pitfalls: [
               'Attendre la fin du délai de rétractation pour déposer : le délai de la condition suspensive court déjà depuis la signature.',
               'Demander un prêt différent de celui décrit dans la clause (montant plus élevé, durée plus courte) : un refus ne vous protégerait pas et le vendeur pourrait garder le dépôt.',
@@ -1187,7 +2163,7 @@
             : []),
           {
             id: 'concurrence-banques',
-            title: 'Mettre La Banque Postale en concurrence : 2 banques + 1 courtier',
+            title: c.useBroker ? `Faire jouer la concurrence par le courtier, ${ref} en point de comparaison` : 'Mettre La Banque Postale en concurrence : 2 banques + 1 courtier',
             kind: 'bold',
             due: addDays(T, -S.bankProposals),
             why: c.saving10bp > 0 ? `Chaque 0,10 point vaut ${fmtEur(c.saving10bp)} d’intérêts sur votre prêt principal.` : 'Une offre concurrente écrite est le seul levier qui fait baisser un taux.',
@@ -1197,6 +2173,12 @@
               'Faire jouer la concurrence ne vous engage à rien : une demande de prêt n’est pas un contrat, et refuser une offre de prêt ne coûte rien (ni la banque ni un intermédiaire ne peut alors vous demander de frais d’étude).',
             ],
             actions: [
+              ...(c.useBroker
+                ? [
+                    'Demander au courtier, une semaine après le dépôt, la liste des banques sollicitées et l’état de chaque demande (courrier ci-dessous) ; exiger chaque proposition écrite et chaque refus.',
+                    `Saisir chaque proposition dans l’onglet Banques avec le modèle « Offre obtenue par un courtier » : ses honoraires (${fmtEur(c.brokerFee)}) y sont pré-remplis et comptés dans le coût réel.`,
+                  ]
+                : []),
               'Relancer chaque banque une semaine après le dépôt : comptez 2 à 3 semaines pour obtenir une réponse écrite.',
               'Partir de l’annuaire de l’onglet Banques : pour chaque réseau, ce que disent ses grilles officielles, les questions à poser et une offre type à pré-remplir.',
               ...(c.usesPtz && under36
@@ -1464,6 +2446,26 @@
             proof: 'Attestation d’assurance habitation et confirmation de réception des fonds par le notaire.',
             pitfalls: [],
           },
+          ...(c.useBroker
+            ? [
+                {
+                  id: 'courtier-honoraires',
+                  title: 'Régler les honoraires du courtier après le versement des fonds',
+                  kind: 'check',
+                  due: T,
+                  why: 'Le courtier ne peut rien encaisser avant le versement effectif des fonds prêtés : sa facture se règle le jour de l’acte ou après.',
+                  details: [
+                    'Les honoraires figurent dans le TAEG de l’offre et dans le décompte de votre projet. S’ils sont payés par le notaire avec les fonds, vérifiez qu’ils apparaissent dans son décompte ; sinon, réglez la facture vous-même après la signature.',
+                  ],
+                  actions: [
+                    `Vérifier que la facture correspond au mandat (${c.brokerFee > 0 ? fmtEur(c.brokerFee) : 'montant du mandat'}) et qu’elle est datée au plus tôt du versement des fonds.`,
+                    'Si un règlement vous est demandé avant, répondre avec le courrier ci-dessous.',
+                  ],
+                  proof: 'Facture acquittée, datée après le versement des fonds.',
+                  pitfalls: ['Payer un acompte « pour lancer le dossier » : c’est interdit.'],
+                },
+              ]
+            : []),
           {
             id: 'signature',
             title: 'Signer l’acte et récupérer les clés',
@@ -1599,6 +2601,43 @@
     return `<span class="rm-chip ${cls}">${txt(fmtDate(step.due, { short: true }))} · ${txt(rel)}</span>`;
   }
 
+  /** Nombre de passages encore entre crochets (« [date] », « [montant] € »…) dans un courrier. */
+  function placeholderCount(text) {
+    return (String(text ?? '').match(/\[[^\]\n]{1,120}\]/g) || []).length;
+  }
+
+  /** Courriers types d'une étape : zone de texte modifiable, préremplie avec l'exemple, copiable et réinitialisable. */
+  function renderLetters(step) {
+    const letters = step.letters || [];
+    if (!letters.length) return '';
+    const blocks = letters.map((l) => {
+      const domId = `rm-letter-${step.id}-${l.id}`;
+      const lines = String(l.body).split('\n').length;
+      const rows = Math.max(8, Math.min(22, lines + 1));
+      const left = placeholderCount(l.body);
+      return `
+        <section class="rm-letter ${l.edited ? 'is-edited' : ''}" aria-labelledby="${txt(domId)}-title">
+          <div class="rm-letter-head">
+            <h4 class="rm-letter-title" id="${txt(domId)}-title">${txt(l.title)}</h4>
+            <span class="rm-letter-status">${l.edited ? 'Modifié par vous' : 'Exemple à adapter'}</span>
+          </div>
+          <p class="rm-letter-meta"><span><strong>À :</strong> ${txt(l.to)}</span><span><strong>Envoi :</strong> ${txt(l.channel)}</span></p>
+          <label class="rm-visually-hidden" for="${txt(domId)}">Texte de la demande : ${txt(l.title)}</label>
+          <textarea id="${txt(domId)}" class="rm-letter-text" data-rm-letter="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}" rows="${rows}" maxlength="8000" spellcheck="true">${esc(l.body)}</textarea>
+          <div class="rm-letter-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-rm-letter-copy="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}">Copier le texte</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-rm-letter-reset="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}" ${l.edited ? '' : 'disabled'}>Revenir à l’exemple</button>
+            <span class="rm-letter-left">${left ? `${left} passage${left > 1 ? 's' : ''} entre [crochets] à compléter` : 'Aucun passage entre crochets à compléter'}</span>
+          </div>
+        </section>`;
+    });
+    return `
+      <div class="rm-letters">
+        <p class="rm-letters-intro"><strong>Demande${letters.length > 1 ? 's' : ''} écrite${letters.length > 1 ? 's' : ''} à faire.</strong> Le texte est un exemple préparé avec vos chiffres : complétez les passages entre [crochets], relisez, puis copiez-le dans votre e-mail ou votre courrier. Vos modifications sont enregistrées avec la feuille de route ; « Revenir à l’exemple » les efface.</p>
+        ${blocks.join('')}
+      </div>`;
+  }
+
   function renderStep(step, today, openIds) {
     const open = openIds && openIds.has(step.id);
     const list = (items, cls = '') => (items && items.length ? `<ul class="rm-list ${cls}">${items.map((x) => `<li>${txt(x)}</li>`).join('')}</ul>` : '');
@@ -1633,6 +2672,7 @@
           ${step.proof ? `<p class="rm-proof"><strong>Preuve que c’est fait :</strong> ${txt(step.proof)}</p>` : ''}
           ${step.pitfalls && step.pitfalls.length ? `<div class="rm-pitfalls"><strong>Piège à éviter</strong>${list(step.pitfalls)}</div>` : ''}
           ${links ? `<div class="rm-links">${links}</div>` : ''}
+          ${renderLetters(step)}
           <label class="rm-note-label">Vos notes
             <textarea class="rm-note" data-rm-note="${txt(step.id)}" rows="2" maxlength="4000" placeholder="Taux obtenu, contact, date de rendez-vous…">${esc(step.note)}</textarea>
           </label>
@@ -1758,6 +2798,15 @@
           <div class="stat-box"><span>Logement aujourd’hui</span><strong>${txt(fmtEur(m.housingNow))}/mois</strong></div>
           <div class="stat-box"><span>Logement après achat</span><strong>${txt(fmtEur(m.housingAfter))}/mois</strong></div>
         </div>
+        ${
+          model.useBroker
+            ? `<p class="rm-broker-line"><strong>Mode courtier :</strong> ${txt(
+                m.brokerFee > 0
+                  ? `${fmtEur(m.brokerFee)} d’honoraires inclus dans les budgets ci-dessous${m.brokerBreakEven != null ? `, rentables si le courtier obtient au moins ${fmtPts(m.brokerBreakEven)} de taux de moins que votre banque` : ''}. Payables seulement au versement des fonds.`
+                  : 'aucun honoraire tant que le plan ne comporte pas de prêt.'
+              )}</p>`
+            : ''
+        }
         <div class="rm-table-wrap">
           <table class="rm-table">
             <thead><tr><th scope="col">Piste</th><th scope="col">Budget max</th><th scope="col">PTZ</th><th scope="col">Action Logement</th><th scope="col">Mensualité</th><th scope="col">Surface médiane*</th><th scope="col">Gares accessibles</th></tr></thead>
@@ -1793,6 +2842,7 @@
     renderRoadmapHtml,
     summariseBank,
     nbsp,
+    placeholderCount,
     constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
     utils: { addDays, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso },
   };

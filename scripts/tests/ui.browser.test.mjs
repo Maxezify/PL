@@ -3,6 +3,8 @@
 // - une annonce capturée dont chaque texte contient du code (`<img onerror>`, `<script>`) s'affiche en texte ;
 // - les lignes cliquables (annonces) se pilotent au clavier ;
 // - accessibilité WCAG 2.2 AA (axe-core) dans les deux thèmes, si axe-core est disponible (AXE_CORE_PATH).
+// - courriers de la feuille de route : copie, modification enregistrée, restitution et retour à l'exemple ;
+// - mode courtier : profil, budgets, feuille de route, banques, crédit et VEFA mis à jour ensemble.
 // Isolation réseau : Chromium ne joint que 127.0.0.1. Base de données temporaire, jamais celle de l'utilisateur.
 // Ignoré sans Playwright ou sans binaire du serveur (`cargo build -p maxence-immo-server` avant de lancer).
 import { test, before, after } from 'node:test';
@@ -352,6 +354,160 @@ test('profil : la prime de vacances (1 % du salaire de l’année, 13e mois comp
   await page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
   assert.equal(Number(saved.monthly_net_before_tax), 2626);
   assert.deepEqual(Object.keys(saved).filter((k) => /helper|13th|vacation|vacances/i.test(k)), [], 'seul le revenu mensuel est enregistré');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('feuille de route : chaque demande écrite a sa zone de texte, modifiable, enregistrée et réinitialisable', { skip: SKIP, timeout: 90000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await page.click('#nav-roadmap');
+  await page.locator('[data-rm-expand="rdv-banque"]').click();
+  const area = page.locator('[data-rm-letter="rdv-banque"][data-rm-letter-id="accord-principe"]');
+  await area.waitFor();
+  const example = await area.inputValue();
+  assert.match(example, /^Objet : Demande d’accord de principe écrit/);
+  assert.ok(await page.isDisabled('[data-rm-letter-reset="rdv-banque"]'), 'rien à réinitialiser au départ');
+  // Nom accessible de la zone de texte
+  assert.match(await area.evaluate((el) => el.labels[0].textContent), /Demande d’accord de principe écrit/);
+
+  // Copier : le texte part dans le presse-papiers, le message compte les passages à compléter
+  await page.click('[data-rm-letter-copy="rdv-banque"]');
+  await page.locator('#toast-stack', { hasText: 'Texte copié' }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), example);
+  assert.match(await page.textContent('#toast-stack'), /passages? entre \[crochets\]/);
+
+  // Modifier : enregistré (seule la version modifiée part), le curseur reste dans la zone
+  let saved = null;
+  await page.route('**/api/roadmap', async (route) => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+    await route.continue();
+  });
+  const mine = 'Objet : ma demande\n\nBonjour,\nVoici mon texte, 2 500 € d’apport.';
+  const put1 = page.waitForResponse((r) => r.url().endsWith('/api/roadmap') && r.request().method() === 'PUT');
+  await area.fill(mine);
+  await put1;
+  assert.equal(saved.steps['rdv-banque'].letters['accord-principe'], mine);
+  assert.equal(Object.keys(saved.steps['rdv-banque'].letters).length, 1);
+  assert.ok(await area.evaluate((el) => document.activeElement === el), 'le focus reste dans la zone');
+  assert.ok(!(await page.isDisabled('[data-rm-letter-reset="rdv-banque"]')));
+  assert.match(await page.textContent('[data-rm-step="rdv-banque"] .rm-letter-status'), /Modifié par vous/);
+
+  // Rechargement : la version modifiée est restituée telle quelle
+  await page.reload();
+  await page.click('#nav-roadmap');
+  await page.locator('[data-rm-expand="rdv-banque"]').click();
+  assert.equal(await area.inputValue(), mine);
+
+  // Revenir à l'exemple : la version modifiée est effacée côté serveur
+  saved = null;
+  await page.route('**/api/roadmap', async (route) => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+    await route.continue();
+  });
+  const put2 = page.waitForResponse((r) => r.url().endsWith('/api/roadmap') && r.request().method() === 'PUT');
+  await page.click('[data-rm-letter-reset="rdv-banque"]');
+  await put2;
+  assert.equal(await area.inputValue(), example);
+  assert.ok(!saved.steps['rdv-banque'].letters, 'plus aucun courrier stocké pour cette étape');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('mode courtier : profil, budgets, feuille de route, banques, crédit et VEFA mis à jour ensemble', { skip: SKIP, timeout: 120000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await page.click('#nav-finance');
+  await page.locator('#finance-broker-root details.br-guide').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#finance-broker-root details.br-guide').count(), 1, 'guide présent hors mode courtier');
+  assert.ok(!(await page.locator('#finance-broker-root details.br-guide').evaluate((d) => d.open)), 'replié hors mode courtier');
+
+  let saved = null;
+  await page.route('**/api/profile', async (route) => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+    await route.continue();
+  });
+  await page.check('#profile-form [name="use_broker"]');
+  const resP = page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
+  await page.click('#btn-save-profile');
+  const res = await resP;
+  assert.equal(res.status(), 200);
+  assert.equal(saved.use_broker, true);
+  assert.equal(Number(saved.broker_fees_eur), 0);
+  assert.equal(saved.broker_fees_negotiated, false);
+  const data = await res.json();
+  const eligible = data.envelopes.filter((e) => Number(e.total_borrowed) > 0);
+  assert.ok(eligible.length >= 1);
+  for (const e of eligible) {
+    const fee = Number(e.broker_fees);
+    const expected = Math.min(5000, Math.max(1500, Math.round(Number(e.total_borrowed)) / 100));
+    assert.ok(Math.abs(fee - expected) < 0.02, `${e.kind} : ${fee} ≠ ${expected}`);
+  }
+  // Onglet Crédit : guide déplié, chiffré
+  await page.waitForTimeout(300);
+  const guide = page.locator('#finance-broker-root details.br-guide');
+  assert.ok(await guide.evaluate((d) => d.open), 'déplié en mode courtier');
+  assert.match(await guide.textContent(), /Mode courtier activé/);
+  // VEFA : honoraires dans la ligne de financement
+  await page.locator('#vefa-root .vf-financing').waitFor();
+  assert.match(await page.textContent('#vefa-root .vf-financing'), /honoraires de courtier/);
+
+  // Vue d'ensemble : chaque budget dit qu'il inclut les honoraires
+  await page.click('#nav-overview');
+  assert.ok((await page.locator('.env-broker-note').count()) >= 1);
+  assert.match(await page.locator('.env-broker-note').first().textContent(), /Mode courtier : .* d’honoraires \(estimation\) inclus/);
+
+  // Feuille de route : chapitre courtier et ses courriers
+  await page.click('#nav-roadmap');
+  await page.locator('[data-rm-expand="courtier-comparer"]').click();
+  assert.match(await page.inputValue('[data-rm-letter="courtier-comparer"][data-rm-letter-id="courtier-questions"]'), /ORIAS/);
+  assert.equal(await page.locator('.rm-broker-line').count(), 1);
+
+  // Banques : guide déplié, modèle « courtier » au montant du moteur
+  await page.click('#nav-banks');
+  const bankGuide = page.locator('#banks-root details.br-guide');
+  await bankGuide.waitFor();
+  assert.ok(await bankGuide.evaluate((d) => d.open));
+  for (const id of ['quoi', 'deroulement', 'choisir', 'services', 'valeur', 'regles', 'utile']) {
+    assert.equal(await page.locator(`#banks-root [data-broker-section="${id}"]`).count(), 1, id);
+  }
+  // Un lien de source passe par l'ouverture externe contrôlée par le serveur
+  const opened = page.waitForRequest((r) => r.url().includes('/api/open-external'));
+  await page.locator('#banks-root [data-broker-link]').first().click();
+  await opened;
+
+  // Accessibilité des nouveaux blocs (guide déplié, courriers ouverts)
+  if (AXE) {
+    // Injecté par le protocole du navigateur : la CSP de la page reste active pendant le test
+    await page.evaluate(AXE);
+    const axe = () =>
+      page.evaluate(async () =>
+        (
+          await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }, resultTypes: ['violations'] })
+        ).violations.map((x) => `${x.id} : ${x.nodes[0]?.target.join(' ')}`)
+      );
+    assert.deepEqual(await axe(), [], 'onglet Banques');
+    await page.click('#nav-roadmap');
+    await page.waitForTimeout(300);
+    assert.deepEqual(await axe(), [], 'feuille de route, courriers ouverts');
+  }
+
+  // Montant du mandat : repris partout à la place de l'estimation
+  await page.click('#nav-finance');
+  await page.fill('#profile-form [name="broker_fees_eur"]', '2490');
+  await page.check('#profile-form [name="broker_fees_negotiated"]');
+  const res2P = page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
+  await page.click('#btn-save-profile');
+  const res2 = await res2P;
+  for (const e of (await res2.json()).envelopes.filter((x) => Number(x.total_borrowed) > 0)) assert.equal(Number(e.broker_fees), 2490, e.kind);
+
+  // Retour à l'état initial pour les autres tests
+  await page.uncheck('#profile-form [name="use_broker"]');
+  await page.uncheck('#profile-form [name="broker_fees_negotiated"]');
+  await page.fill('#profile-form [name="broker_fees_eur"]', '0');
+  const res3P = page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
+  await page.click('#btn-save-profile');
+  const res3 = await res3P;
+  for (const e of (await res3.json()).envelopes) assert.equal(Number(e.broker_fees || 0), 0, e.kind);
   assert.deepEqual(errors, []);
   await ctx.close();
 });
