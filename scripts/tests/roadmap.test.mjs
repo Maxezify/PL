@@ -447,7 +447,7 @@ test('typographie : espaces insécables dans les montants et les unités, jamais
   assert.equal(R.nbsp('en 2026 et 2027, 3 derniers relevés, 5 janvier'), 'en 2026 et 2027, 3 derniers relevés, 5 janvier');
   const m = R.buildRoadmap(baseInput({ progress: { steps: { 'rdv-banque': { note: 'taux 3 % sur 25 ans' } } } }));
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
-  assert.ok(html.includes('>taux 3 % sur 25 ans</textarea>'), 'la note est restituée telle quelle');
+  assert.ok(html.includes('>\ntaux 3 % sur 25 ans</textarea>'), 'la note est restituée telle quelle (saut de ligne après <textarea> ignoré par le navigateur)');
   assert.ok(!/\d \d{3} €/.test(html), 'aucun montant coupé en deux');
 });
 
@@ -707,7 +707,7 @@ test('demandes écrites : personnalisées avec vos chiffres, sans révéler votr
   assert.match(letter('courtier-honoraires', 'courtier-rappel-l519-6').body, /L519-6/);
   assert.match(letter('revue-annuelle', 'substitution-assurance').body, /L313-30 et L313-31/);
   assert.match(letter('revue-annuelle', 'substitution-assurance').body, /10 jours ouvrés/);
-  assert.equal(letter('revue-annuelle', 'substitution-assurance').channel, 'Lettre recommandée avec avis de réception');
+  assert.match(letter('revue-annuelle', 'substitution-assurance').channel, /^Lettre recommandée avec avis de réception \(conseillée/, 'conseillée, pas imposée par les articles L313-30 à L313-32');
   const q = letter('courtier-comparer', 'courtier-questions').body;
   for (const must of [/ORIAS/, /honoraires/, /rémunération des banques/, /exclusivité/]) assert.match(q, must);
   // Sans PTZ ni Action Logement dans le plan ancien, aucun prêt aidé n'est cité dans la demande à la concurrence
@@ -726,7 +726,7 @@ test('demandes écrites : la version modifiée est restituée, l’exemple reste
   assert.match(l.example, /accord de principe/i);
   assert.equal(step(m, 'rdv-banque').letters.length, 1, 'une clé inconnue n’ajoute pas de courrier');
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
-  assert.ok(html.includes('>Objet : ma version\n\nBonjour,\nTexte modifié 1 500 € sur 25 ans.</textarea>'), 'texte restitué tel quel, sans espace insécable ajoutée');
+  assert.ok(html.includes('>\nObjet : ma version\n\nBonjour,\nTexte modifié 1 500 € sur 25 ans.</textarea>'), 'texte restitué tel quel (le saut de ligne qui suit <textarea> est ignoré par le navigateur), sans espace insécable ajoutée');
   assert.match(html, /data-rm-letter-reset="rdv-banque" data-rm-letter-id="accord-principe" >/, 'réinitialisation possible');
   assert.match(html, /Modifié par vous/);
   // Version identique à l'exemple : considérée comme non modifiée
@@ -794,4 +794,129 @@ test('audit courtier v0.9.1 : règle d’estimation reprise des barèmes, accord
   assert.ok(!/tant que votre plan ne comporte pas de prêt/.test(zeroText), 'un prêt existe');
   const all = JSON.stringify(m);
   assert.ok(!/obtention effective du prêt/.test(all), 'formulation exacte : versement effectif des fonds');
+});
+
+/* ------------------------------------------------------------------ v0.9.2 : audit des demandes écrites */
+
+const letterOf = (m, sid, lid) => {
+  const s = step(m, sid);
+  return s && s.letters.find((l) => l.id === lid);
+};
+const routeInput = (route, over = {}) => baseInput({ progress: { route, steps: {} }, bankComparison: bankComparison('switch'), ...over });
+
+test('audit demandes écrites : délégation d’assurance, pas de délai légal inventé avant l’émission de l’offre', () => {
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    const m = R.buildRoadmap(routeInput(route));
+    for (const [sid, lid] of [['assurance-delegation', 'delegation-assurance'], ['banque-assurance', 'delegation-nouvelle-banque']]) {
+      const body = letterOf(m, sid, lid).body;
+      assert.ok(!/avant l’émission de l’offre de prêt, dans le délai de 10 jours ouvrés/.test(body), `${route} ${lid} : le délai de 10 jours ouvrés ne court qu’une fois l’offre émise (L313-31)`);
+      assert.match(body, /L313-30/, 'refus explicite et motivé jusqu’à la signature de l’offre');
+      assert.match(body, /L313-32/, 'ni taux, ni conditions, ni frais en contrepartie');
+      assert.match(body, /déjà été émise[^.]*10 jours ouvrés[^.]*L313-31/, 'les 10 jours ouvrés, cités dans leur cas : offre déjà émise');
+      const actions = step(m, sid).actions.join(' ');
+      assert.ok(!/avant l’émission de l’offre\s*[:;] (elle|la banque) doit répondre sous 10 jours ouvrés/.test(actions), `${route} ${sid} : ${actions}`);
+    }
+    const sub = letterOf(m, 'revue-annuelle', 'substitution-assurance').body;
+    assert.match(sub, /L313-32/, 'taux et conditions inchangés, sans frais : article L313-32');
+    assert.match(sub, /10 jours ouvrés/);
+  }
+});
+
+test('audit demandes écrites : grammaire, ponctuation et chiffres justes dans chaque courrier', () => {
+  const runs = (body) => {
+    const out = [];
+    let cur = [];
+    for (const line of body.split('\n')) {
+      if (line.startsWith('- ')) cur.push(line);
+      else if (cur.length) {
+        out.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  };
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    for (const make of [baseInput, brokerInput]) {
+      const m = R.buildRoadmap(make({ progress: { route, steps: {} }, bankComparison: bankComparison('switch') }));
+      for (const s of allSteps(m)) {
+        for (const l of s.letters) {
+          const ctx = `${route} ${s.id}/${l.id}`;
+          for (const run of runs(l.body)) {
+            run.slice(0, -1).forEach((line) => assert.match(line, /;$/, `${ctx} : élément de liste non final « ${line} »`));
+            assert.match(run[run.length - 1], /[.?]$/, `${ctx} : dernier élément de liste « ${run[run.length - 1]} »`);
+          }
+          assert.ok(!/\b(de|à) le (contrat|compromis|prêt|dossier|bien|vendeur|notaire)\b|financé par prêt|montage avec prêt|foyer de 1 personne\b|Revenus : 0\s€/.test(l.body), `${ctx} : ${l.body.match(/.*((de|à) le (contrat|compromis|prêt|dossier|bien|vendeur|notaire)|financé par prêt|montage avec prêt|foyer de 1 personne|Revenus : 0\s€).*/)?.[0]}`);
+        }
+      }
+    }
+  }
+  // Notaire, achat sur plan : « relecture du contrat de réservation »
+  const neuf = R.buildRoadmap(routeInput('neuf'));
+  assert.match(letterOf(neuf, 'notaire', 'notaire-designation').body, /relecture du contrat de réservation/);
+  // Attestation : « financé par un prêt principal de …, un PTZ de … et un prêt Action Logement de … »
+  assert.match(letterOf(neuf, 'attestation-financement', 'attestation').body, /financé par un prêt principal de 115 000 €, un PTZ de 60 000 € et un prêt Action Logement de 30 000 €/);
+  // Foyer d'une personne
+  assert.match(letterOf(neuf, 'neuf-programmes', 'promoteur-tva').body, /foyer d’une personne/);
+  // Revenus : montant du profil, ou passage à compléter s'il manque
+  assert.match(letterOf(neuf, 'concurrence-banques', 'demande-concurrence').body, /Revenus : \[revenus nets mensuels\] € nets par mois avant impôt/);
+  const paid = R.buildRoadmap(routeInput('neuf', { profile: { ...baseInput().profile, monthly_net_before_tax: 2600 } }));
+  assert.match(letterOf(paid, 'concurrence-banques', 'demande-concurrence').body, /Revenus : 2 600 € nets par mois avant impôt/);
+});
+
+test('audit demandes écrites : seuls les prêts du plan suivi sont cités, et le type d’avant-contrat reste ouvert entre deux pistes', () => {
+  // Piste ancien (plan sans PTZ), piste BRS en parallèle : la nouvelle banque n'a pas de PTZ à distribuer
+  const ancien = R.buildRoadmap(routeInput('ancien'));
+  assert.equal(ancien.parallel, 'brs');
+  const acc = letterOf(ancien, 'banque-accord-nouvelle', 'accord-nouvelle-banque').body;
+  assert.ok(!/PTZ/.test(acc), acc);
+  const neuf = R.buildRoadmap(routeInput('neuf'));
+  assert.match(letterOf(neuf, 'banque-accord-nouvelle', 'accord-nouvelle-banque').body, /- distribution du PTZ de 60 000 € prévu au plan, que je vous remercie de me confirmer\./);
+  // Demande de prêt : compromis ou contrat de réservation selon la piste finalement suivie
+  assert.match(letterOf(ancien, 'dossier-pret', 'demande-pret').body, /J’ai signé le \[date\] \[un compromis de vente \/ un contrat de réservation\]/);
+  assert.match(letterOf(neuf, 'dossier-pret', 'demande-pret').body, /J’ai signé le \[date\] un contrat de réservation/);
+});
+
+test('audit demandes écrites : règles exactes (copropriété, réservation, Action Logement, garantie)', () => {
+  const ancien = R.buildRoadmap(routeInput('ancien'));
+  const copro = letterOf(ancien, 'docs-copro', 'documents-copro').body;
+  assert.match(copro, /assemblées générales des 3 dernières années/);
+  assert.match(copro, /règlement de copropriété et l’état descriptif de division/);
+  assert.match(copro, /au plus tard à la signature de l’avant-contrat \(article L721-2 du Code de la construction et de l’habitation\)/);
+  assert.ok(!/seront de toute façon annexés/.test(copro));
+
+  const neuf = R.buildRoadmap(routeInput('neuf'));
+  const resa = letterOf(neuf, 'contrat-reservation', 'clauses-reservation').body;
+  assert.match(resa, /taux nominal maximal 3,60\s% hors assurance/);
+  assert.match(resa, /restitué sans retenue si les prêts ne sont pas obtenus ou si leur montant est inférieur de 10 %/);
+  assert.match(resa, /R261-28 à R261-31/);
+
+  // Action Logement : aucune « attestation employeur » présentée comme une pièce certaine (le site ne la liste pas)
+  const al = step(neuf, 'action-logement');
+  const alLetter = letterOf(neuf, 'action-logement', 'attestation-employeur');
+  assert.ok(!/l’attestation employeur demandée pour ce dossier/.test(alLetter.body));
+  assert.match(alLetter.title, /si votre dossier/i);
+  assert.match(alLetter.body, /\[intitulé exact de la pièce demandée\]/);
+  assert.ok(!/avec l’avant-contrat, l’attestation employeur et le plan de financement/.test(al.actions.join(' ')));
+  assert.match(al.actions.join(' '), /30 jours ouvrés/);
+  const change = letterOf(neuf, 'banque-aides', 'action-logement-changement');
+  assert.ok(!/messagerie/.test(change.to), 'aucune messagerie confirmée sur le site d’Action Logement');
+  assert.match(change.to, /Suivre mon dossier/);
+
+  // Garantie : pas seulement Crédit Logement
+  assert.match(letterOf(neuf, 'rdv-banque', 'accord-principe').body, /caution d’un organisme \(Crédit Logement ou autre\) ou hypothèque/);
+});
+
+test('audit demandes écrites : saisie nettoyée avant l’envoi au serveur, saut de ligne initial conservé', () => {
+  // Caractères refusés par le serveur (marques de sens d'écriture, contrôles) : retirés, le reste intact
+  assert.equal(R.cleanUserText('Rendez-vous du ‎12/03‏\u000b ok\r\nligne\tsuivante‮', 8000), 'Rendez-vous du 12/03 ok\nligne\tsuivante');
+  assert.equal(R.cleanUserText('\nObjet', 8000), '\nObjet');
+  // Limite comptée en caractères, comme le serveur, sans couper un emoji en deux
+  assert.equal(R.cleanUserText('😀'.repeat(5), 3), '😀😀😀');
+  assert.equal(R.cleanUserText(null, 10), '');
+  // Le navigateur ignore un saut de ligne placé juste après <textarea> : le rendu en ajoute toujours un
+  const edited = '\nObjet : texte qui commence par une ligne vide';
+  const m = R.buildRoadmap(baseInput({ progress: { steps: { 'rdv-banque': { letters: { 'accord-principe': edited } } } } }));
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
+  assert.ok(html.includes(`data-rm-letter-id="accord-principe" rows="8" maxlength="8000" spellcheck="true">\n${edited}</textarea>`), 'saut de ligne initial conservé');
 });

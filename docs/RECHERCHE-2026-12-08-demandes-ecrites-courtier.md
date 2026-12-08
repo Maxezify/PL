@@ -32,16 +32,16 @@ Chaque étape dont l'action principale est un écrit propose maintenant un courr
 | Contrat de réservation | Pièces et clauses (échéancier 35/70/95 %, dépôt de 5 % ou 2 %, pénalités) | promoteur |
 | Dossier de prêt | Demande de prêt conforme à la clause, avec accusé de réception daté | chaque banque |
 | Dossier de prêt (courtier) | Remise du dossier et de l'avant-contrat, liste des banques, chaque proposition écrite | courtier |
-| Action Logement | Attestation employeur | ressources humaines |
+| Action Logement | Pièce établie par l'employeur, si le dossier en ligne en demande une (corrigé en v0.9.2 : le site d'Action Logement ne liste pas d'« attestation employeur ») | ressources humaines |
 | Mise en concurrence | Demande de proposition écrite ou de fiche standardisée (FISE) | banque concurrente |
 | Mise en concurrence (courtier) | Suivi : banques sollicitées, propositions et refus | courtier |
-| Délégation d'assurance | Demande d'acceptation avant l'offre (10 jours ouvrés) | banque retenue |
+| Délégation d'assurance | Demande d'acceptation avant l'offre : refus motivé (L313-30), ni taux ni frais en contrepartie (L313-32) ; 10 jours ouvrés seulement une fois l'offre émise (L313-31, corrigé en v0.9.2) | banque retenue |
 | Changer de banque | Demande d'alignement, accord écrit, information du notaire, d'Action Logement, délégation, refus de l'ancienne offre | banques, notaire, Action Logement |
 | Offre de prêt | Information du notaire ; demande d'avenant de prolongation de la condition | notaire |
 | Préparer la signature | Projet d'acte, décompte, coordonnées bancaires vérifiées par téléphone | notaire |
 | Honoraires du courtier | Réponse à une demande de paiement avant le versement des fonds (L519-6) | courtier |
-| Livraison VEFA | Défauts apparents dénoncés dans le mois (art. 1642-1 du Code civil), en LRAR | promoteur |
-| Revue annuelle | Substitution d'assurance (art. L313-30 et L313-31, réponse sous 10 jours ouvrés), en LRAR | banque |
+| Livraison VEFA | Défauts apparents dénoncés dans le mois (art. 1642-1 du Code civil), en LRAR conseillée | promoteur |
+| Revue annuelle | Substitution d'assurance (art. L313-30 à L313-32, réponse sous 10 jours ouvrés), en LRAR conseillée | banque |
 | Courtier (chapitre dédié) | Questions écrites avant mandat ; clauses du mandat ; étude et attestation | courtiers |
 
 Choix de prudence dans les textes :

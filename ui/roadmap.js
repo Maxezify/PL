@@ -71,7 +71,10 @@
     bankNegotiation: 53,
     newBankAgreement: 52,
     notaryUpdate: 50,
-    /** Délégation d'assurance demandée : la banque a 10 jours ouvrés pour répondre, avant l'émission de l'offre. */
+    /**
+     * Délégation d'assurance demandée avant l'émission de l'offre : aucun délai légal de réponse à ce stade (refus
+     * motivé, art. L313-30 du Code de la consommation) ; 10 jours ouvrés une fois l'offre émise (art. L313-31).
+     */
     delegation: 50,
     loanOfferIssued: 35,
     /** Acceptation au plus tôt le 11e jour après la réception de l'offre. */
@@ -767,7 +770,9 @@
   const CHANNEL = {
     email: 'E-mail (gardez l’envoi)',
     emailOrMail: 'E-mail ou courrier, en gardant une trace datée',
-    lrar: 'Lettre recommandée avec avis de réception',
+    /** Aucun texte relu ne l'impose pour ces courriers : elle prouve la date d'envoi et de réception. */
+    lrar: 'Lettre recommandée avec avis de réception (conseillée : elle prouve la date)',
+    online: 'Formulaire de suivi en ligne ou e-mail, en gardant une copie',
     handOrEmail: 'Remise en main propre ou e-mail',
   };
 
@@ -793,18 +798,34 @@
     const ancien = c.routes.ancien;
     const preContract = addDays(T, -S.preContract);
     const conditionEnd = addDays(preContract, S.loanConditionDays);
-    const montage = (r) => {
+    const montageParts = (r, article) => {
+      const a = article ? 'un ' : '';
       const main = Math.max(0, r.borrowed - r.ptz - r.actionLogement);
-      const parts = [`prêt principal de ${fmtEur(main)}`];
-      if (r.ptz > 0) parts.push(`PTZ de ${fmtEur(r.ptz)}`);
-      if (alEligible && r.actionLogement > 0) parts.push(`prêt Action Logement de ${fmtEur(r.actionLogement)}`);
-      return parts.join(', ');
+      const parts = [`${a}prêt principal de ${fmtEur(main)}`];
+      if (r.ptz > 0) parts.push(`${a}PTZ de ${fmtEur(r.ptz)}`);
+      if (alEligible && r.actionLogement > 0) parts.push(`${a}prêt Action Logement de ${fmtEur(r.actionLogement)}`);
+      return parts;
+    };
+    /** « prêt principal de X, PTZ de Y » : après deux-points ou entre parenthèses. */
+    const montage = (r) => montageParts(r, false).join(', ');
+    /** « un prêt principal de X, un PTZ de Y et un prêt Action Logement de Z » : dans une phrase. */
+    const montagePhrase = (r) => {
+      const parts = montageParts(r, true);
+      return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} et ${parts[parts.length - 1]}` : parts[0];
     };
     const lines = (...xs) => xs.filter((x) => x !== null && x !== undefined && x !== false).join('\n');
     const rfrLine = p.rfr_n_minus_2 != null && num(p.rfr_n_minus_2) > 0
       ? `revenu fiscal de référence ${c.offerYear - 2} : ${fmtEur(p.rfr_n_minus_2)} [à vérifier sur l’avis d’imposition]`
       : `revenu fiscal de référence ${c.offerYear - 2} : [montant]`;
     const household = Math.max(1, num(p.household_size) || 1);
+    const householdTxt = household === 1 ? 'foyer d’une personne' : `foyer de ${household} personnes`;
+    const income = num(p.monthly_net_before_tax);
+    const incomeTxt = income > 0 ? fmtEur(income) : '[revenus nets mensuels] €';
+    // Avant-contrat : compromis (ancien) ou contrat de réservation (neuf, BRS) ; ouvert tant que deux pistes de nature différente sont suivies
+    const isAncien = (r) => r.key === 'ancien';
+    const contractSigned = P && isAncien(P) !== isAncien(R)
+      ? '[un compromis de vente / un contrat de réservation]'
+      : isAncien(R) ? 'un compromis de vente' : 'un contrat de réservation';
     const stations = c.primaryStations.map((o) => (o.station && o.station.name) || '').filter(Boolean);
     const out = {};
     const add = (stepId, letter) => {
@@ -833,7 +854,7 @@
         'Pourriez-vous me remettre par écrit :',
         '1. le montant maximal que vous êtes prêts à financer, la durée et le montage retenus ;',
         '2. le taux nominal indicatif, le TAEG et la mensualité, assurance comprise ;',
-        '3. la garantie proposée (caution Crédit Logement ou hypothèque) et son coût ;',
+        '3. la garantie proposée et son coût : caution d’un organisme (Crédit Logement ou autre) ou hypothèque ;',
         '4. les frais de dossier ;',
         '5. la fiche standardisée d’information sur l’assurance emprunteur, avec vos critères d’équivalence ;',
         '6. une attestation de financement une fois l’étude faite.',
@@ -856,7 +877,7 @@
         '',
         'Madame, Monsieur,',
         '',
-        `Suite à l’étude de mon dossier [et à notre rendez-vous du (date)], pourriez-vous m’établir une attestation de financement pour l’achat de ma résidence principale, à un prix de ${fmtEur(R.maxPrice)} au plus (frais de notaire et de garantie en plus), financé par ${montage(R)} sur ${years} ans ?`,
+        `Suite à l’étude de mon dossier [et à notre rendez-vous du (date)], pourriez-vous m’établir une attestation de financement pour l’achat de ma résidence principale, à un prix de ${fmtEur(R.maxPrice)} au plus (frais de notaire et de garantie en plus), financé par ${montagePhrase(R)}, sur ${years} ans ?`,
         '',
         'Elle sera jointe à mes offres d’achat. Si possible, je souhaiterais pouvoir la faire rééditer au montant exact de chaque offre, afin de ne pas révéler mon budget maximal au vendeur.',
         '',
@@ -886,7 +907,7 @@
           '5. l’échéancier des appels de fonds ;',
           '6. les gestes commerciaux possibles (frais de notaire, parking, options).',
           '',
-          `Ma situation : foyer de ${household} personne${household > 1 ? 's' : ''}, ${rfrLine}.`,
+          `Ma situation : ${householdTxt}, ${rfrLine}.`,
           '',
           'Je vous remercie par avance. Bien cordialement,',
           '',
@@ -907,7 +928,7 @@
           '',
           `Je souhaite acheter ma résidence principale en bail réel solidaire et vous demande de m’inscrire sur la liste des candidats à vos prochaines commercialisations${stations.length ? `, en priorité près de : ${stations.join(', ')}` : ', en priorité sur [communes ciblées]'}.`,
           '',
-          `Ma situation : foyer de ${household} personne${household > 1 ? 's' : ''}, ${rfrLine}${p.is_first_time_buyer === false ? '' : ', premier achat'}.`,
+          `Ma situation : ${householdTxt}, ${rfrLine}${p.is_first_time_buyer === false ? '' : ', premier achat'}.`,
           '',
           'Pourriez-vous m’indiquer les programmes en cours ou à venir, les plafonds de ressources applicables, le montant de la redevance mensuelle et la formule de prix de revente ?',
           '',
@@ -928,15 +949,16 @@
         'Bonjour,',
         '',
         'Le bien situé [adresse, lot] m’intéresse et j’envisage de faire une offre. Avant de la formuler, pourriez-vous me transmettre :',
-        '- les procès-verbaux des 3 dernières assemblées générales ;',
-        '- le montant des charges courantes des 2 derniers exercices et le budget prévisionnel ;',
+        '- le règlement de copropriété et l’état descriptif de division ;',
         '- la fiche synthétique de la copropriété ;',
+        '- les procès-verbaux des assemblées générales des 3 dernières années ;',
+        '- le montant des charges courantes des 2 derniers exercices et le budget prévisionnel ;',
         '- le plan pluriannuel de travaux ou le diagnostic technique global, s’ils existent, et le montant du fonds de travaux ;',
         '- le carnet d’entretien ;',
         '- les travaux votés ou envisagés et la quote-part du lot ;',
         '- le dernier avis de taxe foncière.',
         '',
-        'Ces documents seront de toute façon annexés à l’avant-contrat : les avoir dès maintenant me permettra de faire une offre ferme et rapide.',
+        'Ces documents doivent de toute façon m’être remis au plus tard à la signature de l’avant-contrat (article L721-2 du Code de la construction et de l’habitation) : les avoir dès maintenant me permettra de faire une offre ferme et rapide.',
         '',
         'Bien cordialement,',
         '',
@@ -1041,7 +1063,7 @@
           ? 'Mon offre d’achat pour le bien situé [adresse], au prix de [prix] €, a été acceptée le [date]. Le vendeur est représenté par [Maître (nom), notaire à (ville) / l’agence (nom)].'
           : 'Je m’apprête à réserver le lot [numéro] du programme [nom, adresse], au prix de [prix] € TTC, auprès de [promoteur ou organisme de foncier solidaire].',
         '',
-        `Je souhaiterais que vous m’assistiez pour cet achat : relecture de ${R.key === 'ancien' ? 'l’avant-contrat' : 'le contrat de réservation'} avant signature, puis acte authentique, visé au plus tard le ${fmtDate(T)}.`,
+        `Je souhaiterais que vous m’assistiez pour cet achat : relecture ${R.key === 'ancien' ? 'de l’avant-contrat' : 'du contrat de réservation'} avant signature, puis acte authentique, visé au plus tard le ${fmtDate(T)}.`,
         '',
         'Vous trouverez ci-joint : [l’offre acceptée ou la proposition du promoteur], ma pièce d’identité, [les documents reçus].',
         '',
@@ -1105,7 +1127,8 @@
           '- la garantie financière d’achèvement ;',
           '- l’échéancier des appels de fonds (au plus 35 % aux fondations, 70 % hors d’eau, 95 % à l’achèvement, solde à la livraison) ;',
           '- un dépôt de garantie de 5 % au plus si l’acte est signé dans l’année (2 % entre 1 et 2 ans), versé sur un compte spécial à mon nom ;',
-          `- la condition d’obtention des prêts : ${montage(offPlanRoute)}, montant total maximal ${fmtEur(offPlanRoute.borrowed)}, durée ${years} ans, taux nominal maximal ${rateMax} ;`,
+          `- la condition d’obtention des prêts : ${montage(offPlanRoute)}, montant total maximal ${fmtEur(offPlanRoute.borrowed)}, durée ${years} ans, taux nominal maximal ${rateMax} hors assurance ;`,
+          `- le dépôt de garantie restitué sans retenue si les prêts ne sont pas obtenus ou si leur montant est inférieur de 10 % aux prévisions (articles R261-28 à R261-31 du Code de la construction et de l’habitation)${offPlanRoute.key === 'brs' ? ' ;' : '.'}`,
           offPlanRoute.key === 'brs' ? '- l’agrément de l’organisme de foncier solidaire, le montant de la redevance et la formule de prix de revente.' : null,
           '',
           'Bien cordialement,',
@@ -1132,7 +1155,7 @@
         '',
         'Madame, Monsieur,',
         '',
-        `J’ai signé le [date] ${R.key === 'ancien' ? 'un compromis de vente' : 'un contrat de réservation'} pour l’achat de ma résidence principale, [adresse], au prix de [prix] €. Je vous adresse ma demande de prêt, avec le dossier complet et l’avant-contrat.`,
+        `J’ai signé le [date] ${contractSigned} pour l’achat de ma résidence principale, [adresse], au prix de [prix] €. Je vous adresse ma demande de prêt, avec le dossier complet et l’avant-contrat.`,
         '',
         'Prêts demandés, conformes à la condition suspensive :',
         ...loanRequestLines,
@@ -1179,17 +1202,17 @@
     if (alEligible) {
       add('action-logement', {
         id: 'attestation-employeur',
-        title: 'Demande d’attestation employeur (pièce du dossier Action Logement)',
+        title: 'Pièce à demander à votre employeur, si votre dossier Action Logement en demande une',
         to: 'Service des ressources humaines de votre employeur',
         channel: CHANNEL.email,
         body: lines(
-          'Objet : Demande d’attestation employeur – prêt accession Action Logement',
+          'Objet : Pièce employeur pour ma demande de prêt accession Action Logement',
           '',
           'Bonjour,',
           '',
-          'Je dépose une demande de prêt accession auprès d’Action Logement pour l’achat de ma résidence principale. Pourriez-vous m’établir l’attestation employeur demandée pour ce dossier ? [Joindre le modèle ou la liste des mentions indiquée sur votre espace Action Logement.]',
+          'Je dépose une demande de prêt accession auprès d’Action Logement pour l’achat de ma résidence principale. Mon dossier en ligne demande une pièce établie par l’employeur : [intitulé exact de la pièce demandée]. Pourriez-vous me l’établir ? [Joindre le modèle ou la liste des mentions indiquée dans votre dossier.]',
           '',
-          `J’en aurais besoin d’ici le [date], pour déposer mon dossier dans la semaine qui suit la signature de l’avant-contrat.`,
+          'J’en aurais besoin d’ici le [date] : Action Logement doit recevoir le dossier complet au moins 30 jours ouvrés avant la signature chez le notaire, et je le dépose dans la semaine qui suit la signature de l’avant-contrat.',
           '',
           'Merci par avance,',
           '',
@@ -1217,7 +1240,7 @@
         'Besoin à financer :',
         `- prêt principal : ${fmtEur(c.mainLoan)} sur ${years} ans${otherLoans.length ? `, en complément d’un ${otherLoans.join(' et d’un ')}` : ''} ;`,
         `- apport personnel : ${fmtEur(c.apport)}.`,
-        `Revenus : ${fmtEur(p.monthly_net_before_tax)} nets par mois avant impôt${num(p.existing_monthly_debt) > 0 ? ` ; crédits en cours : ${fmtEur(p.existing_monthly_debt)} par mois` : ' ; aucun crédit en cours'}.`,
+        `Revenus : ${incomeTxt} nets par mois avant impôt${num(p.existing_monthly_debt) > 0 ? ` ; crédits en cours : ${fmtEur(p.existing_monthly_debt)} par mois` : ' ; aucun crédit en cours'}.`,
         '',
         'Pourriez-vous me faire une proposition écrite (ou me remettre la fiche d’information standardisée européenne) précisant : taux nominal, TAEG, assurance (taux, quotité) et acceptation d’une délégation, garantie et son coût, frais de dossier, frais de tenue de compte, indemnités de remboursement anticipé (et leur suppression en cas de revente), modulation des échéances et transfert du prêt ?',
         R.ptz > 0 ? 'Merci de me confirmer que vous distribuez le PTZ.' : null,
@@ -1263,7 +1286,9 @@
         '',
         'Vous trouverez ci-joint la proposition d’assurance (conditions générales et particulières), établie au montant et à la durée du prêt demandé, et le tableau d’équivalence avec les critères de votre fiche standardisée d’information.',
         '',
-        'Je vous remercie de me confirmer par écrit l’acceptation de ce contrat avant l’émission de l’offre de prêt, dans le délai de 10 jours ouvrés. Un refus doit être motivé par écrit, et l’acceptation ne peut pas modifier le taux du prêt.',
+        'Je vous remercie de me confirmer par écrit l’acceptation de ce contrat avant l’émission de l’offre de prêt. Jusqu’à la signature de l’offre, vous ne pouvez pas refuser un contrat qui présente un niveau de garantie équivalent, et tout refus doit être explicite et en donner tous les motifs (article L313-30 du Code de la consommation). Votre acceptation ne peut entraîner ni modification du taux ou des conditions du prêt, ni frais supplémentaires (article L313-32).',
+        '',
+        'Si votre offre a déjà été émise, je vous remercie de me répondre et, en cas d’acceptation, de m’adresser l’offre modifiée dans les 10 jours ouvrés qui suivent la réception de cette demande (article L313-31).',
         '',
         'Bien cordialement,',
         '',
@@ -1315,8 +1340,8 @@
         '',
         'Je retiens votre proposition de prêt du [date] et vous remercie de me confirmer par écrit votre accord sur le montage exact de mon avant-contrat :',
         `- ${montage(R)}, sur ${years} ans ;`,
-        '- taux nominal [taux] %, assurance [déléguée / groupe], garantie [nature et coût], frais de dossier [montant].',
-        c.usesPtz ? '- distribution du PTZ prévu au plan, que je vous remercie de me confirmer.' : null,
+        `- taux nominal [taux] %, assurance [déléguée / groupe], garantie [nature et coût], frais de dossier [montant]${R.ptz > 0 ? ' ;' : '.'}`,
+        R.ptz > 0 ? `- distribution du PTZ de ${fmtEur(R.ptz)} prévu au plan, que je vous remercie de me confirmer.` : null,
         '',
         `Merci de m’indiquer les pièces complémentaires nécessaires et la date prévue d’émission de l’offre : la condition suspensive expire le ${fmtDate(conditionEnd)} [date exacte de votre avant-contrat].`,
         '',
@@ -1349,8 +1374,8 @@
       add('banque-aides', {
         id: 'action-logement-changement',
         title: 'Information d’Action Logement sur le changement de banque',
-        to: 'Votre conseiller Action Logement (messagerie de votre espace)',
-        channel: CHANNEL.email,
+        to: 'Action Logement (rubrique « Suivre mon dossier » de son site, ou votre agence)',
+        channel: CHANNEL.online,
         body: lines(
           'Objet : Dossier de prêt accession n° [référence] – changement de banque',
           '',
@@ -1515,7 +1540,7 @@
         '',
         'En application des articles L313-30 et L313-31 du Code de la consommation, je vous demande de substituer au contrat d’assurance actuel de mon prêt n° [référence] le contrat souscrit auprès de [assureur], dont je joins les conditions générales et particulières et le tableau d’équivalence des garanties.',
         '',
-        'Je vous remercie de me notifier votre décision dans un délai de 10 jours ouvrés à compter de la réception de cette demande et, en cas d’acceptation, de m’adresser l’avenant au contrat de prêt. Le taux du prêt ne peut pas être modifié en contrepartie.',
+        'Je vous remercie de me notifier votre décision, sur papier ou sur un autre support durable, dans les 10 jours ouvrés qui suivent la réception de cette demande et du contrat joint, et, en cas d’acceptation, de m’adresser dans le même délai l’avenant au contrat de prêt, sans frais (article L313-31). Le taux et les conditions du prêt ne peuvent pas être modifiés en contrepartie (article L313-32).',
         '',
         'Je vous prie d’agréer, Madame, Monsieur, mes salutations distinguées.',
         '',
@@ -1584,7 +1609,7 @@
           '',
           'Bonjour [nom du courtier],',
           '',
-          `Pouvez-vous me remettre par écrit votre étude de ma capacité d’emprunt (montant, durée de ${years} ans, montage avec ${montage(R)}, mensualité assurance comprise, taux d’endettement) ? Je la comparerai à l’accord de principe de ${ref}.`,
+          `Pouvez-vous me remettre par écrit votre étude de ma capacité d’emprunt (montant, durée de ${years} ans, montage avec ${montagePhrase(R)}, mensualité assurance comprise, taux d’endettement) ? Je la comparerai à l’accord de principe de ${ref}.`,
           '',
           'Je souhaiterais aussi une attestation de faisabilité à joindre à mes offres d’achat, rééditable au montant de chaque offre.',
           '',
@@ -2168,7 +2193,8 @@
                     'Ses conditions (montant, taux, entreprises éligibles, plafonds de ressources) sont fixées par Action Logement et peuvent évoluer : vérifiez-les sur votre espace le jour de la demande.',
                   ],
                   actions: [
-                    'Déposer la demande sur votre espace Action Logement dans la semaine qui suit la signature de l’avant-contrat, avec l’avant-contrat, l’attestation employeur et le plan de financement.',
+                    'Déposer la demande en ligne dans la semaine qui suit la signature de l’avant-contrat, avec l’avant-contrat, le plan de financement et les pièces listées dans votre dossier : il doit être complet au moins 30 jours ouvrés avant la signature chez le notaire.',
+                    'Si votre dossier demande une pièce établie par votre employeur, la demander dès l’ouverture du dossier : le prêt est accordé « sous réserve de l’accord éventuel de l’employeur » (page Prêt accession d’Action Logement).',
                     'Vérifier chaque pièce avant l’envoi : une fois le dossier transmis, il ne peut plus être modifié en ligne.',
                     'Transmettre l’accord écrit à la banque dès réception, avant l’émission de son offre.',
                   ],
@@ -2222,7 +2248,7 @@
               'Repartir de la fiche standardisée d’information de la banque retenue : elle liste ses critères d’équivalence.',
               'Faire établir au moins deux propositions d’assurance individuelle à ces critères, au montant et à la durée exacts du prêt demandé.',
               'Loi Lemoine : pas de questionnaire de santé si votre part assurée est inférieure ou égale à 200 000 € et que le prêt se termine avant vos 60 ans.',
-              'Déposer la demande auprès de la banque avant l’émission de l’offre : elle doit répondre sous 10 jours ouvrés, motiver un refus, et ne peut pas modifier le taux du prêt en échange.',
+              'Déposer la demande auprès de la banque avant l’émission de l’offre : jusqu’à la signature de l’offre, elle ne peut pas refuser un contrat aux garanties équivalentes, doit motiver tout refus, et ne peut ni modifier le taux ou les conditions du prêt ni facturer de frais en échange (articles L313-30 et L313-32 du Code de la consommation). Si l’offre est déjà émise, elle a 10 jours ouvrés pour répondre et émettre une offre modifiée (article L313-31).',
             ],
             proof: 'Attestation d’équivalence de garanties acceptée par la banque.',
             pitfalls: [
@@ -2365,7 +2391,7 @@
             actions: [
               'Demander à la nouvelle banque sa fiche standardisée d’information, qui liste ses critères d’équivalence.',
               'Faire établir par votre assureur une proposition à ces critères, au nouveau montant et à la nouvelle durée.',
-              'Déposer la demande avant l’émission de l’offre ; la banque doit répondre sous 10 jours ouvrés et motiver un refus.',
+              'Déposer la demande avant l’émission de l’offre ; la banque doit motiver un refus et, si l’offre est déjà émise, répondre sous 10 jours ouvrés avec une offre modifiée.',
             ],
             proof: 'Accord écrit de la nouvelle banque sur la délégation.',
             pitfalls: ['Faire valider la délégation après l’émission de l’offre : l’offre devra être modifiée, ce qui peut retarder la signature.'],
@@ -2618,6 +2644,22 @@
     return `<span class="rm-chip ${cls}">${txt(fmtDate(step.due, { short: true }))} · ${txt(rel)}</span>`;
   }
 
+  /**
+   * Texte saisi (courrier, note) tel que le serveur l'accepte : retire les caractères de contrôle (hors saut de
+   * ligne et tabulation), les marques de sens d'écriture (U+200E, U+200F, U+202A à U+202E, U+2066 à U+2069) et
+   * les demi-paires UTF-16 isolées, que le serveur refuse ; un seul de ces caractères, collé depuis une date
+   * Windows par exemple, faisait échouer tout l'enregistrement de la feuille de route. Limite comptée en
+   * caractères, comme le serveur, sans couper un emoji en deux.
+   */
+  function cleanUserText(raw, max) {
+    const s = String(raw ?? '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, '')
+      .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '');
+    const chars = Array.from(s);
+    return chars.length > max ? chars.slice(0, max).join('') : s;
+  }
+
   /** Nombre de passages encore entre crochets (« [date] », « [montant] € »…) dans un courrier. */
   function placeholderCount(text) {
     return (String(text ?? '').match(/\[[^\]\n]{1,120}\]/g) || []).length;
@@ -2632,6 +2674,7 @@
       const lines = String(l.body).split('\n').length;
       const rows = Math.max(8, Math.min(22, lines + 1));
       const left = placeholderCount(l.body);
+      // Le navigateur ignore le saut de ligne qui suit <textarea> : celui ajouté préserve un saut de ligne initial du texte
       return `
         <section class="rm-letter ${l.edited ? 'is-edited' : ''}" aria-labelledby="${txt(domId)}-title">
           <div class="rm-letter-head">
@@ -2640,7 +2683,8 @@
           </div>
           <p class="rm-letter-meta"><span><strong>À :</strong> ${txt(l.to)}</span><span><strong>Envoi :</strong> ${txt(l.channel)}</span></p>
           <label class="rm-visually-hidden" for="${txt(domId)}">Texte de la demande : ${txt(l.title)}</label>
-          <textarea id="${txt(domId)}" class="rm-letter-text" data-rm-letter="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}" rows="${rows}" maxlength="8000" spellcheck="true">${esc(l.body)}</textarea>
+          <textarea id="${txt(domId)}" class="rm-letter-text" data-rm-letter="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}" rows="${rows}" maxlength="8000" spellcheck="true">
+${esc(l.body)}</textarea>
           <div class="rm-letter-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-rm-letter-copy="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}">Copier le texte</button>
             <button type="button" class="btn btn-secondary btn-sm" data-rm-letter-reset="${txt(step.id)}" data-rm-letter-id="${txt(l.id)}" ${l.edited ? '' : 'disabled'}>Revenir à l’exemple</button>
@@ -2691,7 +2735,8 @@
           ${links ? `<div class="rm-links">${links}</div>` : ''}
           ${renderLetters(step)}
           <label class="rm-note-label">Vos notes
-            <textarea class="rm-note" data-rm-note="${txt(step.id)}" rows="2" maxlength="4000" placeholder="Taux obtenu, contact, date de rendez-vous…">${esc(step.note)}</textarea>
+            <textarea class="rm-note" data-rm-note="${txt(step.id)}" rows="2" maxlength="4000" placeholder="Taux obtenu, contact, date de rendez-vous…">
+${esc(step.note)}</textarea>
           </label>
         </div>
       </article>`;
@@ -2860,6 +2905,7 @@
     summariseBank,
     nbsp,
     placeholderCount,
+    cleanUserText,
     constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
     utils: { addDays, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso },
   };

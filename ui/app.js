@@ -629,7 +629,8 @@
     const cur = steps[stepId] || { done: false, done_at: null, note: '' };
     const letters = { ...(cur.letters || {}) };
     const example = roadmapLetter(stepId, letterId);
-    const value = text == null ? null : String(text).slice(0, 8000);
+    // Nettoyée comme le serveur l'exige : un caractère invisible collé ne bloque plus l'enregistrement
+    const value = text == null ? null : window.MaxenceRoadmap.cleanUserText(text, 8000);
     if (value == null || (example && value === example.example)) delete letters[letterId];
     else letters[letterId] = value;
     steps[stepId] = { ...cur, letters };
@@ -694,7 +695,7 @@
       if (!t.dataset.rmNote) return;
       const steps = roadmapProgress().steps;
       const cur = steps[t.dataset.rmNote] || { done: false, done_at: null };
-      steps[t.dataset.rmNote] = { ...cur, note: t.value.slice(0, 4000) };
+      steps[t.dataset.rmNote] = { ...cur, note: window.MaxenceRoadmap.cleanUserText(t.value, 4000) };
       scheduleRoadmapSave();
     });
 

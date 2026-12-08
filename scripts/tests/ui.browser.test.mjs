@@ -414,7 +414,57 @@ test('feuille de route : chaque demande écrite a sa zone de texte, modifiable, 
   await ctx.close();
 });
 
-test('mode courtier : profil, budgets, feuille de route, banques, crédit et VEFA mis à jour ensemble', { skip: SKIP, timeout: 120000 }, async () => {
+test('demandes écrites : un caractère invisible collé ne bloque plus l’enregistrement, la ligne vide initiale est gardée', { skip: SKIP, timeout: 90000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await page.click('#nav-roadmap');
+  await page.locator('[data-rm-expand="rdv-banque"]').click();
+  const area = page.locator('[data-rm-letter="rdv-banque"][data-rm-letter-id="accord-principe"]');
+  await area.waitFor();
+  const example = await area.inputValue();
+  const putOk = () => page.waitForResponse((r) => r.url().endsWith('/api/roadmap') && r.request().method() === 'PUT');
+
+  // Date copiée depuis Windows : marques de sens d'écriture (U+200E) autour des chiffres
+  let put = putOk();
+  await area.fill('Objet : rendez-vous du ‎12/03/2027‎\nBonjour');
+  let res = await put;
+  assert.equal(res.status(), 200, await res.text());
+  let stored = await (await fetch(`${base}/api/roadmap`)).json();
+  assert.equal(stored.steps['rdv-banque'].letters['accord-principe'], 'Objet : rendez-vous du 12/03/2027\nBonjour');
+  // Les autres changements restent enregistrés
+  put = putOk();
+  await page.locator('[data-rm-toggle="rdv-banque"]').check();
+  assert.equal((await put).status(), 200, 'case cochée enregistrée');
+  // Note de l'étape : même nettoyage
+  put = putOk();
+  await page.locator('[data-rm-note="rdv-banque"]').fill('RDV le ‎12/03');
+  assert.equal((await put).status(), 200);
+
+  // Texte commençant par une ligne vide : restitué tel quel après rechargement
+  put = putOk();
+  await area.fill('\nObjet : ligne vide au début');
+  await put;
+  await page.reload();
+  await page.click('#nav-roadmap');
+  await page.locator('[data-rm-expand="rdv-banque"]').click();
+  assert.equal(await area.inputValue(), '\nObjet : ligne vide au début');
+  assert.equal(await page.inputValue('[data-rm-note="rdv-banque"]'), 'RDV le 12/03');
+
+  // Remise en état pour les tests suivants
+  put = putOk();
+  await page.click('[data-rm-letter-reset="rdv-banque"]');
+  await put;
+  assert.equal(await area.inputValue(), example);
+  put = putOk();
+  await page.locator('[data-rm-note="rdv-banque"]').fill('');
+  await put;
+  put = putOk();
+  await page.locator('[data-rm-toggle="rdv-banque"]').uncheck();
+  await put;
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('mode courtier : profil, budgets, feuille de route, banques, crédit et VEFA mis à jour ensemble',{ skip: SKIP, timeout: 120000 }, async () => {
   const { ctx, page, errors } = await openUi();
   await page.click('#nav-finance');
   await page.locator('#finance-broker-root details.br-guide').waitFor({ state: 'attached' });
