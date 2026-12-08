@@ -658,6 +658,15 @@
     const M = window.MaxenceRoadmap;
     const id = el.dataset.rmFact;
     const key = `${id}|${el.dataset.rmFactStep}`;
+    // Date ou mois à moitié saisi : le navigateur rend une valeur vide, qui ne doit pas effacer l'information enregistrée
+    if ((el.type === 'date' || el.type === 'month') && el.value === '' && el.validity && el.validity.badInput) {
+      const error = el.type === 'date'
+        ? 'Date incomplète : terminez la saisie (jour, mois, année), ou videz entièrement le champ pour effacer l’information.'
+        : 'Mois incomplet : terminez la saisie (mois, année), ou videz entièrement le champ pour effacer l’information.';
+      state.roadmapFactErrors.set(key, { value: '', error, server: false });
+      showFactError(el, error);
+      return;
+    }
     const parsed = M.facts.parseFact(id, el.value);
     if (!parsed.ok) {
       state.roadmapFactErrors.set(key, { value: el.value, error: parsed.error, server: false });
@@ -719,7 +728,8 @@
 
   /** Étape (affichée) où se saisit une information : la première de la piste en cours. */
   function stepOfFact(factId) {
-    const model = state.roadmapModel || buildRoadmapModel();
+    // Modèle recalculé : après un import ou un rechargement, celui de la feuille de route affichée peut être ancien
+    const model = buildRoadmapModel();
     if (!model) return null;
     for (const ph of model.phases) {
       for (const st of ph.steps) if ((st.facts || []).some((f) => f.id === factId)) return st.id;
@@ -3853,7 +3863,8 @@
   function applyProfileLocks(form, locks, profile) {
     if (!form) return;
     const byField = new Map(locks.map((l) => [l.field, l.fact]));
-    const model = window.MaxenceRoadmap ? state.roadmapModel || buildRoadmapModel() : null;
+    // Modèle recalculé sur les données à jour (après un import, celui de la feuille de route affichée est ancien)
+    const model = window.MaxenceRoadmap ? buildRoadmapModel() : null;
     const items = model && model.collected ? model.collected.groups.flatMap((g) => g.items) : [];
     for (const [name, setValue] of Object.entries(LOCKABLE_PROFILE_FIELDS)) {
       const el = form.elements[name];
@@ -3878,8 +3889,9 @@
       label?.classList.add('is-collected');
       const item = items.find((it) => it.id === fact);
       const step = item && item.steps[0];
+      const relay = name === 'insurance_rate_pct' && fact === 'delegation-rate' ? 'Délégation acceptée par écrit, elle remplace l’assurance groupe. ' : '';
       const text = item
-        ? `${item.label} : ${item.display}, noté dans la feuille de route${step ? ` (étape « ${step.title} »)` : ''}. Modifiable seulement là-bas.`
+        ? `${relay}${item.label} : ${item.display}, noté dans la feuille de route${step ? ` (étape « ${step.title} »)` : ''}. Modifiable seulement là-bas.`
         : 'Repris de la feuille de route : modifiable seulement là-bas.';
       if (!note) {
         note = document.createElement('small');

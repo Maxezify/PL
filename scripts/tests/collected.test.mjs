@@ -144,7 +144,7 @@ function jsKind(f) {
 
 test('catalogue : mêmes identifiants, libellés et natures que le serveur (COLLECTED_FACTS)', () => {
   const rust = rustCatalog();
-  assert.equal(rust.length, 52, 'toutes les entrées Rust lues');
+  assert.equal(rust.length, 54, 'toutes les entrées Rust lues');
   assert.deepEqual(
     FACTS.map((f) => ({ id: f.id, label: f.label, ...jsKind(f) })),
     rust,
@@ -368,7 +368,7 @@ test('notes : écarts avec le plan (accord, attestation, prix, Action Logement, 
   assert.match(price, /warn: Au-dessus de votre budget maximal dans l’ancien \(172 000 €/);
   assert.match(price, /warn: Au-dessus du prix attesté par votre banque \(165 000 €\)/);
   const al = R.buildRoadmap(input({ route: 'neuf', facts: { 'al-granted-amount': '25000' } }));
-  assert.match(notesText(al, 'action-logement', 'al-granted-amount'), /warn: Inférieur aux 30 000 € que votre plan prévoit/);
+  assert.match(notesText(al, 'action-logement', 'al-granted-amount'), /info: Vos budgets neuf et BRS reprennent ce montant/);
 });
 
 test('notes : dépôt de garantie de la réservation plafonné (R261-28 CCH), au mois près', () => {
@@ -457,4 +457,154 @@ test('onglet Crédit : une valeur reçue reste visible quand son étape est masq
   assert.match(html, /Étape masquée avec vos réglages actuels/);
   // Les informations attendues d'une étape masquée ne sont pas listées comme « en attente »
   assert.ok(!m.collected.groups.flatMap((g) => g.items).some((it) => it.id === 'broker-orias'));
+});
+
+/* ------------------------------------------------------------------ audit du recueil (v0.10.1) */
+
+test('audit : un point de milliers n’est jamais lu comme une virgule (« 245.000 » ≠ 245 €)', () => {
+  const ok = (id, raw, want) => assert.deepEqual(parseFact(id, raw), { ok: true, value: want }, `${id} « ${raw} »`);
+  ok('purchase-price', '245.000', '245000');
+  ok('purchase-price', '245.500 €', '245500');
+  ok('purchase-price', '1.245.000', '1245000');
+  ok('purchase-price', '245.000,50', '245000.5');
+  ok('purchase-price', '245000.5', '245000.5');
+  ok('purchase-price', '350,50', '350.5');
+  // Trois chiffres après une virgule dans un montant : ambigu (245 500 € ou 245,50 €), refusé
+  for (const raw of ['245,500', '245,000', '12,345 €', '1.5000']) {
+    const r = parseFact('purchase-price', raw);
+    assert.equal(r.ok, false, `« ${raw} » refusé`);
+    assert.match(r.error, /245 000/);
+  }
+  // Les taux gardent leurs trois décimales
+  ok('bank-accord-rate', '3.150', '3.15');
+  ok('bank-accord-rate', '3,125 %', '3.125');
+});
+
+test('audit : délégation acceptée, taux négocié et prêt Action Logement accordé entrent dans les calculs', () => {
+  const locks = (facts) => collectedLocks(facts).profile.map((l) => `${l.field}<-${l.fact}`);
+  assert.deepEqual(locks({ 'bank-accord-insurance': '0.34', 'delegation-rate': '0.1' }), [
+    'insurance_rate_pct<-bank-accord-insurance',
+    'delegation_insurance_rate_pct<-delegation-rate',
+  ]);
+  assert.deepEqual(locks({ 'bank-accord-insurance': '0.34', 'delegation-rate': '0.1', 'delegation-accepted-date': '2027-04-02' }), [
+    'insurance_rate_pct<-delegation-rate',
+    'delegation_insurance_rate_pct<-delegation-rate',
+  ]);
+  assert.deepEqual(locks({ 'bank-accord-rate': '3.2', 'bank-aligned-rate': '3.05' }), ['lbp_nominal_rate_pct<-bank-aligned-rate']);
+  assert.deepEqual(locks({ 'bank-accord-rate': '3.2', 'bank-aligned-rate': '3.05', 'loan-offer-bank': 'reference', 'loan-offer-rate': '2.98' }), [
+    'lbp_nominal_rate_pct<-loan-offer-rate',
+  ]);
+  assert.deepEqual(locks({ 'al-test-result': 'eligible', 'al-granted-amount': '22000' }), [
+    'private_sector_action_logement<-al-test-result',
+    'action_logement_granted_eur<-al-granted-amount',
+  ]);
+  // Notes : ce qui a pris le relais est dit à l'endroit de l'ancienne valeur
+  const m = R.buildRoadmap(input({ facts: { 'bank-accord-rate': '3.2', 'bank-aligned-rate': '3.05', 'bank-accord-insurance': '0.34', 'delegation-rate': '0.1', 'delegation-accepted-date': '2027-04-02' } }));
+  assert.match(notesText(m, 'rdv-banque', 'bank-accord-rate'), /info: .*négociation a pris le relais/);
+  assert.match(notesText(m, 'rdv-banque', 'bank-accord-insurance'), /info: .*assurance déléguée acceptée a pris le relais/);
+  assert.match(notesText(m, 'assurance-delegation', 'delegation-rate'), /lock: .*Assurance groupe CNP/);
+  assert.match(notesText(m, 'banque-negocier', 'bank-aligned-rate'), /ok: 0,15\u00a0point de moins que le taux indicatif/);
+  // Action Logement : montant accordé repris dans les budgets ; contradiction avec le test signalée
+  const al = R.buildRoadmap(input({ facts: { 'al-granted-amount': '20000', 'al-test-result': 'not_eligible' } }));
+  // Le test « Non éligible » masque l'étape : l'information se lit dans le panneau de l'onglet Crédit
+  const alItem = al.collected.groups.flatMap((g) => g.items).find((it) => it.id === 'al-granted-amount');
+  const alTxt = alItem.notes.map((n) => `${n.tone}: ${n.text}`).join('\n');
+  assert.match(alTxt, /warn: .*« Non éligible »/);
+  assert.doesNotMatch(alTxt, /lock:/, 'non retenu dans les budgets : aucun verrou');
+  assert.deepEqual(locks({ 'al-test-result': 'not_eligible', 'al-granted-amount': '20000' }), ['private_sector_action_logement<-al-test-result']);
+  const granted = R.buildRoadmap(input({ facts: { 'al-granted-amount': '20000' } }));
+  assert.match(notesText(granted, 'action-logement', 'al-granted-amount'), /lock: .*Montant du prêt Action Logement retenu dans les budgets/);
+  const unchecked = R.buildRoadmap(input({ facts: { 'al-granted-amount': '20000' } }, { private_sector_action_logement: false }));
+  const unTxt = unchecked.collected.groups.flatMap((g) => g.items).find((it) => it.id === 'al-granted-amount').notes.map((n) => n.text).join(' ');
+  assert.match(unTxt, /case « Salarié privé/);
+});
+
+test('audit : TAEG noté comparé au seuil d’usure des barèmes, selon la durée', () => {
+  const baremes = { usury_under_10y_pct: '4.09', usury_10_to_20y_pct: '4.68', usury_20y_plus_pct: '5.40' };
+  const build = (facts, profile = {}) => R.buildRoadmap({ ...input({ facts }, profile), baremes });
+  assert.match(notesText(build({ 'bank-accord-taeg': '5.5' }), 'rdv-banque', 'bank-accord-taeg'), /warn: Au-dessus du seuil d’usure \(5,40\u00a0% pour un prêt de 20 ans et plus/);
+  assert.match(notesText(build({ 'bank-accord-taeg': '4.2' }), 'rdv-banque', 'bank-accord-taeg'), /ok: Sous le seuil d’usure \(5,40\u00a0%/);
+  // Durée retenue par la banque : 15 ans -> seuil 10 à 20 ans
+  assert.match(notesText(build({ 'bank-accord-taeg': '4.8', 'bank-accord-duration': '15' }), 'rdv-banque', 'bank-accord-taeg'), /warn: .*4,68\u00a0% pour un prêt de 10 à moins de 20 ans/);
+  assert.match(notesText(build({ 'loan-offer-taeg': '5.41' }), 'offre-pret', 'loan-offer-taeg'), /warn: Au-dessus du seuil d’usure/);
+  // Sans barèmes : aucune note inventée
+  assert.equal(notesText(R.buildRoadmap(input({ facts: { 'bank-accord-taeg': '9' } })), 'rdv-banque', 'bank-accord-taeg'), '');
+});
+
+test('audit : rétractation de 10 jours, reportée au premier jour ouvrable (L271-1 CCH)', () => {
+  const note = (iso, route = 'ancien', step = 'conditions-suspensives') => notesText(R.buildRoadmap(input({ route, facts: { 'sru-notice-date': iso } })), step, 'sru-notice-date');
+  // Présentée le mercredi 3 mars 2027 : du 4 au 13 mars (samedi) -> lundi 15 mars
+  assert.match(note('2027-03-03'), /jusqu’au 15 mars 2027 inclus/);
+  // Présentée le 28 avril 2027 : 8 mai (samedi, férié), dimanche 9 -> lundi 10 mai
+  assert.match(note('2027-04-28'), /jusqu’au 10 mai 2027 inclus/);
+  // Présentée le 4 mai 2027 : 14 mai (vendredi) -> pas de report ; Ascension le 6 mai ne compte pas
+  assert.match(note('2027-05-04'), /jusqu’au 14 mai 2027 inclus/);
+  // Présentée le 5 mai 2027 : 15 mai (samedi) -> lundi 17 mai, lundi de Pentecôte férié -> mardi 18 mai
+  assert.match(note('2027-05-05'), /jusqu’au 18 mai 2027 inclus/);
+  assert.match(note('2027-03-03'), /L271-1/);
+  // Contrat de réservation (neuf) : même règle
+  assert.match(note('2027-03-03', 'neuf', 'contrat-reservation'), /jusqu’au 15 mars 2027 inclus/);
+});
+
+test('audit : jours fériés français (Pâques, Ascension, Pentecôte) et jours ouvrés', () => {
+  const { frenchHolidays, subtractWorkingDays } = R.utils;
+  assert.deepEqual(frenchHolidays(2027), ['2027-01-01', '2027-03-29', '2027-05-01', '2027-05-06', '2027-05-08', '2027-05-17', '2027-07-14', '2027-08-15', '2027-11-01', '2027-11-11', '2027-12-25']);
+  assert.ok(frenchHolidays(2026).includes('2026-04-06') && frenchHolidays(2026).includes('2026-05-14') && frenchHolidays(2026).includes('2026-05-25'));
+  // 30 jours ouvrés avant le jeudi 1er juillet 2027 : 22 en juin, 8 en mai (31, 28, 27, 26, 25, 24, 21, 20) -> 20 mai 2027
+  assert.equal(subtractWorkingDays('2027-05-19', 2), '2027-05-14', 'le lundi de Pentecôte (17 mai) ne compte pas');
+  assert.equal(subtractWorkingDays('2027-07-01', 30), '2027-05-20');
+});
+
+test('audit : demande Action Logement au moins 30 jours ouvrés avant l’acte', () => {
+  const late = R.buildRoadmap(input({ facts: { 'al-request-date': '2027-05-25', 'act-date': '2027-07-01' } }));
+  assert.match(notesText(late, 'action-logement', 'al-request-date'), /warn: .*30 jours ouvrés.*20 mai 2027/);
+  const fine = R.buildRoadmap(input({ facts: { 'al-request-date': '2027-05-10', 'act-date': '2027-07-01' } }));
+  assert.match(notesText(fine, 'action-logement', 'al-request-date'), /ok: .*30 jours ouvrés/);
+  // Sans date d'acte : la signature visée en haut de la feuille de route (1er juillet 2027)
+  const target = R.buildRoadmap(input({ facts: { 'al-request-date': '2027-05-25' } }));
+  assert.match(notesText(target, 'action-logement', 'al-request-date'), /signature visée/);
+});
+
+test('audit : caducité à 4 mois « sauf délai plus long convenu », date limite modifiable après un avenant', () => {
+  const m = R.buildRoadmap(input({ route: 'ancien', facts: { 'loan-offer-accepted-date': '2027-04-12', 'precontract-date': '2027-02-01', 'loan-condition-deadline': '2027-04-01' } }));
+  assert.match(notesText(m, 'offre-pret', 'loan-offer-accepted-date'), /sauf délai plus long convenu par écrit avec la banque/);
+  // La date limite de la condition se corrige aussi à l'étape de l'offre (avenant de prolongation)
+  assert.ok(factOf(m, 'offre-pret', 'loan-condition-deadline'), 'champ présent à l’étape de l’offre');
+  assert.ok(factOf(m, 'conditions-suspensives', 'loan-condition-deadline'));
+});
+
+test('audit : ordre complet des verrous avec les informations qui prennent le relais (miroir du test Rust)', () => {
+  // Même jeu que every_lock_in_order_with_the_relaying_facts (crates/domain/src/lib.rs)
+  const locks = collectedLocks({
+    'bank-accord-rate': '3.2',
+    'bank-aligned-rate': '3.05',
+    'loan-offer-bank': 'reference',
+    'loan-offer-rate': '2.98',
+    'bank-accord-insurance': '0.34',
+    'delegation-rate': '0.1',
+    'delegation-accepted-date': '2027-04-02',
+    'bank-accord-dossier-fees': '500',
+    'bank-accord-guarantee': 'credit_logement_initio',
+    'al-test-result': 'eligible',
+    'al-granted-amount': '22000',
+    'broker-mandate-fees': '1800',
+  });
+  assert.deepEqual(locks.profile.map((l) => `${l.field}<-${l.fact}`), [
+    'lbp_nominal_rate_pct<-loan-offer-rate',
+    'insurance_rate_pct<-delegation-rate',
+    'lbp_dossier_fees<-bank-accord-dossier-fees',
+    'lbp_dossier_fees_negotiated<-bank-accord-dossier-fees',
+    'guarantee_type<-bank-accord-guarantee',
+    'private_sector_action_logement<-al-test-result',
+    'action_logement_granted_eur<-al-granted-amount',
+    'broker_fees_eur<-broker-mandate-fees',
+    'broker_fees_negotiated<-broker-mandate-fees',
+    'delegation_insurance_rate_pct<-delegation-rate',
+  ]);
+  // Chaque champ verrouillé a un libellé lisible
+  for (const l of locks.profile) assert.ok(LOCKED_FIELD_LABELS[l.field], l.field);
+  // Le taux négocié, recouvert par l'offre, le dit
+  const m = R.buildRoadmap(input({ facts: { 'bank-accord-rate': '3.2', 'bank-aligned-rate': '3.05', 'loan-offer-bank': 'reference', 'loan-offer-rate': '2.98' } }));
+  assert.match(notesText(m, 'banque-negocier', 'bank-aligned-rate'), /info: Le taux de l’offre de prêt de votre banque de référence a pris le relais/);
+  assert.doesNotMatch(notesText(m, 'banque-negocier', 'bank-aligned-rate'), /lock:/);
 });

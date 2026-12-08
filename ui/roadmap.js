@@ -137,7 +137,7 @@
    * plan que la valeur remplace et verrouille (le serveur applique ces règles, voir `apply_to_profile`).
    */
   const FACT_GROUPS = [
-    { id: 'banque', title: 'Votre banque : accord de principe et attestation' },
+    { id: 'banque', title: 'Votre banque : accord de principe, attestation et négociation' },
     { id: 'action-logement', title: 'Action Logement' },
     { id: 'courtier', title: 'Courtier' },
     { id: 'bien', title: 'Le bien et l’offre d’achat' },
@@ -169,6 +169,7 @@
     { id: 'bank-accord-guarantee', label: 'Garantie proposée', kind: 'Choice', choices: GUARANTEE_CHOICES, group: 'banque', steps: ['rdv-banque'], locks: ['guarantee_type'] },
     { id: 'bank-attestation-date', label: 'Date de l’attestation de financement', kind: 'Date', group: 'banque', steps: ['attestation-financement'] },
     { id: 'bank-attestation-amount', label: 'Prix d’achat attesté', ...AMOUNT, group: 'banque', steps: ['attestation-financement'] },
+    { id: 'bank-aligned-rate', label: 'Taux nominal obtenu après négociation, hors assurance', ...RATE, group: 'banque', steps: ['banque-negocier'], locks: ['lbp_nominal_rate_pct'] },
     {
       id: 'al-test-result',
       label: 'Résultat du test d’éligibilité',
@@ -182,7 +183,7 @@
       locks: ['private_sector_action_logement'],
     },
     { id: 'al-request-date', label: 'Dépôt de la demande en ligne', kind: 'Date', group: 'action-logement', steps: ['action-logement'] },
-    { id: 'al-granted-amount', label: 'Montant accordé par Action Logement', ...AMOUNT, group: 'action-logement', steps: ['action-logement'] },
+    { id: 'al-granted-amount', label: 'Montant accordé par Action Logement', ...AMOUNT, group: 'action-logement', steps: ['action-logement'], locks: ['action_logement_granted_eur'] },
     { id: 'al-granted-date', label: 'Date de l’accord écrit d’Action Logement', kind: 'Date', group: 'action-logement', steps: ['action-logement'] },
     { id: 'broker-name', label: 'Courtier retenu (nom, société)', kind: 'Text', maxChars: 120, group: 'courtier', steps: ['courtier-orias'] },
     { id: 'broker-orias', label: 'Numéro d’immatriculation ORIAS', kind: 'Orias', group: 'courtier', steps: ['courtier-orias'] },
@@ -214,13 +215,21 @@
     { id: 'notary-name', label: 'Votre notaire (nom, étude, ville)', kind: 'Text', maxChars: 160, group: 'avant-contrat', steps: ['notaire'] },
     { id: 'precontract-date', label: 'Signature du compromis ou de la promesse', kind: 'Date', group: 'avant-contrat', steps: ['conditions-suspensives'] },
     { id: 'reservation-date', label: 'Signature du contrat de réservation', kind: 'Date', group: 'avant-contrat', steps: ['contrat-reservation'], locks: ['reservation_month'] },
-    { id: 'loan-condition-deadline', label: 'Date limite pour obtenir l’offre de prêt', kind: 'Date', group: 'avant-contrat', steps: ['conditions-suspensives', 'contrat-reservation'] },
+    {
+      id: 'sru-notice-date',
+      label: 'Notification de l’avant-contrat : première présentation de la lettre (ou remise en main propre)',
+      kind: 'Date',
+      group: 'avant-contrat',
+      steps: ['conditions-suspensives', 'contrat-reservation'],
+    },
+    // Aussi à l'étape de l'offre : un avenant de prolongation y change la date limite
+    { id: 'loan-condition-deadline', label: 'Date limite pour obtenir l’offre de prêt', kind: 'Date', group: 'avant-contrat', steps: ['conditions-suspensives', 'contrat-reservation', 'offre-pret'] },
     { id: 'loan-condition-amount', label: 'Montant maximal des prêts écrit dans la clause', ...AMOUNT, group: 'avant-contrat', steps: ['conditions-suspensives', 'contrat-reservation'] },
     { id: 'loan-condition-rate', label: 'Taux nominal maximal écrit dans la clause', ...RATE, group: 'avant-contrat', steps: ['conditions-suspensives', 'contrat-reservation'] },
     { id: 'deposit-amount', label: 'Dépôt de garantie versé', ...AMOUNT, group: 'avant-contrat', steps: ['conditions-suspensives', 'contrat-reservation'] },
     { id: 'loan-request-date', label: 'Dépôt des demandes de prêt', kind: 'Date', group: 'financement', steps: ['dossier-pret'] },
     { id: 'delegation-insurer', label: 'Assureur retenu pour la délégation', kind: 'Text', maxChars: 120, group: 'financement', steps: ['assurance-delegation'] },
-    { id: 'delegation-rate', label: 'Taux annuel de l’assurance déléguée', ...INSURANCE, group: 'financement', steps: ['assurance-delegation'], locks: ['delegation_insurance_rate_pct'] },
+    { id: 'delegation-rate', label: 'Taux annuel de l’assurance déléguée', ...INSURANCE, group: 'financement', steps: ['assurance-delegation'], locks: ['delegation_insurance_rate_pct', 'insurance_rate_pct'] },
     { id: 'delegation-accepted-date', label: 'Acceptation écrite de la délégation par la banque', kind: 'Date', group: 'financement', steps: ['assurance-delegation'] },
     {
       id: 'loan-offer-bank',
@@ -244,6 +253,12 @@
     { id: 'completion-date', label: 'Achèvement des travaux', kind: 'Date', group: 'apres', steps: ['taxe-fonciere-h1'] },
   ];
   const FACT_BY_ID = Object.fromEntries(FACTS.map((f) => [f.id, f]));
+  /** Information plus récente qui prend le relais d'une autre dans l'onglet Crédit (taux, assurance). */
+  const RELAYS = {
+    'loan-offer-rate': 'Le taux de l’offre de prêt de votre banque de référence',
+    'bank-aligned-rate': 'Le taux obtenu après négociation',
+    'delegation-rate': 'L’assurance déléguée acceptée',
+  };
   /** Libellés des champs que les informations recueillies remplacent, tels qu'affichés dans l'onglet Crédit. */
   const LOCKED_FIELD_LABELS = {
     lbp_nominal_rate_pct: 'Taux nominal LBP',
@@ -253,6 +268,7 @@
     lbp_dossier_fees_negotiated: 'J’ai un montant écrit de frais de dossier',
     guarantee_type: 'Garantie',
     private_sector_action_logement: 'Salarié privé (entreprise ≥ 10 salariés)',
+    action_logement_granted_eur: 'Montant du prêt Action Logement retenu dans les budgets',
     broker_fees_eur: 'Honoraires de votre mandat',
     broker_fees_negotiated: 'J’ai le montant écrit de mon mandat',
     price: 'Prix TTC (simulateur Achat sur plan)',
@@ -262,14 +278,21 @@
     delivery_month: 'Livraison prévue au contrat (simulateur Achat sur plan)',
   };
 
-  /** Nombre saisi à la française (« 245 000,50 € », « 3,15 % ») ramené à la forme canonique « 245000.5 », sans passer par un flottant. */
-  function canonicalNumber(raw, maxScale) {
-    const s = String(raw ?? '')
-      .replace(/[\s  ]/g, '')
-      .replace(/(€|%|eur(os?)?|ans?)$/i, '')
-      .replace(',', '.');
+  /**
+   * Nombre saisi à la française (« 245 000,50 € », « 3,15 % ») ramené à la forme canonique « 245000.5 », sans passer
+   * par un flottant. Pour un montant (`amount`), un point suivi de groupes de trois chiffres sépare les milliers
+   * (« 245.000 » = 245 000 €) et plus de `maxScale` décimales est refusé tel quel : « 245,500 » peut se lire
+   * 245 500 € ou 245,50 €, on ne devine pas.
+   */
+  function canonicalNumber(raw, maxScale, amount = false) {
+    let s = String(raw ?? '')
+      .replace(/[\s\u00a0\u202f]/g, '')
+      .replace(/(€|%|eur(os?)?|ans?)$/i, '');
+    if (amount && /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) s = s.replace(/\./g, '');
+    s = s.replace(',', '.');
     const m = /^(\d{1,10})(?:\.(\d+))?$/.exec(s);
     if (!m) return null;
+    if (amount && (m[2] || '').length > maxScale) return null;
     const frac = (m[2] || '').replace(/0+$/, '');
     if (frac.length > maxScale) return null;
     const int = m[1].replace(/^0+(?=\d)/, '');
@@ -303,8 +326,13 @@
         return { ok: true, value: ym };
       }
       case 'Amount': {
-        const v = canonicalNumber(text, 2);
-        if (v == null) return fail('Montant attendu en euros, centimes compris au plus (exemple : 245 000 ou 350,50).');
+        const v = canonicalNumber(text, 2, true);
+        if (v == null) {
+          if (/^[\d\s\u00a0\u202f]+[.,]\d{3,}\s*(€|eur(os?)?)?$/i.test(text)) {
+            return fail('Montant ambigu : écrivez 245 000 (ou 245.000) pour deux cent quarante-cinq mille euros, 245,50 pour des centimes.');
+          }
+          return fail('Montant attendu en euros, centimes compris au plus (exemple : 245 000 ou 350,50).');
+        }
         if (Number(v) < f.min || Number(v) > f.max) return fail(`Montant attendu entre ${fmtEur(f.min)} et ${fmtEur(f.max)}.`);
         return { ok: true, value: v };
       }
@@ -387,6 +415,69 @@
     return isoDate(d);
   }
 
+  /** Dimanche de Pâques (calendrier grégorien, algorithme de Meeus) au format « AAAA-MM-JJ ». */
+  function easterSunday(year) {
+    const a = year % 19;
+    const b = Math.floor(year / 100);
+    const cc = year % 100;
+    const d = Math.floor(b / 4);
+    const e = b % 4;
+    const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(cc / 4);
+    const k = cc % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  /** Les 11 jours fériés nationaux (article L3133-1 du Code du travail ; hors jours propres à l'Alsace-Moselle), triés. */
+  function frenchHolidays(year) {
+    const easter = easterSunday(year);
+    return [
+      `${year}-01-01`, addDays(easter, 1), `${year}-05-01`, `${year}-05-08`, addDays(easter, 39), addDays(easter, 50),
+      `${year}-07-14`, `${year}-08-15`, `${year}-11-01`, `${year}-11-11`, `${year}-12-25`,
+    ].sort();
+  }
+
+  /** Jour ouvré : du lundi au vendredi, hors jour férié. */
+  function isWorkingDay(iso) {
+    const wd = parseIso(iso).getDay();
+    return wd !== 0 && wd !== 6 && !frenchHolidays(Number(iso.slice(0, 4))).includes(iso);
+  }
+
+  /** Délai qui expire un samedi, un dimanche ou un jour férié : prorogé au premier jour ouvrable suivant (article 642 du Code de procédure civile). */
+  function extendToWorkingDay(iso) {
+    let d = iso;
+    while (!isWorkingDay(d)) d = addDays(d, 1);
+    return d;
+  }
+
+  /** Date située `n` jours ouvrés avant `iso` (le jour même exclu). */
+  function subtractWorkingDays(iso, n) {
+    let d = iso;
+    for (let left = n; left > 0; ) {
+      d = addDays(d, -1);
+      if (isWorkingDay(d)) left -= 1;
+    }
+    return d;
+  }
+
+  /** Seuils d'usure des barèmes affichés (`null` si les barèmes ne sont pas chargés) ; mêmes tranches que le moteur. */
+  function usuryRule(baremes) {
+    const b = baremes || {};
+    const vals = [b.usury_under_10y_pct, b.usury_10_to_20y_pct, b.usury_20y_plus_pct].map((x) => (x == null || x === '' ? NaN : Number(x)));
+    if (!vals.every((x) => Number.isFinite(x) && x > 0)) return null;
+    return (years) => (years < 10
+      ? { cap: vals[0], band: 'moins de 10 ans' }
+      : years < 20
+        ? { cap: vals[1], band: '10 à moins de 20 ans' }
+        : { cap: vals[2], band: '20 ans et plus' });
+  }
+
   /** Informations enregistrées, réduites aux identifiants connus (une sauvegarde plus récente peut en contenir d'autres). */
   function knownFacts(raw) {
     const out = {};
@@ -407,13 +498,18 @@
     const vefa = [];
     const has = (id) => id in facts;
     if (facts['loan-offer-bank'] === 'reference' && has('loan-offer-rate')) profile.push({ field: 'lbp_nominal_rate_pct', fact: 'loan-offer-rate' });
+    else if (has('bank-aligned-rate')) profile.push({ field: 'lbp_nominal_rate_pct', fact: 'bank-aligned-rate' });
     else if (has('bank-accord-rate')) profile.push({ field: 'lbp_nominal_rate_pct', fact: 'bank-accord-rate' });
-    if (has('bank-accord-insurance')) profile.push({ field: 'insurance_rate_pct', fact: 'bank-accord-insurance' });
+    // Délégation acceptée par écrit : c'est elle que vous paierez, elle remplace l'assurance groupe dans tous les calculs
+    if (has('delegation-accepted-date') && has('delegation-rate')) profile.push({ field: 'insurance_rate_pct', fact: 'delegation-rate' });
+    else if (has('bank-accord-insurance')) profile.push({ field: 'insurance_rate_pct', fact: 'bank-accord-insurance' });
     if (has('bank-accord-dossier-fees')) {
       profile.push({ field: 'lbp_dossier_fees', fact: 'bank-accord-dossier-fees' }, { field: 'lbp_dossier_fees_negotiated', fact: 'bank-accord-dossier-fees' });
     }
     if (GUARANTEE_CHOICES.some((g) => g.value === facts['bank-accord-guarantee'])) profile.push({ field: 'guarantee_type', fact: 'bank-accord-guarantee' });
     if (has('al-test-result')) profile.push({ field: 'private_sector_action_logement', fact: 'al-test-result' });
+    // Test noté « Non éligible » : le montant accordé n'entre pas dans les budgets (contradiction signalée)
+    if (has('al-granted-amount') && facts['al-test-result'] !== 'not_eligible') profile.push({ field: 'action_logement_granted_eur', fact: 'al-granted-amount' });
     if (has('broker-mandate-fees')) {
       profile.push({ field: 'broker_fees_eur', fact: 'broker-mandate-fees' }, { field: 'broker_fees_negotiated', fact: 'broker-mandate-fees' });
     }
@@ -454,7 +550,36 @@
       return d > 1 ? `dans ${d} jours` : d === 1 ? 'demain' : d === 0 ? 'aujourd’hui' : `il y a ${-d} jour${d < -1 ? 's' : ''}`;
     };
     const refName = c.bank.referenceName;
+    // TAEG noté : un prêt dont le TAEG dépasse le seuil d'usure de sa durée ne peut pas être consenti
+    const usuryNote = (years) => {
+      if (!c.usury) return;
+      const { cap, band } = c.usury(years);
+      const law = 'article L314-6 du Code de la consommation';
+      if (Number(v) > cap) {
+        add('warn', `Au-dessus du seuil d’usure (${fmtPct(cap)} pour un prêt de ${band}, barèmes de l’application) : un prêt à ce TAEG ne peut pas être consenti (${law}). Demandez à la banque ce qui le fait monter (assurance, garantie, frais) ; une délégation d’assurance moins chère le fait baisser. Vérifiez le seuil du trimestre sur le site de la Banque de France.`);
+      } else {
+        add('ok', `Sous le seuil d’usure (${fmtPct(cap)} pour un prêt de ${band}, barèmes de l’application) : marge de ${fmtPts(cap - Number(v))}.`);
+      }
+    };
     switch (id) {
+      case 'bank-accord-taeg':
+        usuryNote(n('bank-accord-duration') ?? c.years);
+        break;
+      case 'loan-offer-taeg':
+        usuryNote(c.years);
+        break;
+      case 'bank-aligned-rate': {
+        const accord = n('bank-accord-rate');
+        if (accord != null) {
+          if (Number(v) < accord) add('ok', `${fmtPts(accord - Number(v))} de moins que le taux indicatif de l’accord de principe (${fmtPct(accord)}).`);
+          else add('info', `Pas plus bas que le taux indicatif de l’accord de principe (${fmtPct(accord)}) : comparez les autres gestes obtenus (frais, assurance, indemnités) dans l’onglet Banques.`);
+        }
+        if (c.bank.breakEven != null) {
+          if (Number(v) <= c.bank.breakEven) add('ok', `Atteint le taux qui égale la meilleure offre concurrente (${fmtPct(c.bank.breakEven)} au plus) : rester chez ${refName} ne vous coûte rien de plus.`);
+          else add('info', `Au-dessus des ${fmtPct(c.bank.breakEven)} qui égaleraient la meilleure offre concurrente : voyez dans l’onglet Banques si changer de banque vaut la peine.`);
+        }
+        break;
+      }
       case 'bank-accord-amount':
         if (c.R.eligible && c.R.borrowed > 0) {
           const gap = Number(v) - c.R.borrowed;
@@ -481,10 +606,21 @@
         else add('info', `Valable aux yeux d’un vendeur jusqu’au ${fmtDate(end)} (3 mois, ${left(end)}) : faites-la renouveler après cette date.`);
         break;
       }
-      case 'al-granted-amount': {
-        const plan = Math.max(c.R.actionLogement, c.P ? c.P.actionLogement : 0);
-        if (plan > 0 && Number(v) < plan) add('warn', `Inférieur aux ${fmtEur(plan)} que votre plan prévoit : la différence est à reporter sur le prêt principal ; prévenez votre banque.`);
-        else if (plan > 0) add('ok', `Conforme aux ${fmtEur(plan)} que votre plan prévoit.`);
+      case 'al-granted-amount':
+        if (facts['al-test-result'] === 'not_eligible') {
+          add('warn', 'Vous avez noté « Non éligible » au test d’éligibilité : tant que ce résultat reste noté, aucun prêt Action Logement n’entre dans vos budgets. Corrigez l’une des deux informations.');
+        } else if (c.profile.private_sector_action_logement === false) {
+          add('warn', 'La case « Salarié privé (entreprise ≥ 10 salariés) » est décochée dans l’onglet Crédit : aucun prêt Action Logement n’entre dans vos budgets. Cochez-la si l’accord écrit est bien le vôtre.');
+        } else {
+          add('info', 'Vos budgets neuf et BRS reprennent ce montant à la place de l’estimation du barème : la différence se reporte sur le prêt principal. Transmettez l’accord écrit à votre banque.');
+        }
+        break;
+      case 'al-request-date': {
+        const act = facts['act-date'] || c.target;
+        const latest = subtractWorkingDays(act, 30);
+        const of = facts['act-date'] ? `l’acte fixé au ${fmtDate(act)}` : `la signature visée en haut de la feuille de route (${fmtDate(act)})`;
+        if (v > latest) add('warn', `Moins de 30 jours ouvrés avant ${of} : Action Logement demande le dossier complet au moins 30 jours ouvrés avant l’acte, soit au plus tard le ${fmtDate(latest)}. Signalez-le tout de suite à votre conseiller Action Logement et au notaire.`);
+        else add('ok', `Au moins 30 jours ouvrés avant ${of} (dossier complet attendu au plus tard le ${fmtDate(latest)}).`);
         break;
       }
       case 'broker-mandate-end': {
@@ -543,6 +679,17 @@
         }
         break;
       }
+      case 'sru-notice-date': {
+        const signed = facts['precontract-date'] || facts['reservation-date'];
+        if (signed && v < signed) add('warn', `Avant la signature de l’avant-contrat (${fmtDate(signed)}) : la notification suit toujours la signature, vérifiez la date.`);
+        const raw = addDays(v, 10);
+        const end = extendToWorkingDay(raw);
+        const moved = end !== raw ? ` ; le ${fmtDate(raw)} tombant un samedi, un dimanche ou un jour férié, le délai court jusqu’au jour ouvrable suivant` : '';
+        const law = `10 jours à compter du lendemain de la première présentation, article L271-1 du Code de la construction et de l’habitation${moved}`;
+        if (end < c.today) add('info', `Délai de rétractation terminé le ${fmtDate(end)} (${law}).`);
+        else add('info', `Rétractation possible jusqu’au ${fmtDate(end)} inclus, ${left(end)} (${law}). Pour vous rétracter : lettre recommandée avec accusé de réception, envoyée au plus tard ce jour-là.`);
+        break;
+      }
       case 'loan-condition-deadline': {
         const signed = facts['precontract-date'] || facts['reservation-date'];
         if (signed && v < addMonths(signed, 1)) {
@@ -574,8 +721,8 @@
           add('warn', `Avant le 11e jour suivant la réception (${fmtDate(received)}) : cette acceptation n’est pas valable. Renvoyez-la à partir du ${fmtDate(addDays(received, 11))}.`);
         }
         const lapse = addMonths(v, 4);
-        if (facts['act-date'] && facts['act-date'] > lapse) add('warn', `L’acte (${fmtDate(facts['act-date'])}) est fixé plus de 4 mois après l’acceptation : l’offre devient caduque le ${fmtDate(lapse)} (article L313-36 du Code de la consommation). Avancez l’acte ou demandez une nouvelle offre.`);
-        else add('info', `L’acte de vente doit être signé au plus tard le ${fmtDate(lapse)} (4 mois après l’acceptation, article L313-36 du Code de la consommation), sinon l’offre devient caduque.`);
+        if (facts['act-date'] && facts['act-date'] > lapse) add('warn', `L’acte (${fmtDate(facts['act-date'])}) est fixé plus de 4 mois après l’acceptation : l’offre devient caduque le ${fmtDate(lapse)} (article L313-36 du Code de la consommation), sauf délai plus long convenu par écrit avec la banque. Avancez l’acte, ou faites prolonger l’offre par écrit avant cette date.`);
+        else add('info', `L’acte de vente doit être signé au plus tard le ${fmtDate(lapse)} (4 mois après l’acceptation, article L313-36 du Code de la consommation), sauf délai plus long convenu par écrit avec la banque ; sinon l’offre devient caduque.`);
         break;
       }
       case 'loan-offer-amount': {
@@ -590,6 +737,9 @@
         else if (!facts['loan-offer-bank']) add('info', `Indiquez la banque qui émet l’offre : si c’est ${refName}, ce taux remplacera celui de l’onglet Crédit.`);
         break;
       }
+      case 'delegation-rate':
+        if (!facts['delegation-accepted-date']) add('info', 'Une fois la délégation acceptée par écrit (date ci-dessous), ce taux remplacera aussi l’Assurance groupe CNP dans tous les calculs : mensualité, endettement, TAEG.');
+        break;
       case 'delegation-accepted-date': {
         const offer = facts['loan-offer-received-date'];
         if (offer && v > offer) add('info', 'Acceptée après l’émission de l’offre de prêt : la banque doit vous adresser, dans les 10 jours ouvrés, une offre modifiée qui intègre cette assurance (article L313-31 du Code de la consommation). Contrôlez-la avant d’accepter.');
@@ -619,11 +769,11 @@
     if (f.locks && locks) {
       const all = [...locks.profile, ...locks.vefa];
       const mine = all.filter((l) => l.fact === id).map((l) => LOCKED_FIELD_LABELS[l.field]);
+      const relay = id === 'loan-offer-rate' ? null : all.find((l) => f.locks.includes(l.field) && l.fact !== id && RELAYS[l.fact]);
       if (mine.length) {
         add('lock', `Remplace votre hypothèse, désormais en lecture seule : ${mine.join(' ; ')}.`);
-      } else if (id === 'bank-accord-rate' && all.some((l) => l.fact === 'loan-offer-rate')) {
-        add('info', 'Le taux de l’offre de prêt de votre banque de référence a pris le relais dans l’onglet Crédit.');
       }
+      if (relay) add('info', `${RELAYS[relay.fact]} a pris le relais dans l’onglet Crédit (${LOCKED_FIELD_LABELS[relay.field]}).`);
     }
     return notes;
   }
@@ -933,7 +1083,7 @@
       today, start, target, routes, R, P, picked, profile, apport, cushion, savings, rent, rate, years, mainLoan,
       saving10bp, insuranceSaving, housingNow, housingAfter, offerYear, loanOfferIssued, primaryStations,
       backupStations, m15Stations, visited, favourites, bankDocs, bankDocsDone, listings, bank, usesPtz,
-      useBroker, brokerFee, brokerBreakEven, brokerFeeRule: brokerFeeRule(input.baremes),
+      useBroker, brokerFee, brokerBreakEven, brokerFeeRule: brokerFeeRule(input.baremes), usury: usuryRule(input.baremes),
     };
 
     const phases = buildPhases(ctx).map((ph) => ({
@@ -3313,6 +3463,14 @@ ${esc(l.body)}</textarea>
    * « Informations reçues » d'une étape, juste après ses courriers : ce que la réponse vous apprend. Chaque valeur
    * est reprise en lecture seule dans l'onglet Crédit ; celles qui remplacent une hypothèse y verrouillent le champ.
    */
+  /** Effet d'une information encore vide, quand il dépend d'une autre réponse. */
+  const FACT_HINTS = {
+    'loan-offer-rate': 'Si l’offre vient de votre banque de référence, remplacera dans l’onglet Crédit : Taux nominal LBP.',
+    'bank-aligned-rate': 'Remplacera dans l’onglet Crédit : Taux nominal LBP (jusqu’à l’offre de prêt de votre banque de référence).',
+    'delegation-rate': 'Remplacera dans l’onglet Crédit : Délégation Loi Lemoine ; et Assurance groupe CNP, une fois la délégation acceptée par écrit.',
+    'al-granted-amount': 'Remplacera dans vos budgets neuf et BRS l’estimation du prêt Action Logement.',
+  };
+
   function renderFacts(step) {
     const facts = step.facts || [];
     if (!facts.length) return '';
@@ -3325,9 +3483,8 @@ ${esc(l.body)}</textarea>
       const locked = f.notes.some((n) => n.tone === 'lock');
       let hint;
       if (f.value == null) {
-        hint = replaces.length
-          ? `${f.id === 'loan-offer-rate' ? 'Si l’offre vient de votre banque de référence, remplacera' : 'Remplacera'} dans l’onglet Crédit : ${replaces.join(' ; ')}.`
-          : 'Sera reprise dans l’onglet Crédit, en lecture seule.';
+        hint = FACT_HINTS[f.id]
+          || (replaces.length ? `Remplacera dans l’onglet Crédit : ${replaces.join(' ; ')}.` : 'Sera reprise dans l’onglet Crédit, en lecture seule.');
       } else {
         hint = locked ? '' : 'Reprise dans l’onglet Crédit, en lecture seule.';
       }
@@ -3381,7 +3538,7 @@ ${esc(l.body)}</textarea>
             const warn = it.notes.filter((n) => n.tone === 'warn');
             const warnHtml = warn.length ? `<ul class="cf-warn">${warn.map((n) => `<li>${txt(n.text)}</li>`).join('')}</ul>` : '';
             if (it.value != null) {
-              const where = st ? `<small class="cf-where">Saisie à l’étape ${txt(factStepLine(st))}.</small>` : '<small class="cf-where">Étape masquée avec vos réglages actuels (piste, mode courtier ou Action Logement) : la valeur reste appliquée. Réaffichez l’étape pour la modifier ou l’effacer.</small>';
+              const where = st ? `<small class="cf-where">Saisie à l’étape ${txt(factStepLine(st))}.</small>` : `<small class="cf-where">Étape masquée avec vos réglages actuels (piste, mode courtier ou Action Logement) : la valeur reste ${it.replaces.length ? 'appliquée' : 'notée'}. Réaffichez l’étape pour la modifier ou l’effacer.</small>`;
               return `<div class="cf-row is-received">
                 <dt>${txt(it.label)}</dt>
                 <dd><strong class="cf-value">${txt(it.display)}</strong>${replaces}${warnHtml}${where}${go}</dd>
@@ -3621,7 +3778,7 @@ ${esc(step.note)}</textarea>
     renderCollectedPanelHtml,
     facts: { FACTS, FACT_GROUPS, LOCKED_FIELD_LABELS, parseFact, formatFact, factNotes, collectedLocks, knownFacts },
     constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, BROKER_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
-    utils: { addDays, addMonths, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso },
+    utils: { addDays, addMonths, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso, frenchHolidays, subtractWorkingDays, extendToWorkingDay },
   };
   root.MaxenceRoadmap = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

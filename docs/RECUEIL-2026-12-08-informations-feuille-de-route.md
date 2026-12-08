@@ -1,6 +1,6 @@
-# Recueil des informations dans la feuille de route (v0.10.0)
+# Recueil des informations dans la feuille de route (v0.10.1)
 
-Date : 08/12/2026.
+Date : 08/12/2026. Mise à jour v0.10.1 après l’audit du recueil ([AUDIT-2026-12-08-recueil.md](AUDIT-2026-12-08-recueil.md)).
 
 ## Le principe
 
@@ -19,7 +19,7 @@ Le serveur applique les mêmes règles : un champ verrouillé ne peut pas être 
 
 ## Où se saisit chaque information
 
-### Votre banque : accord de principe et attestation
+### Votre banque : accord de principe, attestation et négociation
 
 | Information | Saisie à l’étape | Remplace dans l’onglet Crédit |
 |---|---|---|
@@ -34,6 +34,7 @@ Le serveur applique les mêmes règles : un champ verrouillé ne peut pas être 
 | Garantie proposée | « Rendez-vous La Banque Postale : accord de principe écrit » | Garantie |
 | Date de l’attestation de financement | « Obtenir une attestation de financement » | — |
 | Prix d’achat attesté | « Obtenir une attestation de financement » | — |
+| Taux nominal obtenu après négociation, hors assurance | « Faire s’aligner La Banque Postale avec l’offre écrite » | Taux nominal LBP (jusqu’à l’offre de prêt de votre banque de référence) |
 
 ### Action Logement
 
@@ -41,7 +42,7 @@ Le serveur applique les mêmes règles : un champ verrouillé ne peut pas être 
 |---|---|---|
 | Résultat du test d’éligibilité | « Vérifier votre droit au prêt Action Logement avant de compter dessus » | Salarié privé (entreprise ≥ 10 salariés) |
 | Dépôt de la demande en ligne | « Déposer la demande de prêt Action Logement avec l’avant-contrat » | — |
-| Montant accordé par Action Logement | « Déposer la demande de prêt Action Logement avec l’avant-contrat » | — |
+| Montant accordé par Action Logement | « Déposer la demande de prêt Action Logement avec l’avant-contrat » | Montant du prêt Action Logement retenu dans les budgets (pistes neuf et BRS ; rien si le test noté dit « Non éligible ») |
 | Date de l’accord écrit d’Action Logement | « Déposer la demande de prêt Action Logement avec l’avant-contrat » | — |
 
 ### Courtier
@@ -77,7 +78,8 @@ Le serveur applique les mêmes règles : un champ verrouillé ne peut pas être 
 | Votre notaire (nom, étude, ville) | « Choisir votre propre notaire » | — |
 | Signature du compromis ou de la promesse | « Verrouiller les conditions suspensives » | — |
 | Signature du contrat de réservation | « Contrat de réservation : les contrôles du neuf et du BRS » | Contrat de réservation (simulateur Achat sur plan) |
-| Date limite pour obtenir l’offre de prêt | « Verrouiller les conditions suspensives » ou « Contrat de réservation : les contrôles du neuf et du BRS » | — |
+| Notification de l’avant-contrat : première présentation de la lettre (ou remise en main propre) | « Verrouiller les conditions suspensives » ou « Contrat de réservation : les contrôles du neuf et du BRS » | — |
+| Date limite pour obtenir l’offre de prêt | « Verrouiller les conditions suspensives », « Contrat de réservation : les contrôles du neuf et du BRS » ou « Contrôler l’offre de prêt ligne par ligne » (avenant de prolongation) | — |
 | Montant maximal des prêts écrit dans la clause | « Verrouiller les conditions suspensives » ou « Contrat de réservation : les contrôles du neuf et du BRS » | — |
 | Taux nominal maximal écrit dans la clause | « Verrouiller les conditions suspensives » ou « Contrat de réservation : les contrôles du neuf et du BRS » | — |
 | Dépôt de garantie versé | « Verrouiller les conditions suspensives » ou « Contrat de réservation : les contrôles du neuf et du BRS » | — |
@@ -88,7 +90,7 @@ Le serveur applique les mêmes règles : un champ verrouillé ne peut pas être 
 |---|---|---|
 | Dépôt des demandes de prêt | « Déposer les demandes de prêt avec l’avant-contrat, vite et avec preuve » | — |
 | Assureur retenu pour la délégation | « Faire valider une assurance emprunteur déléguée avant l’offre » | — |
-| Taux annuel de l’assurance déléguée | « Faire valider une assurance emprunteur déléguée avant l’offre » | Délégation Loi Lemoine |
+| Taux annuel de l’assurance déléguée | « Faire valider une assurance emprunteur déléguée avant l’offre » | Délégation Loi Lemoine ; et Assurance groupe CNP, une fois la délégation acceptée par écrit |
 | Acceptation écrite de la délégation par la banque | « Faire valider une assurance emprunteur déléguée avant l’offre » | — |
 
 ### Offre de prêt et signature
@@ -111,9 +113,21 @@ Le serveur applique les mêmes règles : un champ verrouillé ne peut pas être 
 | Livraison : date du procès-verbal | « Livraison : noter toutes les réserves » | — |
 | Achèvement des travaux | « Déclarer l’achèvement pour l’exonération de taxe foncière » | — |
 
-Le taux de l’offre de prêt ne remplace celui de l’onglet Crédit que si l’offre vient de votre banque de référence (l’onglet Crédit décrit cette banque). L’offre d’une autre banque se compare dans l’onglet Banques. Quand l’offre de votre banque est notée, son taux prend le relais de celui de l’accord de principe.
+Ordre de priorité quand plusieurs réponses portent sur le même champ :
 
-Une étape masquée avec vos réglages (piste ancien ou neuf, mode courtier, Action Logement) ne montre pas ses informations attendues ; une valeur déjà notée reste affichée dans l’onglet Crédit et reste appliquée, avec une mention qui le dit.
+- **Taux nominal** : taux de l’offre de prêt de votre banque de référence, sinon taux obtenu après négociation, sinon taux indicatif de l’accord de principe. L’offre d’une autre banque ne change pas l’onglet Crédit (qui décrit votre banque de référence) : elle se compare dans l’onglet Banques.
+- **Assurance** : taux de l’assurance déléguée, dès que l’acceptation écrite de la banque est notée (c’est elle que vous paierez : mensualité, endettement, TAEG et usure). Sinon, taux de l’assurance groupe de l’accord de principe.
+
+L’information recouverte le dit sous son champ (« … a pris le relais dans l’onglet Crédit »).
+
+Une étape masquée avec vos réglages (piste ancien ou neuf, mode courtier, Action Logement) ne montre pas ses informations attendues. Une valeur déjà notée reste affichée dans l’onglet Crédit, avec ses alertes, et reste appliquée (ou notée, si elle ne remplace aucun champ) ; une mention le dit.
+
+Dans le simulateur d’achat sur plan, une date reçue n’est jamais refusée à cause d’une hypothèse. Un mois supposé qui la contredit s’efface, puis se recalcule par défaut :
+- acte avant la réservation, ou plus de 3 ans entre les deux ;
+- livraison avant la réservation ;
+- livraison avant l’acte, ou plus de 5 ans de chantier.
+
+En revanche, une saisie dans le simulateur qui contredit une date reçue est refusée, avec le message.
 
 ## Ce que la valeur notée déclenche
 
@@ -122,7 +136,10 @@ Sous chaque champ, des notes calculées à partir de la valeur : échéances lé
 | Information | Note | Texte |
 |---|---|---|
 | Réception de l’offre de prêt | Acceptation possible à partir du 11e jour ; offre maintenue au moins 30 jours | Code de la consommation, art. L313-34 |
-| Acceptation de l’offre | Refusée si envoyée avant le 11e jour ; l’acte doit être signé dans les 4 mois, sinon l’offre est caduque | Art. L313-34 et L313-36 |
+| Acceptation de l’offre | Refusée si envoyée avant le 11e jour ; l’acte doit être signé dans les 4 mois, sinon l’offre est caduque, sauf délai plus long convenu par écrit avec la banque | Art. L313-34 et L313-36 |
+| Notification de l’avant-contrat | Rétractation jusqu’au 10e jour après la première présentation de la lettre ; fin reportée au premier jour ouvrable si elle tombe un samedi, un dimanche ou un jour férié (fériés mobiles calculés) | Code de la construction et de l’habitation, art. L271-1 ; Code de procédure civile, art. 642 |
+| TAEG (accord de principe, offre) | Au-dessus ou sous le seuil d’usure des barèmes, selon la durée (moins de 10 ans, 10 à moins de 20 ans, 20 ans et plus) | Code de la consommation, art. L314-6 ; seuils de la Banque de France |
+| Dépôt de la demande Action Logement | Dossier complet au moins 30 jours ouvrés avant l’acte (date d’acte notée, sinon signature visée) | Action Logement, prêt accession |
 | Date limite de la condition de prêt | Au moins un mois après la signature de l’avant-contrat ; compte à rebours tant que l’offre n’est pas reçue | Art. L313-41 |
 | Taux et montant de l’offre | Hors des limites écrites dans la condition de prêt : vous pouvez refuser l’offre et invoquer la condition | Clause de l’avant-contrat |
 | Acceptation de la délégation | Après l’émission de l’offre : offre modifiée dans les 10 jours ouvrés | Art. L313-31 |
@@ -132,13 +149,23 @@ Sous chaque champ, des notes calculées à partir de la valeur : échéances lé
 | Achèvement des travaux | Déclaration H2 dans les 90 jours pour l’exonération temporaire de taxe foncière | Code général des impôts, art. 1406 |
 | Date de l’attestation | Valable 3 mois aux yeux d’un vendeur | Usage (règle déjà appliquée par la feuille de route) |
 
-Les écarts avec le plan : montant de l’accord inférieur au total à emprunter, durée différente de celle du profil, prix convenu au-dessus du budget ou du prix attesté, montant Action Logement inférieur au plan, fin du mandat de courtage avant l’acceptation prévue de l’offre, facture du courtier supérieure au mandat, date d’acte différente de la signature visée (avec un bouton pour la reprendre comme date cible).
+Les écarts avec le plan :
+- montant de l’accord inférieur au total à emprunter ;
+- durée différente de celle du profil ;
+- prix convenu au-dessus du budget ou du prix attesté ;
+- taux négocié comparé au taux indicatif et au taux qui égale la meilleure offre concurrente ;
+- montant Action Logement accordé contredit par le test « Non éligible » ou par la case « Salarié privé » décochée ;
+- fin du mandat de courtage avant l’acceptation prévue de l’offre ;
+- facture du courtier supérieure au mandat ;
+- date d’acte différente de la signature visée, avec un bouton pour la reprendre comme date cible.
 
 Les dates « + n mois » s’arrêtent au dernier jour du mois quand il le faut : 31 janvier + 1 mois donne le 28 ou 29 février.
 
 ## Saisie
 
 - À la française : « 245 000 », « 245 000,50 € », « 3,15 % », « 05/01/2027 », « 06/2027 », « 12 345 678 » (ORIAS). Enregistrée sous une forme unique (montant à 2 décimales au plus, taux à 3 décimales au plus, date AAAA-MM-JJ entre 2024 et 2040).
+- Dans un montant, le point sépare les milliers : « 245.000 » vaut 245 000 €. Un montant avec trois chiffres ou plus après la virgule (« 245,500 ») est refusé comme ambigu, avec un message.
+- Une date ou un mois à moitié saisi (un segment effacé) n’est pas envoyé : un message « Date incomplète » s’affiche et la valeur enregistrée reste. Pour effacer l’information, videz entièrement le champ.
 - Enregistrement dès que vous quittez le champ. Une saisie illisible affiche un message sous le champ et n’est pas envoyée. Une valeur que le serveur refuse (par exemple une livraison prévue avant l’acte dans le simulateur) est rétablie à la précédente, avec le message du serveur sous le champ.
 - Le focus passe normalement au champ suivant (touche Tab) et y reste après l’enregistrement ; une saisie en cours dans ce champ n’est pas effacée par le recalcul.
 
@@ -152,10 +179,12 @@ Les dates « + n mois » s’arrêtent au dernier jour du mois quand il le faut 
 - Stockage : `RoadmapProgress.facts` (identifiant → valeur), dans la feuille de route ; les anciennes sauvegardes sans ce champ s’importent avec une liste vide.
 - Catalogue : `COLLECTED_FACTS` (crates/domain/src/lib.rs) et `FACTS` (ui/roadmap.js), identiques ; un test compare les deux fichiers.
 - Validation : `validate_fact_value` côté serveur, `parseFact` côté interface, mêmes règles.
-- Application : `apply_to_profile` et `apply_to_vefa` remplacent les champs et renvoient la liste des verrous. Le serveur calcule tout avec le profil effectif ; `PUT /api/roadmap` enregistre aussi le profil et le simulateur avec les valeurs reçues (et recalcule les annonces si le profil change) ; `PUT /api/profile` et `PUT /api/vefa` imposent les valeurs reçues ; l’import valide le profil et le simulateur effectifs.
+- Application : `apply_to_profile` et `apply_to_vefa` remplacent les champs et renvoient la liste des verrous ; `apply_to_vefa_and_reconcile` efface en plus les mois supposés qu’une date reçue contredit. Le serveur calcule tout avec le profil effectif ; `PUT /api/roadmap` et l’import enregistrent aussi le profil et le simulateur avec les valeurs reçues (et recalculent les annonces si le profil change) ; `PUT /api/profile` et `PUT /api/vefa` imposent les valeurs reçues, et le simulateur refuse une saisie qui les contredit.
+- Montant Action Logement accordé : `BorrowerProfile.action_logement_granted_eur` (absent des anciennes sauvegardes), qui remplace l’estimation du barème dans `compute_action_logement_max`.
+- Jours fériés et jours ouvrés : `frenchHolidays`, `extendToWorkingDay`, `subtractWorkingDays` (ui/roadmap.js) ; seuil d’usure lu dans les barèmes chargés.
 
 ## Tests
 
-- Rust : validation de chaque nature, priorité du taux de l’offre de prêt, verrous du profil et du simulateur, aller-retour de sauvegarde, refus d’une valeur incohérente sans rien enregistrer.
-- Node (`scripts/tests/collected.test.mjs`) : catalogue identique au serveur, saisie à la française, verrous, notes légales (dates de fin de mois comprises), panneau sans aucun champ modifiable, valeur d’une étape masquée.
+- Rust : validation de chaque nature, priorité des taux (offre, négociation, accord) et de l’assurance (délégation acceptée), montant Action Logement accordé, verrous du profil et du simulateur dans l’ordre exact de l’interface, rapprochement des dates du simulateur, aller-retour de sauvegarde et import qui écrit les valeurs reçues, refus d’une valeur incohérente sans rien enregistrer.
+- Node (`scripts/tests/collected.test.mjs`) : catalogue identique au serveur, saisie à la française (séparateur de milliers compris), verrous et relais, notes légales (dates de fin de mois, rétractation reportée, jours ouvrés, seuil d’usure), panneau sans aucun champ modifiable, valeur d’une étape masquée.
 - Navigateur (`scripts/tests/ui.browser.test.mjs`) : saisie, focus, refus du serveur, verrouillage dans l’onglet Crédit et le simulateur, déverrouillage, accessibilité (axe-core) en thèmes clair et sombre.

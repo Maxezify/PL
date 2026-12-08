@@ -458,6 +458,11 @@ pub fn compute_action_logement_max(
     if !is_neuf || !profile.private_sector_action_logement {
         return (Decimal::ZERO, None);
     }
+    // Accord écrit noté dans la feuille de route : le montant accordé remplace l'estimation des barèmes (Action
+    // Logement a appliqué ses propres plafonds de ressources et de coût de l'opération).
+    if let Some(granted) = profile.action_logement_granted_eur {
+        return (granted.max(Decimal::ZERO), None);
+    }
     if !profile.is_first_time_buyer {
         return (
             Decimal::ZERO,
@@ -3022,6 +3027,44 @@ mod tests {
         p.is_first_time_buyer = false;
         assert_eq!(
             compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0,
+            Decimal::ZERO
+        );
+    }
+
+    #[test]
+    fn the_granted_action_logement_amount_replaces_the_barème_estimate() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile {
+            rfr_n_minus_2: Some(dec!(34000)),
+            ..BorrowerProfile::default()
+        };
+        let plan = compute_envelope(&p, &baremes, EnvelopeKind::NeufVefa);
+        assert_eq!(plan.action_logement_amount, dec!(30000));
+        // Accordé : 20 000 € -> les budgets retiennent 20 000 €, le prix maximal baisse
+        p.action_logement_granted_eur = Some(dec!(20000));
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa),
+            (dec!(20000), None)
+        );
+        let granted = compute_envelope(&p, &baremes, EnvelopeKind::NeufVefa);
+        assert_eq!(granted.action_logement_amount, dec!(20000));
+        assert!(granted.max_purchase_price < plan.max_purchase_price);
+        // Accordé au-dessus du plafond de ressources des barèmes : l'accord écrit fait foi
+        p.rfr_n_minus_2 = Some(dec!(45000));
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0,
+            dec!(20000)
+        );
+        // Test d'éligibilité « non éligible » (case décochée) : rien n'est retenu
+        p.private_sector_action_logement = false;
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0,
+            Decimal::ZERO
+        );
+        // Jamais dans l'ancien
+        p.private_sector_action_logement = true;
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::AncienPrimo).0,
             Decimal::ZERO
         );
     }

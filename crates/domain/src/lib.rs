@@ -120,6 +120,11 @@ pub struct BorrowerProfile {
     pub rfr_n_minus_2: Option<Decimal>,
     /// Salarié du secteur privé dans une entreprise >= 10 salariés (Action Logement 30 k€ à 1%).
     pub private_sector_action_logement: bool,
+    /// Montant du prêt Action Logement accordé par écrit, noté dans la feuille de route : il remplace le plafond
+    /// estimé par les barèmes dans tous les calculs. Aucun champ de l'onglet Crédit ne le modifie : il suit
+    /// l'information recueillie (vide tant qu'aucun accord n'est noté, ou si elle est effacée).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_logement_granted_eur: Option<Decimal>,
     /// Durée cible du prêt principal en années (15, 20, 25).
     pub target_duration_years: u16,
     /// Taux nominal annuel estimé ou proposé par le conseiller LBP (en %, ex: 3.35).
@@ -182,6 +187,7 @@ impl Default for BorrowerProfile {
             is_first_time_buyer: true,
             rfr_n_minus_2: Some(dec!(34000)),
             private_sector_action_logement: true,
+            action_logement_granted_eur: None,
             target_duration_years: 25,
             lbp_nominal_rate_pct: dec!(3.30),
             insurance_rate_pct: dec!(0.34),
@@ -383,6 +389,9 @@ impl BorrowerProfile {
         }
         if let Some(rfr) = self.rfr_n_minus_2 {
             c.range("Le RFR N-2", rfr, z, MAX_STOCK_EUR);
+        }
+        if let Some(granted) = self.action_logement_granted_eur {
+            c.range("Le prêt Action Logement accordé", granted, z, MAX_STOCK_EUR);
         }
         c.range_int(
             "La durée du prêt (ans)",
@@ -1919,6 +1928,7 @@ pub const COLLECTED_FACTS: &[(&str, &str, FactKind)] = &[
     ("bank-accord-guarantee", "Garantie proposée", FactKind::Choice(FACT_GUARANTEES)),
     ("bank-attestation-date", "Date de l’attestation de financement", FactKind::Date),
     ("bank-attestation-amount", "Prix d’achat attesté", FACT_AMOUNT),
+    ("bank-aligned-rate", "Taux nominal obtenu après négociation, hors assurance", FACT_RATE),
     // Action Logement
     ("al-test-result", "Résultat du test d’éligibilité", FactKind::Choice(&["eligible", "not_eligible"])),
     ("al-request-date", "Dépôt de la demande en ligne", FactKind::Date),
@@ -1946,6 +1956,7 @@ pub const COLLECTED_FACTS: &[(&str, &str, FactKind)] = &[
     ("notary-name", "Votre notaire (nom, étude, ville)", FactKind::Text { max_chars: 160 }),
     ("precontract-date", "Signature du compromis ou de la promesse", FactKind::Date),
     ("reservation-date", "Signature du contrat de réservation", FactKind::Date),
+    ("sru-notice-date", "Notification de l’avant-contrat : première présentation de la lettre (ou remise en main propre)", FactKind::Date),
     ("loan-condition-deadline", "Date limite pour obtenir l’offre de prêt", FactKind::Date),
     ("loan-condition-amount", "Montant maximal des prêts écrit dans la clause", FACT_AMOUNT),
     ("loan-condition-rate", "Taux nominal maximal écrit dans la clause", FACT_RATE),
@@ -2228,11 +2239,23 @@ impl RoadmapProgress {
         if let Some(rate) = offer_rate {
             profile.lbp_nominal_rate_pct = rate;
             lock("lbp_nominal_rate_pct", "loan-offer-rate");
+        } else if let Some(rate) = self.fact_decimal("bank-aligned-rate") {
+            // Taux écrit obtenu en faisant jouer la concurrence : il remplace le taux indicatif de l'accord
+            profile.lbp_nominal_rate_pct = rate;
+            lock("lbp_nominal_rate_pct", "bank-aligned-rate");
         } else if let Some(rate) = self.fact_decimal("bank-accord-rate") {
             profile.lbp_nominal_rate_pct = rate;
             lock("lbp_nominal_rate_pct", "bank-accord-rate");
         }
-        if let Some(rate) = self.fact_decimal("bank-accord-insurance") {
+        // Délégation acceptée par écrit : c'est elle que vous paierez, elle remplace l'assurance groupe partout
+        // (mensualité, endettement, TAEG et usure). Sans acceptation, elle reste une comparaison.
+        let accepted_delegation = self
+            .fact("delegation-accepted-date")
+            .and_then(|_| self.fact_decimal("delegation-rate"));
+        if let Some(rate) = accepted_delegation {
+            profile.insurance_rate_pct = rate;
+            lock("insurance_rate_pct", "delegation-rate");
+        } else if let Some(rate) = self.fact_decimal("bank-accord-insurance") {
             profile.insurance_rate_pct = rate;
             lock("insurance_rate_pct", "bank-accord-insurance");
         }
@@ -2253,6 +2276,17 @@ impl RoadmapProgress {
             profile.private_sector_action_logement = result == "eligible";
             lock("private_sector_action_logement", "al-test-result");
         }
+        // Montant accordé : suit toujours l'information (aucun champ de l'onglet Crédit ne le porte), sauf si le
+        // test d'éligibilité noté dit « Non éligible » : la contradiction est signalée, rien n'entre dans les budgets.
+        profile.action_logement_granted_eur = if self.fact("al-test-result") == Some("not_eligible")
+        {
+            None
+        } else {
+            self.fact_decimal("al-granted-amount")
+        };
+        if profile.action_logement_granted_eur.is_some() {
+            lock("action_logement_granted_eur", "al-granted-amount");
+        }
         if let Some(fees) = self.fact_decimal("broker-mandate-fees") {
             profile.broker_fees_eur = fees;
             profile.broker_fees_negotiated = true;
@@ -2267,7 +2301,8 @@ impl RoadmapProgress {
     }
 
     /// Applique au simulateur d'achat sur plan le prix, la TVA et les dates du lot recueillis, et renvoie les
-    /// champs ainsi verrouillés.
+    /// champs ainsi verrouillés. Une hypothèse que vous saisissez et qui contredit une date reçue reste en place :
+    /// `VefaSettings::validate` la refuse (enregistrement du simulateur).
     pub fn apply_to_vefa(&self, settings: &mut VefaSettings) -> Vec<CollectedLock> {
         let mut locks = Vec::new();
         let mut lock = |field: &str, fact: &str| {
@@ -2297,6 +2332,66 @@ impl RoadmapProgress {
             lock("delivery_month", "lot-delivery-month");
         }
         locks
+    }
+
+    /// Comme [`Self::apply_to_vefa`], puis efface les hypothèses que les dates reçues contredisent (enregistrement
+    /// de la feuille de route, import d'une sauvegarde, affichage) : voir [`reconcile_vefa_hypotheses`].
+    pub fn apply_to_vefa_and_reconcile(&self, settings: &mut VefaSettings) -> Vec<CollectedLock> {
+        let locks = self.apply_to_vefa(settings);
+        reconcile_vefa_hypotheses(settings, &locks);
+        locks
+    }
+}
+
+/// Une date reçue ne doit jamais être refusée à cause d'une hypothèse : un mois du simulateur que vous aviez
+/// supposé et qui la contredit (acte avant la réservation, livraison avant l'acte, plus de 3 ans entre réservation
+/// et acte) est effacé, puis recalculé par défaut à partir des dates reçues ; un échéancier personnalisé dont un
+/// appel précède l'acte reçu est mis de côté (conservé, désactivé). Deux dates reçues incompatibles entre elles
+/// restent refusées par `VefaSettings::validate`.
+fn reconcile_vefa_hypotheses(settings: &mut VefaSettings, locks: &[CollectedLock]) {
+    let locked = |field: &str| locks.iter().any(|l| l.field == field);
+    // Mêmes contrôles que `VefaSettings::validate` : (mois antérieur, mois postérieur, ordre strict, écart maximal)
+    const RULES: [(&str, &str, bool, Option<i32>); 3] = [
+        ("reservation_month", "acte_month", false, Some(36)),
+        ("reservation_month", "delivery_month", true, None),
+        ("acte_month", "delivery_month", true, Some(60)),
+    ];
+    fn month<'a>(settings: &'a mut VefaSettings, field: &str) -> &'a mut String {
+        match field {
+            "reservation_month" => &mut settings.reservation_month,
+            "acte_month" => &mut settings.acte_month,
+            _ => &mut settings.delivery_month,
+        }
+    }
+    for (first, second, strict, max_gap) in RULES {
+        let (Some(a), Some(b)) = (
+            vefa_month_index(month(settings, first)),
+            vefa_month_index(month(settings, second)),
+        ) else {
+            continue;
+        };
+        let conflict = b < a || (strict && b == a) || max_gap.is_some_and(|g| b - a > g);
+        if !conflict {
+            continue;
+        }
+        // Seule une hypothèse contredite par une date reçue s'efface ; deux hypothèses (ou deux dates reçues)
+        // incompatibles restent en place et la validation les refuse.
+        match (locked(first), locked(second)) {
+            (true, false) => month(settings, second).clear(),
+            (false, true) => month(settings, first).clear(),
+            _ => {}
+        }
+    }
+    if settings.custom_schedule && locked("acte_month") {
+        if let Some(a) = vefa_month_index(&settings.acte_month) {
+            let before_acte = settings
+                .calls
+                .iter()
+                .any(|c| vefa_month_index(&c.month).is_some_and(|m| m < a));
+            if before_acte {
+                settings.custom_schedule = false;
+            }
+        }
     }
 }
 
@@ -2514,6 +2609,11 @@ impl VefaSettings {
                 return Err(
                     "Plus de 3 ans entre la réservation et l'acte : vérifiez les dates.".into(),
                 );
+            }
+        }
+        if let (Some(r), Some(d)) = (resa, delivery) {
+            if d <= r {
+                return Err("La livraison doit être postérieure au contrat de réservation.".into());
             }
         }
         if let (Some(a), Some(d)) = (acte, delivery) {
@@ -2954,6 +3054,50 @@ mod tests {
         assert!(p.private_sector_action_logement);
     }
 
+    /// Même jeu d'informations que le test « audit : ordre complet des verrous » de scripts/tests/collected.test.mjs :
+    /// l'interface (`collectedLocks`) doit annoncer exactement ces verrous, dans cet ordre.
+    #[test]
+    fn every_lock_in_order_with_the_relaying_facts() {
+        let r = with_facts(&[
+            ("bank-accord-rate", "3.20"),
+            ("bank-aligned-rate", "3.05"),
+            ("loan-offer-bank", "reference"),
+            ("loan-offer-rate", "2.98"),
+            ("bank-accord-insurance", "0.34"),
+            ("delegation-rate", "0.10"),
+            ("delegation-accepted-date", "2027-04-02"),
+            ("bank-accord-dossier-fees", "500"),
+            ("bank-accord-guarantee", "credit_logement_initio"),
+            ("al-test-result", "eligible"),
+            ("al-granted-amount", "22000"),
+            ("broker-mandate-fees", "1800"),
+        ]);
+        let mut p = BorrowerProfile::default();
+        let locks = r.apply_to_profile(&mut p);
+        let fields: Vec<(&str, &str)> = locks
+            .iter()
+            .map(|l| (l.field.as_str(), l.fact.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("lbp_nominal_rate_pct", "loan-offer-rate"),
+                ("insurance_rate_pct", "delegation-rate"),
+                ("lbp_dossier_fees", "bank-accord-dossier-fees"),
+                ("lbp_dossier_fees_negotiated", "bank-accord-dossier-fees"),
+                ("guarantee_type", "bank-accord-guarantee"),
+                ("private_sector_action_logement", "al-test-result"),
+                ("action_logement_granted_eur", "al-granted-amount"),
+                ("broker_fees_eur", "broker-mandate-fees"),
+                ("broker_fees_negotiated", "broker-mandate-fees"),
+                ("delegation_insurance_rate_pct", "delegation-rate"),
+            ]
+        );
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(2.98));
+        assert_eq!(p.insurance_rate_pct, dec!(0.10));
+        assert_eq!(p.action_logement_granted_eur, Some(dec!(22000)));
+    }
+
     #[test]
     fn the_reference_bank_loan_offer_rate_wins_over_the_accord_but_not_another_bank_offer() {
         let base = BorrowerProfile::default();
@@ -2988,6 +3132,187 @@ mod tests {
             .apply_to_profile(&mut p)
             .is_empty());
         assert_eq!(p.lbp_nominal_rate_pct, base.lbp_nominal_rate_pct);
+    }
+
+    #[test]
+    fn an_accepted_delegation_replaces_the_group_insurance_everywhere() {
+        let base = BorrowerProfile::default();
+        // Délégation chiffrée mais pas encore acceptée : simple comparaison
+        let mut p = base.clone();
+        let locks = with_facts(&[
+            ("bank-accord-insurance", "0.34"),
+            ("delegation-rate", "0.10"),
+        ])
+        .apply_to_profile(&mut p);
+        assert_eq!(p.insurance_rate_pct, dec!(0.34));
+        assert_eq!(p.delegation_insurance_rate_pct, dec!(0.10));
+        assert!(locks
+            .iter()
+            .any(|l| l.field == "insurance_rate_pct" && l.fact == "bank-accord-insurance"));
+        // Acceptée par écrit : c'est l'assurance payée, elle entre dans tous les calculs
+        let mut p = base.clone();
+        let locks = with_facts(&[
+            ("bank-accord-insurance", "0.34"),
+            ("delegation-rate", "0.10"),
+            ("delegation-accepted-date", "2027-04-02"),
+        ])
+        .apply_to_profile(&mut p);
+        assert_eq!(p.insurance_rate_pct, dec!(0.10));
+        assert!(locks
+            .iter()
+            .any(|l| l.field == "insurance_rate_pct" && l.fact == "delegation-rate"));
+        assert!(!locks.iter().any(|l| l.fact == "bank-accord-insurance"));
+        // Une date d'acceptation sans taux noté ne change rien
+        let mut p = base.clone();
+        with_facts(&[("delegation-accepted-date", "2027-04-02")]).apply_to_profile(&mut p);
+        assert_eq!(p.insurance_rate_pct, base.insurance_rate_pct);
+    }
+
+    #[test]
+    fn the_negotiated_rate_replaces_the_indicative_one_until_the_reference_offer() {
+        let base = BorrowerProfile::default();
+        let mut p = base.clone();
+        let locks = with_facts(&[("bank-accord-rate", "3.20"), ("bank-aligned-rate", "3.05")])
+            .apply_to_profile(&mut p);
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(3.05));
+        assert_eq!(locks[0].fact, "bank-aligned-rate");
+        let mut p = base.clone();
+        let locks = with_facts(&[
+            ("bank-accord-rate", "3.20"),
+            ("bank-aligned-rate", "3.05"),
+            ("loan-offer-bank", "reference"),
+            ("loan-offer-rate", "2.98"),
+        ])
+        .apply_to_profile(&mut p);
+        assert_eq!(p.lbp_nominal_rate_pct, dec!(2.98));
+        assert_eq!(locks[0].fact, "loan-offer-rate");
+    }
+
+    #[test]
+    fn the_granted_action_logement_amount_follows_the_collected_fact() {
+        let base = BorrowerProfile::default();
+        let mut p = base.clone();
+        let locks = with_facts(&[("al-granted-amount", "22000")]).apply_to_profile(&mut p);
+        assert_eq!(p.action_logement_granted_eur, Some(dec!(22000)));
+        assert!(locks
+            .iter()
+            .any(|l| l.field == "action_logement_granted_eur" && l.fact == "al-granted-amount"));
+        assert_eq!(p.validate(), Ok(()));
+        // Information effacée : le montant accordé n'est plus retenu (aucun champ ne le porte)
+        RoadmapProgress::default().apply_to_profile(&mut p);
+        assert_eq!(p.action_logement_granted_eur, None);
+        // Anciennes sauvegardes sans ce champ : lues sans montant accordé
+        let mut json = serde_json::to_value(&base).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("action_logement_granted_eur");
+        let old: BorrowerProfile = serde_json::from_value(json).unwrap();
+        assert_eq!(old.action_logement_granted_eur, None);
+        // Test d'éligibilité noté « Non éligible » : le montant accordé n'entre pas dans les budgets, aucun verrou
+        let mut p = base.clone();
+        let locks = with_facts(&[
+            ("al-test-result", "not_eligible"),
+            ("al-granted-amount", "20000"),
+        ])
+        .apply_to_profile(&mut p);
+        assert_eq!(p.action_logement_granted_eur, None);
+        assert!(!p.private_sector_action_logement);
+        assert!(locks
+            .iter()
+            .all(|l| l.field != "action_logement_granted_eur"));
+    }
+
+    #[test]
+    fn a_received_date_wins_over_a_conflicting_simulator_hypothesis() {
+        let supposed = VefaSettings {
+            reservation_month: "2027-02".into(),
+            acte_month: "2027-04".into(),
+            delivery_month: "2028-10".into(),
+            ..VefaSettings::default()
+        };
+        // Réservation réelle signée après l'acte supposé : l'acte supposé s'efface (recalculé par défaut)
+        let mut s = supposed.clone();
+        with_facts(&[("reservation-date", "2027-05-10")]).apply_to_vefa_and_reconcile(&mut s);
+        assert_eq!(s.reservation_month, "2027-05");
+        assert_eq!(s.acte_month, "");
+        assert_eq!(s.delivery_month, "2028-10");
+        assert_eq!(s.validate(), Ok(()));
+        // Livraison reçue avant l'acte supposé : l'acte supposé s'efface
+        let mut s = supposed.clone();
+        with_facts(&[("lot-delivery-month", "2027-03")]).apply_to_vefa_and_reconcile(&mut s);
+        assert_eq!(s.acte_month, "");
+        assert_eq!(s.validate(), Ok(()));
+        // Acte reçu plus de 3 ans après la réservation supposée : la réservation supposée s'efface
+        let mut s = supposed.clone();
+        with_facts(&[("lot-acte-month", "2030-06")]).apply_to_vefa_and_reconcile(&mut s);
+        assert_eq!(s.reservation_month, "");
+        assert_eq!(s.acte_month, "2030-06");
+        assert_eq!(
+            s.delivery_month, "",
+            "livraison supposée antérieure à l'acte reçu"
+        );
+        assert_eq!(s.validate(), Ok(()));
+        // Deux dates reçues incompatibles : rien n'est effacé, la validation refuse
+        let mut s = supposed.clone();
+        with_facts(&[
+            ("lot-acte-month", "2027-06"),
+            ("lot-delivery-month", "2027-03"),
+        ])
+        .apply_to_vefa_and_reconcile(&mut s);
+        assert_eq!(s.acte_month, "2027-06");
+        assert_eq!(s.delivery_month, "2027-03");
+        assert!(s.validate().is_err());
+        // Échéancier personnalisé dont un appel précède l'acte reçu : désactivé, conservé
+        let mut s = VefaSettings {
+            custom_schedule: true,
+            calls: vec![
+                VefaCall {
+                    label: "Fondations".into(),
+                    month: "2027-03".into(),
+                    cumulative_pct: dec!(35),
+                },
+                VefaCall {
+                    label: "Livraison".into(),
+                    month: "2028-10".into(),
+                    cumulative_pct: dec!(100),
+                },
+            ],
+            ..supposed.clone()
+        };
+        with_facts(&[("lot-acte-month", "2027-05")]).apply_to_vefa_and_reconcile(&mut s);
+        assert!(!s.custom_schedule);
+        assert_eq!(s.calls.len(), 2);
+        assert_eq!(s.validate(), Ok(()));
+        // Réservation reçue après une livraison supposée (acte non renseigné) : la livraison supposée s'efface
+        let mut s = VefaSettings {
+            reservation_month: "2026-12".into(),
+            acte_month: String::new(),
+            delivery_month: "2027-03".into(),
+            ..VefaSettings::default()
+        };
+        with_facts(&[("reservation-date", "2027-05-10")]).apply_to_vefa_and_reconcile(&mut s);
+        assert_eq!(s.delivery_month, "");
+        assert_eq!(s.validate(), Ok(()));
+        // Livraison reçue plus de 5 ans après l'acte supposé : l'acte supposé s'efface
+        let mut s = supposed.clone();
+        with_facts(&[("lot-delivery-month", "2032-06")]).apply_to_vefa_and_reconcile(&mut s);
+        assert_eq!(s.acte_month, "");
+        assert_eq!(s.validate(), Ok(()));
+        // Sans date reçue, rien ne s'efface : des hypothèses incohérentes restent refusées
+        let mut s = VefaSettings {
+            reservation_month: "2027-05".into(),
+            ..supposed.clone()
+        };
+        assert!(RoadmapProgress::default()
+            .apply_to_vefa_and_reconcile(&mut s)
+            .is_empty());
+        assert_eq!(s.acte_month, "2027-04");
+        assert!(s.validate().is_err());
+        // Enregistrement du simulateur : l'hypothèse saisie qui contredit une date reçue est refusée, pas effacée
+        let mut s = supposed.clone();
+        with_facts(&[("reservation-date", "2027-05-10")]).apply_to_vefa(&mut s);
+        assert_eq!(s.acte_month, "2027-04");
+        assert!(s.validate().is_err());
     }
 
     #[test]

@@ -5538,12 +5538,23 @@ struct VefaResponse {
 
 /// Calendrier par défaut : réservation le mois prochain, acte 3 mois plus tard, livraison 18 mois après l'acte.
 fn vefa_with_default_months(mut settings: VefaSettings, today_index: i32) -> VefaSettings {
+    // Mois manquants proposés sans contredire ceux qui sont connus (dates reçues dans la feuille de route) :
+    // réservation au plus tard le mois de l'acte, acte avant la livraison.
+    let known_acte = vefa_month_index(&settings.acte_month);
+    let known_delivery = vefa_month_index(&settings.delivery_month);
     if vefa_month_index(&settings.reservation_month).is_none() {
-        settings.reservation_month = vefa_month_label(today_index + 1);
+        let r = known_acte.map_or(today_index + 1, |a| a.min(today_index + 1));
+        settings.reservation_month = vefa_month_label(r);
     }
     let reservation = vefa_month_index(&settings.reservation_month).unwrap_or(today_index + 1);
-    if vefa_month_index(&settings.acte_month).is_none() {
-        settings.acte_month = vefa_month_label(reservation + 3);
+    if known_acte.is_none() {
+        let mut a = reservation + 3;
+        if let Some(d) = known_delivery {
+            if a >= d {
+                a = (d - 1).max(reservation);
+            }
+        }
+        settings.acte_month = vefa_month_label(a);
     }
     let acte = vefa_month_index(&settings.acte_month).unwrap_or(reservation + 3);
     if vefa_month_index(&settings.delivery_month).is_none() {
@@ -5562,7 +5573,7 @@ fn vefa_response(
         .storage
         .get_roadmap()
         .map_err(internal_err)?
-        .apply_to_vefa(&mut stored);
+        .apply_to_vefa_and_reconcile(&mut stored);
     let today = Utc::now().date_naive();
     let today_index = today.year() * 12 + today.month0() as i32;
     let settings = vefa_with_default_months(stored, today_index);
@@ -5631,7 +5642,7 @@ async fn api_put_roadmap(
     })?;
     let stored_vefa = state.storage.get_vefa_settings().map_err(internal_err)?;
     let mut vefa = stored_vefa.clone();
-    roadmap.apply_to_vefa(&mut vefa);
+    roadmap.apply_to_vefa_and_reconcile(&mut vefa);
     vefa.validate().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -5682,7 +5693,7 @@ async fn api_export_backup(
 
 async fn api_import_backup(
     State(state): State<AppState>,
-    Json(bundle): Json<BackupBundle>,
+    Json(mut bundle): Json<BackupBundle>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
     bundle.profile.validate().map_err(|e| {
         (
@@ -5724,7 +5735,9 @@ async fn api_import_backup(
         )
     })?;
     let mut effective_vefa = bundle.vefa_settings.clone();
-    bundle.roadmap.apply_to_vefa(&mut effective_vefa);
+    bundle
+        .roadmap
+        .apply_to_vefa_and_reconcile(&mut effective_vefa);
     effective_vefa.validate().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -5733,6 +5746,10 @@ async fn api_import_backup(
             ),
         )
     })?;
+    // Comme après une saisie dans la feuille de route : le profil et le simulateur enregistrés portent les valeurs
+    // reçues, qui y restent si l'information est effacée ensuite.
+    bundle.profile = effective_profile;
+    bundle.vefa_settings = effective_vefa;
     state.storage.import_backup(&bundle).map_err(internal_err)?;
     state.invalidate_stations_cache();
     state.recalculate_all_listings().map_err(internal_err)?;
@@ -10928,6 +10945,50 @@ mod tests {
         assert_eq!(
             storage.get_roadmap().unwrap().fact("lot-delivery-month"),
             Some("2028-12")
+        );
+
+        // Audit du recueil : une date reçue n'est jamais refusée à cause d'une hypothèse. Informations du lot
+        // effacées (le simulateur garde 2027-02 / 2027-06 / 2028-12, désormais simples hypothèses), puis contrat
+        // de réservation réellement signé en août 2027, après l'acte supposé : accepté, l'acte supposé est recalculé.
+        let mut cleared = lot.clone();
+        cleared["facts"] = serde_json::json!({});
+        let (st, msg) = call(Method::PUT, "/api/roadmap", cleared.to_string()).await;
+        assert_eq!(st, StatusCode::OK, "{msg}");
+        let mut late = lot.clone();
+        late["facts"] = serde_json::json!({ "reservation-date": "2027-08-03" });
+        let (st, msg) = call(Method::PUT, "/api/roadmap", late.to_string()).await;
+        assert_eq!(st, StatusCode::OK, "{msg}");
+        let (_, vefa) = call(Method::GET, "/api/vefa", String::new()).await;
+        assert_eq!(vefa["settings"]["reservation_month"], "2027-08");
+        assert_eq!(vefa["settings"]["acte_month"], "2027-11");
+        assert_eq!(vefa["settings"]["delivery_month"], "2028-12");
+        // Dans le simulateur, une hypothèse saisie qui contredit la date reçue est refusée (pas effacée en silence)
+        let mut typed = vefa["settings"].clone();
+        typed["acte_month"] = serde_json::json!("2027-06");
+        let (st, msg) = call(Method::PUT, "/api/vefa", typed.to_string()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{msg}");
+        let (_, vefa) = call(Method::GET, "/api/vefa", String::new()).await;
+        assert_eq!(vefa["settings"]["acte_month"], "2027-11");
+
+        // Restauration d'une sauvegarde : le profil enregistré reprend les valeurs reçues, comme après une saisie
+        // dans la feuille de route (la dernière valeur reste si l'information est effacée ensuite).
+        let mut bundle = storage.export_backup().unwrap();
+        bundle.profile.lbp_nominal_rate_pct = Decimal::new(30, 1);
+        bundle.roadmap.facts.clear();
+        bundle
+            .roadmap
+            .facts
+            .insert("bank-accord-rate".into(), "3.21".into());
+        let (st, msg) = call(
+            Method::POST,
+            "/api/backup/import",
+            serde_json::to_string(&bundle).unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{msg}");
+        assert_eq!(
+            storage.get_profile().unwrap().lbp_nominal_rate_pct,
+            Decimal::new(321, 2)
         );
     }
 
