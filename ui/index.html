@@ -553,11 +553,24 @@
                 <span>Occupants du logement</span>
                 <select name="household_size">
                   <option value="1">1 personne (achat seul)</option>
-                  <option value="2">2 personnes (couple)</option>
+                  <option value="2">2 personnes</option>
                   <option value="3">3 personnes</option>
                   <option value="4">4 personnes</option>
-                  <option value="5">5 personnes et +</option>
+                  <option value="5">5 personnes</option>
+                  <option value="6">6 personnes</option>
+                  <option value="7">7 personnes</option>
+                  <option value="8">8 personnes et plus</option>
                 </select>
+                <small>Toutes les personnes qui habiteront le logement, enfants compris (PTZ, BRS, Action Logement)</small>
+              </label>
+              <label class="field">
+                <span>Composition du foyer</span>
+                <select name="household_composition">
+                  <option value="standard">Personne seule, couple, ou couple avec enfants</option>
+                  <option value="young_couple">Jeune ménage : couple sans enfant, somme des âges de 55 ans au plus</option>
+                  <option value="single_parent">Parent isolé : seul(e) avec enfant(s) ou personne(s) à charge</option>
+                </select>
+                <small>Un jeune ménage ou un parent isolé a droit au plafond de ressources BRS / TVA 5,5 % de la taille au-dessus (le parent isolé aussi pour Action Logement). Le PTZ ne compte que les occupants.</small>
               </label>
             </div>
 

@@ -6,8 +6,8 @@ pub mod vefa;
 
 use maxence_immo_domain::{
     fr_num, AgeBracket, Baremes2026, BorrowerProfile, EnvelopeKind, FinancingEnvelope,
-    GuaranteeType, Listing, ListingLot, LoanLineSummary, LotFinancingSummary, PaymentStep,
-    PropertyFinancingPlan, PropertyType, YearlyAmortizationPoint,
+    GuaranteeType, HouseholdComposition, Listing, ListingLot, LoanLineSummary, LotFinancingSummary,
+    PaymentStep, PropertyFinancingPlan, PropertyType, YearlyAmortizationPoint,
 };
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -406,8 +406,33 @@ pub fn compute_guarantee_bundle(
 }
 
 /// Plafond de ressources PLI 2026 (Zone A / A bis) applicable au Prêt Accession Action Logement.
-pub fn action_logement_rfr_cap(household_size: u8, baremes: &Baremes2026) -> Decimal {
-    match household_size {
+/// Catégorie de ménage des plafonds PSLA / BRS / TVA 5,5 % (ANIL, plafonds 2026) : le nombre d'occupants, une
+/// catégorie au-dessus pour un parent isolé (« une pers. seule avec une pers. à charge » = catégorie 3) et la
+/// catégorie 3 pour un jeune ménage sans personne à charge.
+pub fn psla_household_category(profile: &BorrowerProfile) -> u8 {
+    let n = profile.household_size.max(1);
+    match profile.household_composition {
+        HouseholdComposition::SingleParent if n >= 2 => n.saturating_add(1),
+        HouseholdComposition::YoungCouple if n == 2 => 3,
+        _ => n,
+    }
+}
+
+/// Catégorie de ménage des plafonds du logement intermédiaire (Prêt Accession Action Logement) : lignes « personne
+/// seule », « couple », puis « personne seule ou couple + k personnes à charge ». Un parent isolé avec k personnes à
+/// charge occupe la ligne « + k », soit une catégorie au-dessus du nombre d'occupants ; le jeune ménage n'y existe pas.
+pub fn intermediate_housing_household_category(profile: &BorrowerProfile) -> u8 {
+    let n = profile.household_size.max(1);
+    match profile.household_composition {
+        HouseholdComposition::SingleParent if n >= 2 => n.saturating_add(1),
+        _ => n,
+    }
+}
+
+/// Plafond de ressources (RFR N-2) du Prêt Accession Action Logement pour une catégorie de ménage : plafonds du
+/// logement intermédiaire en zone A (la zone A bis est plus haute à partir de 3 personnes : on garde la plus prudente).
+pub fn action_logement_rfr_cap(household_category: u8, baremes: &Baremes2026) -> Decimal {
+    match household_category {
         0 | 1 => baremes.action_logement_rfr_cap_1p,
         2 => baremes.action_logement_rfr_cap_2p,
         3 => baremes.action_logement_rfr_cap_3p,
@@ -439,13 +464,14 @@ pub fn compute_action_logement_max(
             Some("Prêt Action Logement non retenu : Action Logement peut le réserver aux primo-accédants (non-propriétaires de leur résidence principale). À vérifier sur actionlogement.fr.".to_string()),
         );
     }
-    let pli_cap = action_logement_rfr_cap(profile.household_size, baremes);
+    let pli_cap =
+        action_logement_rfr_cap(intermediate_housing_household_category(profile), baremes);
     if let Some(rfr) = profile.rfr_n_minus_2 {
         if rfr > pli_cap {
             return (
                 Decimal::ZERO,
                 Some(format!(
-                    "Prêt Action Logement non retenu : RFR N-2 ({} €) supérieur au plafond PLI Zone A 2026 ({} €).",
+                    "Prêt Action Logement non retenu : RFR N-2 ({} €) supérieur au plafond PLI (logement intermédiaire) zone A 2026 ({} €). Action Logement peut accorder jusqu'à 20 % de ses prêts au-dessus de ce plafond : faites quand même la demande.",
                     fmt_amount(rfr),
                     fmt_amount(pli_cap)
                 )),
@@ -474,6 +500,8 @@ pub struct PtzResult {
     pub reason: Option<String>,
 }
 
+/// Coefficient familial du PTZ. Les plafonds de ressources (49 000 € × coefficient en zone A) vont jusqu'à « 8 et
+/// plus » (3,3) ; la tranche et le plafond d'opération s'arrêtent à « 5 et plus » (2,4) : appeler avec `n.min(5)`.
 fn family_coeff(household_size: u8) -> Decimal {
     match household_size {
         0 | 1 => dec!(1.0),
@@ -529,20 +557,12 @@ pub fn compute_ptz_2026(
         };
     };
 
-    let coeff = family_coeff(profile.household_size);
-    // Revenu retenu = max(RFR N-2, coût opération / 9) selon règle fiscale anti-optimisation PTZ
+    // Revenu retenu = max(RFR N-2, coût de l'opération / 9) : « revenu plancher » (ANIL, PTZ émis depuis le 1/4/2025).
+    // Le coût de l'opération exclut les frais de notaire : c'est le prix du logement.
     let rfr_retained = rfr.max(round2(purchase_price / dec!(9)));
-    let rfr_per_unit = rfr_retained / coeff;
-
-    let (tranche, quotite, deferment_y, repay_y) = if rfr_per_unit <= dec!(25000) {
-        (1u8, dec!(0.50), 10u16, 15u16)
-    } else if rfr_per_unit <= dec!(31000) {
-        (2u8, dec!(0.40), 8u16, 12u16)
-    } else if rfr_per_unit <= dec!(37000) {
-        (3u8, dec!(0.40), 2u16, 13u16)
-    } else if rfr_per_unit <= dec!(49000) {
-        (4u8, dec!(0.20), 0u16, 10u16)
-    } else {
+    // Plafond de ressources zone A : 49 000 € × coefficient, de 1 personne à « 8 et plus ».
+    let ceiling = dec!(49000) * family_coeff(profile.household_size);
+    if rfr_retained > ceiling {
         return PtzResult {
             eligible: false,
             tranche: None,
@@ -552,9 +572,21 @@ pub fn compute_ptz_2026(
             reason: Some(format!(
                 "RFR retenu ({} €) supérieur au plafond PTZ Zone A ({} €).",
                 fmt_amount(rfr_retained),
-                fmt_amount(dec!(49000) * coeff)
+                fmt_amount(ceiling)
             )),
         };
+    }
+    // Tranche : ressources ÷ coefficient familial plafonné à « 5 et plus » (2,4). Au-delà de la tranche 3, tout foyer
+    // sous son plafond de ressources est en tranche 4 (cas des foyers de 6 personnes et plus).
+    let rfr_per_unit = rfr_retained / family_coeff(profile.household_size.min(5));
+    let (tranche, quotite, deferment_y, repay_y) = if rfr_per_unit <= dec!(25000) {
+        (1u8, dec!(0.50), 10u16, 15u16)
+    } else if rfr_per_unit <= dec!(31000) {
+        (2u8, dec!(0.40), 8u16, 12u16)
+    } else if rfr_per_unit <= dec!(37000) {
+        (3u8, dec!(0.40), 2u16, 13u16)
+    } else {
+        (4u8, dec!(0.20), 0u16, 10u16)
     };
 
     // Plafond du coût de l'opération (zone A bis / A) : 150 000 € × coefficient familial, BLOQUÉ à 5 personnes
@@ -1496,6 +1528,65 @@ fn solve_max_price(ctx: &MontageContext, cap: Decimal) -> (Decimal, Montage) {
     (price, build_montage(ctx, price, Some(cap)))
 }
 
+/// Frais d'achat à régler en plus du prix : notaire, garantie versée au départ, frais de dossier.
+fn purchase_fees(m: &Montage) -> Decimal {
+    round2(m.notary.total + m.alloc.guarantee.upfront + m.alloc.dossier_fees)
+}
+
+/// Prix maximal (au centime) dont le montage est valide sous le plafond ET dont l'apport couvre les frais d'achat,
+/// comme l'exigent la plupart des banques. `None` si même le plus petit achat a des frais supérieurs à l'apport
+/// (un prix de 0 € n'est pas un achat : sans apport, aucun bien ne convient).
+/// Les frais croissent avec le prix et l'apport mobilisé est constant : le prédicat est monotone.
+fn max_price_with_fees_covered(ctx: &MontageContext, cap: Decimal) -> Option<Decimal> {
+    let ok = |price: Decimal| {
+        let m = build_montage(ctx, price, Some(cap.max(Decimal::ZERO)));
+        m.is_valid() && m.alloc.down_payment_used >= purchase_fees(&m)
+    };
+    if !ok(Decimal::ZERO) {
+        return None;
+    }
+    let (upper, _) = solve_max_price(ctx, cap);
+    let best = bisect_max_feasible_cents(0, to_cents(upper), |cents| ok(from_cents(cents)));
+    (best > 0).then(|| from_cents(best))
+}
+
+/// Alerte quand l'apport ne couvre pas les frais d'achat : le prêt dépasse alors le prix du bien. Aucune règle ne
+/// l'interdit (ni loi, ni HCSF), mais la plupart des banques demandent un apport au moins égal à ces frais.
+/// `price_if_covered` n'est appelé que si l'alerte s'affiche (recherche par dichotomie coûteuse) ; il rend `None` pour
+/// le plan d'un bien (prix fixé), `Some(prix)` ou `Some(None)` pour une enveloppe.
+fn down_payment_fees_note(
+    m: &Montage,
+    price_if_covered: impl FnOnce() -> Option<Option<Decimal>>,
+) -> Option<String> {
+    let fees = purchase_fees(m);
+    if m.alloc.down_payment_used >= fees {
+        return None;
+    }
+    let mut note = format!(
+        "Votre apport ({} €) ne couvre pas les frais d'achat ({} € : notaire {} €, garantie {} €, dossier {} €) : ce montage suppose que la banque prête aussi {} € de frais, soit plus que le prix du bien. Aucune loi ne l'interdit, mais la plupart des banques demandent un apport au moins égal à ces frais.",
+        fmt_amount(m.alloc.down_payment_used),
+        fmt_amount(fees),
+        fmt_amount(m.notary.total),
+        fmt_amount(m.alloc.guarantee.upfront),
+        fmt_amount(m.alloc.dossier_fees),
+        fmt_amount(fees - m.alloc.down_payment_used)
+    );
+    match price_if_covered() {
+        Some(Some(p)) => note.push_str(&format!(
+            " Si votre banque l'exige, votre prix maximal descend à {} €.",
+            fmt_amount(p)
+        )),
+        Some(None) => note.push_str(
+            " Avec votre apport actuel, aucun achat n'a des frais assez bas : constituez d'abord cet apport.",
+        ),
+        None => note.push_str(&format!(
+            " Il vous manque {} € d'apport pour ce bien.",
+            fmt_amount(fees - m.alloc.down_payment_used)
+        )),
+    }
+    Some(note)
+}
+
 /// Notes d'explication communes (aides réduites, usure structurelle, contrôle d'intégrité).
 fn montage_notes(m: &Montage) -> Vec<String> {
     let mut notes = Vec::new();
@@ -1529,9 +1620,12 @@ fn montage_notes(m: &Montage) -> Vec<String> {
 }
 
 /// Plafond RFR Zone A / A bis 2026 pour BRS / TVA 5,5 % ANRU (barème officiel PSLA — Arrêté 24/02/2026).
+///
+/// `household_category` : catégorie de ménage (voir [`psla_household_category`]), égale au nombre d'occupants
+/// sauf pour un jeune ménage ou un parent isolé.
 pub fn rfr_cap_for_envelope(
     kind: EnvelopeKind,
-    household_size: u8,
+    household_category: u8,
     baremes: &Baremes2026,
 ) -> Option<Decimal> {
     if !matches!(kind, EnvelopeKind::NeufBrs | EnvelopeKind::NeufTva55) {
@@ -1551,7 +1645,7 @@ pub fn rfr_cap_for_envelope(
     } else {
         Decimal::ONE
     };
-    let cap = match household_size {
+    let cap = match household_category {
         0 | 1 => cap_1p,
         2 => cap_2p,
         3 => round2(baremes.brs_rfr_cap_3p * scale_3p_plus),
@@ -1601,7 +1695,7 @@ pub fn compute_envelope(
     // Vérification éligibilité RFR pour TVA 5,5 % et BRS
     let mut eligible = true;
     let mut ineligibility_reason = None;
-    if let Some(cap) = rfr_cap_for_envelope(kind, profile.household_size, baremes) {
+    if let Some(cap) = rfr_cap_for_envelope(kind, psla_household_category(profile), baremes) {
         match profile.rfr_n_minus_2 {
             Some(rfr) if rfr > cap => {
                 eligible = false;
@@ -1912,6 +2006,11 @@ fn compute_envelope_inner(
     let delegation_total_savings = sched.delegation_total_savings;
 
     let mut advisor_notes = montage_notes(&montage);
+    if let Some(note) = down_payment_fees_note(&montage, || {
+        Some(max_price_with_fees_covered(&ctx, max_monthly_credit))
+    }) {
+        advisor_notes.push(note);
+    }
     advisor_notes.push(format!(
         "Charges propriétaire anticipées : {} €/mois (Taxe foncière {} € + Copro {} € + MRH {} € + Entretien {} €) → Coût logement réel : {} €/mois ({} % effort global vs {} % HCSF banque).",
         fmt_amount(owner.total),
@@ -2182,7 +2281,10 @@ fn compute_property_plan_with_schedule(
     let principal_taeg_pct = montage.principal_taeg_pct;
     let usury_cap = montage.usury_cap_pct;
     let usury_ok = montage.usury_ok;
-    let montage_warnings = montage_notes(&montage);
+    let mut montage_warnings = montage_notes(&montage);
+    if let Some(note) = down_payment_fees_note(&montage, || None) {
+        montage_warnings.push(note);
+    }
     let sched = montage.sched;
 
     let total_monthly_housing =
@@ -2229,7 +2331,7 @@ fn compute_property_plan_with_schedule(
         warnings.push(note);
     }
     let mut rfr_eligible = true;
-    if let Some(cap) = rfr_cap_for_envelope(kind, profile.household_size, baremes) {
+    if let Some(cap) = rfr_cap_for_envelope(kind, psla_household_category(profile), baremes) {
         match profile.rfr_n_minus_2 {
             Some(rfr) if rfr > cap => {
                 rfr_eligible = false;
@@ -2779,7 +2881,7 @@ mod tests {
         let mut p = BorrowerProfile::default();
         p.household_size = 1;
         p.target_duration_years = 25;
-        p.rfr_n_minus_2 = Some(dec!(34000)); // <= 43 953 € PLI 1p
+        p.rfr_n_minus_2 = Some(dec!(34000)); // <= 44 344 € PLI 1p (2026)
 
         let (al_ok, note_ok) =
             compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
@@ -2795,7 +2897,7 @@ mod tests {
             .expect("Ligne Action Logement attendue");
         assert_eq!(al_line.duration_months, 300);
 
-        // RFR 45 000 € (> 43 953 € PLI 1p, même si <= 49 000 € PTZ Tranche 4) -> Action Logement = 0 € !
+        // RFR 45 000 € (> 44 344 € PLI 1p 2026, même si <= 49 000 € PTZ Tranche 4) -> Action Logement = 0 € !
         p.rfr_n_minus_2 = Some(dec!(45000));
         let (al_over_pli, note_over) =
             compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa);
@@ -2815,6 +2917,191 @@ mod tests {
             compute_action_logement_max(&p, &baremes, dec!(220000), EnvelopeKind::NeufVefa).0,
             Decimal::ZERO
         );
+    }
+
+    /// Audit du 08/12/2026 : plafonds du logement intermédiaire 2026, zone A (service-public.fr, bail conclu en 2026 ;
+    /// fiche PLI Action Logement de mars 2026) : 44 344 / 66 276 / 79 666 / 95 427 / 112 968 / 127 122 € + 14 164 €.
+    #[test]
+    fn action_logement_uses_2026_intermediate_housing_caps() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        for (household, cap) in [
+            (1u8, dec!(44344)),
+            (2, dec!(66276)),
+            (3, dec!(79666)),
+            (4, dec!(95427)),
+            (5, dec!(112968)),
+            (6, dec!(127122)),
+            (8, dec!(155450)),
+        ] {
+            p.household_size = household;
+            assert_eq!(
+                action_logement_rfr_cap(household, &baremes),
+                cap,
+                "{household} pers."
+            );
+            p.rfr_n_minus_2 = Some(cap);
+            let at_cap =
+                compute_action_logement_max(&p, &baremes, dec!(250000), EnvelopeKind::NeufVefa);
+            assert_eq!(at_cap.0, dec!(30000), "{household} pers. au plafond");
+            p.rfr_n_minus_2 = Some(cap + Decimal::ONE);
+            let above =
+                compute_action_logement_max(&p, &baremes, dec!(250000), EnvelopeKind::NeufVefa);
+            assert_eq!(above.0, Decimal::ZERO, "{household} pers. au-dessus");
+            // Action Logement peut admettre jusqu'à 20 % de bénéficiaires au-dessus du plafond (ANIL) : la note le dit.
+            assert!(above.1.as_deref().is_some_and(|n| n.contains("20 %")));
+        }
+        // Le cas trouvé par le recalcul indépendant : 1 personne, RFR 44 000 € → prêt de 30 000 € et budget plus élevé.
+        p.household_size = 1;
+        p.rfr_n_minus_2 = Some(dec!(44000));
+        let env = compute_envelope(&p, &baremes, EnvelopeKind::NeufVefa);
+        assert_eq!(env.action_logement_amount, dec!(30000));
+    }
+
+    /// Audit du 08/12/2026 : la tranche du PTZ se lit avec un coefficient familial plafonné à « 5 et plus » = 2,4
+    /// (ANIL, PTZ émis depuis le 1/4/2025), alors que le plafond d'éligibilité continue jusqu'à 8 personnes
+    /// (49 000 € × 3,3 = 161 700 € en zone A).
+    #[test]
+    fn ptz_tranche_uses_family_coefficient_capped_at_five_persons() {
+        let mut p = BorrowerProfile::default();
+        p.household_size = 6;
+        // 64 000 / 2,4 = 26 667 € → tranche 2 (40 %, différé 8 ans), et non tranche 1 (64 000 / 2,7 = 23 704 €).
+        p.rfr_n_minus_2 = Some(dec!(64000));
+        let r = compute_ptz_2026(&p, dec!(500000), EnvelopeKind::NeufVefa);
+        assert_eq!(r.tranche, Some(2));
+        assert_eq!(r.max_amount, dec!(144000.00));
+        assert_eq!(r.deferment_months, 96);
+        // 7 personnes, 80 000 € : 80 000 / 2,4 = 33 333 € → tranche 3.
+        p.household_size = 7;
+        p.rfr_n_minus_2 = Some(dec!(80000));
+        assert_eq!(
+            compute_ptz_2026(&p, dec!(500000), EnvelopeKind::NeufVefa).tranche,
+            Some(3)
+        );
+        // 6 personnes, 125 000 € : sous le plafond de 132 300 € → éligible, en tranche 4 (125 000 / 2,4 > 37 000 €).
+        p.household_size = 6;
+        p.rfr_n_minus_2 = Some(dec!(125000));
+        let r = compute_ptz_2026(&p, dec!(600000), EnvelopeKind::NeufVefa);
+        assert!(r.eligible);
+        assert_eq!(r.tranche, Some(4));
+        assert_eq!(r.max_amount, dec!(72000.00));
+        // Au-dessus du plafond de 6 personnes : plus de PTZ.
+        p.rfr_n_minus_2 = Some(dec!(132301));
+        assert!(!compute_ptz_2026(&p, dec!(600000), EnvelopeKind::NeufVefa).eligible);
+        // 8 personnes et plus : plafond 161 700 €.
+        p.household_size = 9;
+        p.rfr_n_minus_2 = Some(dec!(161700));
+        assert!(compute_ptz_2026(&p, dec!(600000), EnvelopeKind::NeufVefa).eligible);
+        p.rfr_n_minus_2 = Some(dec!(161701));
+        assert!(!compute_ptz_2026(&p, dec!(600000), EnvelopeKind::NeufVefa).eligible);
+    }
+
+    /// Audit du 08/12/2026 : catégories de ménage. Jeune ménage (couple sans personne à charge, somme des âges ≤ 55 ans)
+    /// et parent isolé passent dans la catégorie supérieure des plafonds PSLA / BRS / TVA 5,5 % ; le parent isolé
+    /// aussi pour le logement intermédiaire (Action Logement). Le PTZ ne change pas.
+    #[test]
+    fn young_couple_and_single_parent_use_the_next_household_category() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        p.household_size = 2;
+        p.monthly_net_before_tax = dec!(6000);
+        p.rfr_n_minus_2 = Some(dec!(70000)); // > 58 057 € (2 pers.), ≤ 76 105 € (catégorie 3)
+        let brs = |p: &BorrowerProfile| compute_envelope(p, &baremes, EnvelopeKind::NeufBrs);
+
+        p.household_composition = HouseholdComposition::Standard;
+        assert!(
+            !brs(&p).eligible,
+            "couple standard au-dessus du plafond 2 pers."
+        );
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(300000), EnvelopeKind::NeufVefa).0,
+            dec!(0),
+            "couple : plafond logement intermédiaire 66 276 €"
+        );
+
+        p.household_composition = HouseholdComposition::YoungCouple;
+        assert!(brs(&p).eligible, "jeune ménage : catégorie 3 (76 105 €)");
+        assert!(compute_envelope(&p, &baremes, EnvelopeKind::NeufTva55).eligible);
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(300000), EnvelopeKind::NeufVefa).0,
+            dec!(0),
+            "le jeune ménage n'existe pas dans le logement intermédiaire"
+        );
+
+        p.household_composition = HouseholdComposition::SingleParent;
+        assert!(brs(&p).eligible, "parent isolé avec 1 enfant : catégorie 3");
+        assert_eq!(
+            compute_action_logement_max(&p, &baremes, dec!(300000), EnvelopeKind::NeufVefa).0,
+            dec!(30000),
+            "parent isolé + 1 à charge : 79 666 €"
+        );
+        // Le PTZ reste calculé sur 2 occupants (73 500 € de plafond) quelle que soit la composition.
+        let ptz_single_parent = compute_ptz_2026(&p, dec!(300000), EnvelopeKind::NeufVefa);
+        p.household_composition = HouseholdComposition::Standard;
+        let ptz_standard = compute_ptz_2026(&p, dec!(300000), EnvelopeKind::NeufVefa);
+        assert_eq!(ptz_single_parent.tranche, ptz_standard.tranche);
+        assert_eq!(ptz_single_parent.max_amount, ptz_standard.max_amount);
+    }
+
+    /// Audit du 08/12/2026 : un apport qui ne couvre pas les frais (notaire, garantie, dossier) suppose que la banque
+    /// prête plus que le prix du bien. Aucune loi ne l'interdit, mais la plupart des banques l'exigent : on le signale
+    /// et on donne le prix maximal si l'apport doit couvrir ces frais.
+    #[test]
+    fn down_payment_below_fees_is_flagged_with_the_price_when_fees_are_covered() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        let note_of = |e: &FinancingEnvelope| {
+            e.advisor_notes
+                .iter()
+                .find(|n| n.contains("ne couvre pas les frais"))
+                .cloned()
+        };
+        // Profil par défaut : 39 000 € d'apport couvrent largement les frais → pas d'alerte.
+        for env in compute_all_envelopes(&p, &baremes) {
+            assert!(note_of(&env).is_none(), "{:?}", env.kind);
+        }
+        // 10 000 € d'épargne − 6 000 € de précaution = 4 000 € d'apport : moins que les frais de l'ancien.
+        p.total_savings = dec!(10000);
+        let env = compute_envelope(&p, &baremes, EnvelopeKind::AncienPrimo);
+        let fees = env.notary_fees + env.guarantee_upfront + env.dossier_fees;
+        assert!(env.down_payment_used < fees);
+        let note = note_of(&env).expect("alerte apport < frais attendue");
+        assert!(note.contains(&fmt_amount(fees)), "{note}");
+        // Prix si l'apport doit couvrir les frais : cherché sur le même montage, frais couverts au centime près.
+        let ctx = MontageContext::new(&p, &baremes, EnvelopeKind::AncienPrimo, Decimal::ZERO);
+        let covered = max_price_with_fees_covered(&ctx, env.monthly_loan_payment)
+            .expect("un prix existe où 4 000 € couvrent les frais");
+        assert!(covered < env.max_purchase_price);
+        assert!(note.contains(&fmt_amount(covered)), "{note}");
+        let m = build_montage(&ctx, covered, Some(env.monthly_loan_payment));
+        assert!(m.is_valid());
+        assert!(
+            m.alloc.down_payment_used
+                >= m.notary.total + m.alloc.guarantee.upfront + m.alloc.dossier_fees
+        );
+        let above = build_montage(&ctx, covered + dec!(1), Some(env.monthly_loan_payment));
+        assert!(
+            above.alloc.down_payment_used
+                < above.notary.total + above.alloc.guarantee.upfront + above.alloc.dossier_fees
+        );
+        // Sans aucun apport, aucun prix ne couvre les frais : l'alerte le dit sans prix.
+        p.total_savings = dec!(0);
+        for env0 in compute_all_envelopes(&p, &baremes) {
+            let note0 = note_of(&env0).expect("alerte apport nul attendue");
+            assert!(
+                note0.contains("constituez d'abord cet apport") && !note0.contains("descend à"),
+                "{:?} : {note0}",
+                env0.kind
+            );
+        }
+        // Même alerte dans le plan d'un bien.
+        let listing = test_listing(dec!(200000), 40.0, PropertyType::Ancien);
+        p.total_savings = dec!(10000);
+        let plan = compute_property_plan(&p, &baremes, &listing);
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|w| w.contains("ne couvre pas les frais")));
     }
 
     #[test]

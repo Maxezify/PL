@@ -21,6 +21,23 @@ pub enum AgeBracket {
     Over36,
 }
 
+/// Composition du foyer : fixe la « catégorie de ménage » des plafonds de ressources PSLA / BRS / TVA 5,5 %
+/// (arrêté du 29/07/1987, ANIL 2026) et du logement intermédiaire (plafonds du Prêt Accession Action Logement).
+/// Le PTZ, lui, ne compte que le nombre d'occupants.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HouseholdComposition {
+    /// Personne seule, couple, ou couple avec enfants : catégorie = nombre d'occupants.
+    #[default]
+    Standard,
+    /// Personne seule avec une ou plusieurs personnes à charge : une catégorie au-dessus du nombre d'occupants
+    /// (PSLA / BRS / TVA 5,5 % et logement intermédiaire).
+    SingleParent,
+    /// Jeune ménage : couple (marié, pacsé ou en concubinage) sans personne à charge dont la somme des âges est
+    /// de 55 ans au plus. Catégorie 3 pour PSLA / BRS / TVA 5,5 % ; ligne « couple » pour le logement intermédiaire.
+    YoungCouple,
+}
+
 /// Type de garantie bancaire retenue avec La Banque Postale.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +111,9 @@ pub struct BorrowerProfile {
     pub age_bracket: AgeBracket,
     /// Nombre d'occupants du logement (1 ou 2+).
     pub household_size: u8,
+    /// Composition du foyer (jeune ménage, parent isolé) pour les catégories de ménage des plafonds de ressources.
+    #[serde(default)]
+    pub household_composition: HouseholdComposition,
     /// Primo-accédant (toujours vrai par défaut ici, mais modifiable).
     pub is_first_time_buyer: bool,
     /// Revenu Fiscal de Référence N-2 (avis d'imposition — PTZ / TVA 5,5% / BRS).
@@ -146,6 +166,7 @@ impl Default for BorrowerProfile {
             safety_cushion: dec!(6000),
             age_bracket: AgeBracket::Under36,
             household_size: 1,
+            household_composition: HouseholdComposition::Standard,
             is_first_time_buyer: true,
             rfr_n_minus_2: Some(dec!(34000)),
             private_sector_action_logement: true,
@@ -334,6 +355,17 @@ impl BorrowerProfile {
             MAX_STOCK_EUR,
         );
         c.range_int("Le nombre d'occupants", self.household_size as i64, 1, 12);
+        match self.household_composition {
+            HouseholdComposition::SingleParent if self.household_size < 2 => c.0.push(
+                "Un parent isolé occupe le logement avec au moins une personne à charge : indiquez 2 occupants ou plus."
+                    .to_string(),
+            ),
+            HouseholdComposition::YoungCouple if self.household_size != 2 => c.0.push(
+                "Un jeune ménage (couple sans personne à charge) compte exactement 2 occupants."
+                    .to_string(),
+            ),
+            _ => {}
+        }
         if let Some(rfr) = self.rfr_n_minus_2 {
             c.range("Le RFR N-2", rfr, z, MAX_STOCK_EUR);
         }
@@ -658,7 +690,9 @@ pub struct Baremes2026 {
     pub action_logement_rate_pct: Decimal,
     /// Durée maximale réglementaire Prêt Accession Action Logement (mois — 300 = 25 ans).
     pub action_logement_max_months: u16,
-    /// Plafonds de ressources PLI 2026 applicables au Prêt Accession Action Logement (Zone A / A bis).
+    /// Plafonds de ressources PLI 2026 applicables au Prêt Accession Action Logement : plafonds du logement
+    /// intermédiaire, zone A (service-public.fr, bail conclu en 2026 ; identiques en A bis pour 1 et 2 personnes,
+    /// plus hauts en A bis à partir de 3). Catégorie de ménage : voir `intermediate_housing_household_category`.
     pub action_logement_rfr_cap_1p: Decimal,
     pub action_logement_rfr_cap_2p: Decimal,
     pub action_logement_rfr_cap_3p: Decimal,
@@ -726,13 +760,13 @@ impl Default for Baremes2026 {
             action_logement_max_eur: dec!(30000),
             action_logement_rate_pct: dec!(1.00),
             action_logement_max_months: 300,
-            action_logement_rfr_cap_1p: dec!(43953),
-            action_logement_rfr_cap_2p: dec!(65691),
-            action_logement_rfr_cap_3p: dec!(78963),
-            action_logement_rfr_cap_4p: dec!(94585),
-            action_logement_rfr_cap_5p: dec!(111971),
-            action_logement_rfr_cap_6p: dec!(126001),
-            action_logement_rfr_cap_extra: dec!(14039),
+            action_logement_rfr_cap_1p: dec!(44344),
+            action_logement_rfr_cap_2p: dec!(66276),
+            action_logement_rfr_cap_3p: dec!(79666),
+            action_logement_rfr_cap_4p: dec!(95427),
+            action_logement_rfr_cap_5p: dec!(112968),
+            action_logement_rfr_cap_6p: dec!(127122),
+            action_logement_rfr_cap_extra: dec!(14164),
             min_reste_a_vivre_1p: dec!(950),
             min_reste_a_vivre_extra_person: dec!(400),
             credit_logement_fmg_rate_pct: dec!(1.00),
@@ -2350,6 +2384,39 @@ mod tests {
     fn default_profile_and_baremes_are_valid() {
         assert!(BorrowerProfile::default().validate().is_ok());
         assert!(Baremes2026::default().validate().is_ok());
+    }
+
+    /// Composition du foyer (audit du 08/12/2026) : absente des profils enregistrés avant la v0.8.10, elle vaut
+    /// « standard » ; elle doit rester cohérente avec le nombre d'occupants.
+    #[test]
+    fn household_composition_defaults_to_standard_and_matches_household_size() {
+        let mut json = serde_json::to_value(BorrowerProfile::default()).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("household_composition");
+        let old: BorrowerProfile = serde_json::from_value(json).unwrap();
+        assert_eq!(old.household_composition, HouseholdComposition::Standard);
+        assert_eq!(
+            serde_json::to_value(HouseholdComposition::YoungCouple).unwrap(),
+            "young_couple"
+        );
+        assert_eq!(
+            serde_json::to_value(HouseholdComposition::SingleParent).unwrap(),
+            "single_parent"
+        );
+
+        let mut p = BorrowerProfile::default();
+        p.household_composition = HouseholdComposition::SingleParent;
+        assert!(p.validate().unwrap_err().contains("parent isolé"));
+        p.household_size = 2;
+        assert!(p.validate().is_ok());
+        p.household_size = 4;
+        assert!(p.validate().is_ok());
+
+        p.household_composition = HouseholdComposition::YoungCouple;
+        assert!(p.validate().unwrap_err().contains("jeune ménage"));
+        p.household_size = 2;
+        assert!(p.validate().is_ok());
     }
 
     #[test]

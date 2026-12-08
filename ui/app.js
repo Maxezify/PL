@@ -1034,9 +1034,12 @@
     const envGrid = $('#overview-envelopes');
     envGrid.innerHTML = d.envelopes
       .map((env) => {
+        // Motif réel (plafond de ressources, usure, RFR manquant) : le badge ne devine plus « Plafond RFR ».
+        const reason = env.ineligibility_reason ? String(env.ineligibility_reason) : '';
         const badge = env.eligible
           ? `<span class="tag tag-ok">Éligible</span>`
-          : `<span class="tag tag-warn">Plafond RFR</span>`;
+          : `<span class="tag tag-warn">${/^RFR N-2/.test(reason) ? 'Plafond RFR' : 'Non finançable'}</span>`;
+        const reasonLine = reason ? `<div class="env-bank-note env-reason">${esc(reason)}</div>` : '';
         const ptzTxt = Number(env.ptz_amount) > 0
           ? `${fmtEur(env.ptz_amount)} (T${env.ptz_tranche})`
           : '0 €';
@@ -1059,6 +1062,7 @@
               ${badge}
             </div>
             <div class="env-price">${fmtEur(env.max_purchase_price)}</div>
+            ${reasonLine}
             ${bankNote}
             <div class="env-metrics">
               <div class="env-metric"><span>Crédit / Total proprio</span><strong>${fmtEur(creditMonthly)} · ${fmtEur(totalMonthly)}/m</strong></div>
@@ -3563,6 +3567,7 @@
       form.include_owner_charges_in_capacity.checked = Boolean(p.include_owner_charges_in_capacity ?? true);
       form.age_bracket.value = p.age_bracket;
       form.household_size.value = String(p.household_size);
+      form.household_composition.value = p.household_composition || 'standard';
       form.rfr_n_minus_2.value = p.rfr_n_minus_2 != null ? Number(p.rfr_n_minus_2) : '';
       form.private_sector_action_logement.checked = Boolean(p.private_sector_action_logement);
       form.is_first_time_buyer.checked = Boolean(p.is_first_time_buyer);
@@ -4468,6 +4473,7 @@
         include_owner_charges_in_capacity: e.target.include_owner_charges_in_capacity.checked,
         age_bracket: fd.get('age_bracket'),
         household_size: Number(fd.get('household_size')),
+        household_composition: fd.get('household_composition') || 'standard',
         rfr_n_minus_2: rfrRaw ? decStr(rfrRaw) : null,
         private_sector_action_logement: e.target.private_sector_action_logement.checked,
         is_first_time_buyer: e.target.is_first_time_buyer.checked,

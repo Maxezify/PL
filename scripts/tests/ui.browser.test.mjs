@@ -241,6 +241,77 @@ test('profil : 13e mois versé en deux fois, l’aide additionne les deux versem
   await ctx.close();
 });
 
+test('profil : jeune ménage et parent isolé passent au plafond BRS de la catégorie au-dessus ; foyers jusqu’à 8 personnes et plus', { skip: SKIP, timeout: 90000 }, async () => {
+  const original = (await (await fetch(`${base}/api/bootstrap`)).json()).profile;
+  const { ctx, page, errors } = await openUi();
+  try {
+    await page.click('#nav-finance');
+    const sizes = await page.$$eval('#profile-form [name="household_size"] option', (os) => os.map((o) => o.value));
+    assert.deepEqual(sizes, ['1', '2', '3', '4', '5', '6', '7', '8']);
+    assert.equal(await page.inputValue('#profile-form [name="household_composition"]'), 'standard');
+
+    let saved = null;
+    await page.route('**/api/profile', async (route) => {
+      if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+      await route.continue();
+    });
+    const save = async () => {
+      const [res] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT'),
+        page.click('#btn-save-profile'),
+      ]);
+      return res;
+    };
+    const brsCard = async () => {
+      await page.click('#nav-overview');
+      const card = page.locator('#overview-envelopes .envelope-card', { hasText: 'Bail Réel Solidaire' });
+      const txt = (await card.textContent()).replace(/\s+/g, ' ');
+      await page.click('#nav-finance');
+      return txt;
+    };
+
+    // Couple de 2 personnes, RFR 70 000 € : au-dessus du plafond BRS de 2 personnes (58 057 €)…
+    await page.selectOption('#profile-form [name="household_size"]', '2');
+    await page.fill('#profile-form [name="rfr_n_minus_2"]', '70000');
+    await page.fill('#profile-form [name="monthly_net_before_tax"]', '6000');
+    let res = await save();
+    assert.equal(res.status(), 200);
+    assert.equal(saved.household_composition, 'standard');
+    let card = await brsCard();
+    assert.match(card, /Plafond RFR/, card);
+    assert.match(card, /RFR N-2 \(70 000 €\) au-dessus du plafond Zone A 2026 \(58 057 €\)/, card);
+
+    // … mais un jeune ménage relève de la catégorie 3 (76 105 €) : le BRS redevient éligible.
+    await page.selectOption('#profile-form [name="household_composition"]', 'young_couple');
+    res = await save();
+    assert.equal(res.status(), 200);
+    assert.equal(saved.household_composition, 'young_couple');
+    const env = (await res.json()).envelopes.find((e) => e.kind === 'neuf_brs');
+    assert.equal(env.eligible, true);
+    card = await brsCard();
+    assert.match(card, /Éligible/, card);
+    assert.doesNotMatch(card, /au-dessus du plafond/, card);
+    assert.equal(await page.inputValue('#profile-form [name="household_composition"]'), 'young_couple');
+
+    // Incohérence refusée par le serveur avec un message clair : un parent isolé seul dans le logement.
+    await page.selectOption('#profile-form [name="household_size"]', '1');
+    await page.selectOption('#profile-form [name="household_composition"]', 'single_parent');
+    res = await save();
+    assert.equal(res.status(), 400);
+    await page.waitForSelector('#toast-stack .toast.error');
+    assert.match(await page.textContent('#toast-stack'), /parent isolé/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    const put = await fetch(`${base}/api/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+      body: JSON.stringify(original),
+    });
+    assert.equal(put.status, 200, 'profil d’origine restauré');
+  }
+});
+
 test('profil : la prime de vacances (1 % du salaire de l’année, 13e mois compris) est comptée d’office', { skip: SKIP, timeout: 60000 }, async () => {
   const { ctx, page, errors } = await openUi();
   await page.click('#nav-finance');
