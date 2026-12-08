@@ -920,3 +920,139 @@ test('audit demandes écrites : saisie nettoyée avant l’envoi au serveur, sau
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
   assert.ok(html.includes(`data-rm-letter-id="accord-principe" rows="8" maxlength="8000" spellcheck="true">\n${edited}</textarea>`), 'saut de ligne initial conservé');
 });
+
+/* ------------------------------------------------------------------ v0.9.3 : audit de la feuille de route */
+
+test('audit feuille de route : en mode courtier, accord de principe de votre banque, puis mandat, puis étude du courtier', () => {
+  const m = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {} } }));
+  const due = (id) => step(m, id).due;
+  // Les questions écrites et la vérification ORIAS peuvent se faire pendant que la banque étudie le dossier…
+  assert.ok(due('courtier-comparer') < due('courtier-mandat'));
+  assert.ok(due('courtier-orias') < due('courtier-mandat'));
+  // … mais le mandat se signe une fois l'accord de principe en main : on négocie les honoraires en connaissant la cible
+  assert.ok(due('rdv-banque') < due('courtier-mandat'), `accord de principe (${due('rdv-banque')}) avant le mandat (${due('courtier-mandat')})`);
+  assert.ok(due('courtier-mandat') < due('courtier-etude'), 'frais convenus par écrit avant tout travail (R519-26)');
+  assert.equal(due('courtier-mandat'), addDays(TODAY, R.constants.BROKER_DUE.mandate));
+  // Le chapitre banque explique, en mode courtier, pourquoi il vient d'abord
+  const p2 = m.phases.find((p) => p.id === 'p2');
+  assert.match(p2.intro.join(' '), /Mode courtier/);
+  assert.match(p2.intro.join(' '), /avant de signer le mandat/);
+  assert.match(step(m, 'rdv-banque').actions.join(' '), /avant de signer le mandat/);
+  // Le chapitre courtier donne l'ordre conseillé et la répartition des banques
+  const ph = m.phases.find((p) => p.id === 'p2-courtier');
+  assert.match(ph.intro.join(' '), /Ordre conseillé/);
+  assert.match(step(m, 'courtier-mandat').why + step(m, 'courtier-mandat').actions.join(' '), /accord de principe/);
+  // Hors mode courtier : rien ne change
+  const off = R.buildRoadmap(baseInput({ progress: { route: 'ancien', steps: {} } }));
+  assert.ok(!/Mode courtier/.test(off.phases.find((p) => p.id === 'p2').intro.join(' ')));
+  // Date clé du mandat alignée sur l'étape
+  const kd = m.keyDates.find((d) => /Mandat de courtage/.test(d.label));
+  assert.equal(kd.date, due('courtier-mandat'));
+  assert.match(kd.detail, /accord de principe/);
+});
+
+test('audit feuille de route : la durée du mandat couvre le calendrier jusqu’à l’acceptation de l’offre de prêt', () => {
+  const m = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {} } }));
+  const end = addDays(m.target, -R.constants.SCHEDULE.loanOfferAccepted);
+  assert.equal(end, '2027-06-05');
+  const clauses = letterOf(m, 'courtier-mandat', 'courtier-mandat-clauses').body;
+  assert.ok(!/\[3\] mois/.test(clauses), 'une durée de 3 mois signée avant la recherche expire avant l’avant-contrat');
+  assert.match(clauses, /jusqu’au 5 juin 2027 au moins/);
+  assert.match(clauses, /sans reconduction tacite/);
+  const mandat = step(m, 'courtier-mandat');
+  assert.match(mandat.actions.join(' '), /5 juin 2027/);
+  assert.match(mandat.details.join(' '), /prolong/);
+  // Au dépôt du dossier : vérifier que le mandat court encore
+  assert.match(step(m, 'dossier-pret').actions.join(' '), /mandat court encore/);
+  // Le guide ne conseille plus une durée courte sans dire qu'elle doit couvrir le calendrier
+  const B = require('../../ui/broker.js');
+  const g = JSON.stringify(B.buildBrokerGuide({ profile: { use_broker: true, lbp_nominal_rate_pct: 3.3, target_duration_years: 25 }, envelope: { total_borrowed: 200000, broker_fees: 2000 }, baremes: {} }));
+  assert.ok(!/préférez une durée courte \(quelques mois\)/.test(g));
+  assert.match(g, /jusqu’à l’offre de prêt/);
+  assert.match(g, /accord de principe de votre banque/);
+  assert.ok(!/Demandez-lui une attestation au montant de chaque offre/.test(g), 'une seule attestation par offre, celle de la banque d’abord');
+});
+
+test('audit feuille de route : une seule attestation par offre, aucune banque sollicitée deux fois', () => {
+  const m = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {} }, bankComparison: bankComparison('switch') }));
+  // L'attestation de la banque reste celle jointe aux offres ; celle du courtier ne sert qu'en recours
+  assert.match(step(m, 'attestation-financement').actions.join(' '), /Mode courtier/);
+  assert.match(step(m, 'courtier-etude').actions.join(' '), /seulement si La Banque Postale ne réédite pas/);
+  assert.match(letterOf(m, 'courtier-etude', 'courtier-attestation').body, /\[Si ma banque ne peut pas rééditer/);
+  // Pas de double dépôt : vous gardez votre banque, le courtier les autres
+  assert.match(step(m, 'concurrence-banques').actions.join(' '), /absente de la liste du courtier/);
+  assert.match(letterOf(m, 'dossier-pret', 'courtier-depot').body, /merci de ne pas les solliciter/);
+  assert.ok(!/Relancer chaque banque une semaine/.test(step(m, 'concurrence-banques').actions.join(' ')), 'en mode courtier, c’est le courtier qui relance ses banques');
+  assert.match(step(m, 'banque-accord-nouvelle').actions.join(' '), /courtier/);
+  const kd = m.keyDates.find((d) => /remis au courtier/.test(d.label));
+  assert.ok(!/si le mandat n’est pas exclusif/.test(kd.detail));
+  assert.match(kd.detail, /La Banque Postale/);
+  // Hors mode courtier : relance des banques inchangée
+  const off = R.buildRoadmap(baseInput({ progress: { route: 'ancien', steps: {} } }));
+  assert.match(step(off, 'concurrence-banques').actions.join(' '), /Relancer chaque banque une semaine/);
+});
+
+test('audit feuille de route : lien d’usure du trimestre, réservation et livraison au plus près des textes', () => {
+  const m = R.buildRoadmap(baseInput());
+  const usure = step(m, 'rdv-banque').links.find((l) => /usure/i.test(l.label));
+  assert.equal(usure.url, 'https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-dusure-2026-q4', 'page du trimestre, pas la page d’accueil');
+  const q1 = R.buildRoadmap(baseInput({ today: '2027-02-10' }));
+  assert.match(step(q1, 'rdv-banque').links.find((l) => /usure/i.test(l.label)).url, /taux-dusure-2027-q1$/);
+  // Contrat de réservation : rétractation comptée comme dans la loi, cas de restitution complet (R261-31)
+  const neuf = R.buildRoadmap(baseInput({ progress: { route: 'neuf', steps: {} } }));
+  const resa = step(neuf, 'contrat-reservation').details.join(' ');
+  assert.match(resa, /lendemain de la première présentation/);
+  assert.match(resa, /inférieur de 10 %/);
+  // Livraison : la consignation du solde est réservée aux réserves de conformité (R261-14)
+  const liv = step(neuf, 'livraison-reserves').actions.join(' ');
+  assert.ok(!/consigner le solde de 5 % en cas de réserves\./.test(liv));
+  assert.match(liv, /réserves sur la conformité/);
+});
+
+test('audit feuille de route : l’avertissement sur un mandat de 3 mois ne s’affiche que s’il est vrai', () => {
+  const long = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {} } }));
+  assert.match(step(long, 'courtier-mandat').details.join(' '), /mandat de 3 mois signé à la date prévue ici aurait expiré avant/);
+  // Date cible proche : avant-contrat moins de 3 mois après le mandat, la phrase serait fausse
+  const short = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {}, target_date: '2027-05-10' } }));
+  assert.ok(addDays(step(short, "courtier-mandat").due, 89) > addDays("2027-05-10", -R.constants.SCHEDULE.preContract), "moins de 3 mois entre le mandat et l’avant-contrat");
+  assert.ok(!/aurait expiré avant/.test(step(short, 'courtier-mandat').details.join(' ')));
+  assert.match(step(short, 'courtier-mandat').details.join(' '), /jusqu’à l’acceptation de l’offre de prêt \(vers le 16 avril 2027\)/);
+});
+
+test('audit feuille de route : 240 profils, étapes dans leur chapitre et enchaînements respectés', () => {
+  const ORDER = [
+    ['rdv-banque', 'attestation-financement'], ['rdv-banque', 'courtier-mandat'], ['courtier-comparer', 'courtier-mandat'],
+    ['courtier-orias', 'courtier-mandat'], ['courtier-mandat', 'courtier-etude'], ['attestation-financement', 'offre-ecrite'],
+    ['conditions-suspensives', 'dossier-pret'], ['dossier-pret', 'concurrence-banques'], ['banque-decision', 'banque-negocier'],
+    ['offre-pret', 'signature'],
+  ];
+  let profiles = 0;
+  for (const route of ['auto', 'ancien', 'neuf', 'brs']) {
+    for (const decision of [null, 'incomplete', 'stay', 'negotiate', 'switch']) {
+      for (const broker of [false, true]) {
+        for (const al of [true, false]) {
+          for (const target of [null, '2027-04-15', '2028-03-01']) {
+            const input = (broker ? brokerInput : baseInput)({ progress: { route, steps: {}, ...(target ? { target_date: target } : {}) }, bankComparison: decision ? bankComparison(decision) : null });
+            input.profile.private_sector_action_logement = al;
+            const m = R.buildRoadmap(input);
+            profiles += 1;
+            const tag = `${route}/${decision}/${broker}/${al}/${target}`;
+            const ids = stepIds(m);
+            assert.equal(new Set(ids).size, ids.length, `identifiants uniques (${tag})`);
+            for (const p of m.phases) {
+              assert.ok(p.window.start <= p.window.end, `fenêtre ${p.id} (${tag})`);
+              // Date cible par défaut : chaque étape obligatoire tombe dans la fenêtre de son chapitre
+              if (!target) for (const s of p.steps) if (!s.optional && s.due) assert.ok(s.due >= p.window.start && s.due <= p.window.end, `${s.id} hors de ${p.id} (${tag})`);
+            }
+            for (const [a, b] of ORDER) {
+              const x = step(m, a)?.due;
+              const y = step(m, b)?.due;
+              if (x && y) assert.ok(x < y, `${a} (${x}) avant ${b} (${y}) (${tag})`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(profiles, 240);
+});

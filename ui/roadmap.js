@@ -84,8 +84,12 @@
   };
   /** Budget validé avant la recherche, en jours après la date de départ. */
   const PRE_SEARCH_DUE = { alCheck: 14, bankMeeting: 21, attestation: 30 };
-  /** Mode courtier : questions écrites, vérification ORIAS, mandat et étude, en jours après la date de départ. */
-  const BROKER_DUE = { questions: 14, orias: 16, mandate: 21, study: 30 };
+  /**
+   * Mode courtier, en jours après la date de départ : questions écrites et vérification ORIAS pendant que la banque
+   * étudie le dossier ; mandat une fois l'accord de principe obtenu (PRE_SEARCH_DUE.bankMeeting), pour négocier les
+   * honoraires face à un objectif chiffré ; étude du courtier ensuite, ses frais étant convenus avant tout travail (R519-26).
+   */
+  const BROKER_DUE = { questions: 14, orias: 18, mandate: 28, study: 35 };
   /** Fin annoncée des offres « premier achat » de la Caisse d'Épargne et du Crédit Agricole d'Île-de-France. */
   const IDF_FIRST_BUYER_OFFERS_END = '2026-12-31';
   /** Entrée en vigueur des grilles tarifaires 2027 (La Banque Postale, LCL). */
@@ -164,6 +168,12 @@
     const d = parseIso(iso);
     if (!d) return '—';
     return d.toLocaleDateString('fr-FR', opts.short ? { day: 'numeric', month: 'short', year: 'numeric' } : { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+
+  /** Page des seuils d'usure du trimestre de la date donnée (même adresse que celle utilisée par le serveur). */
+  function usuryUrl(iso) {
+    const d = parseIso(iso) || new Date();
+    return `https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-dusure-${d.getFullYear()}-q${Math.floor(d.getMonth() / 3) + 1}`;
   }
 
   function fmtMonth(iso) {
@@ -495,7 +505,7 @@
       { date: addDays(T, -S.offerAccepted), label: 'Offre d’achat acceptée', kind: 'milestone', detail: 'Au plus tard, pour tenir la date cible.' },
       { date: preContract, label: 'Avant-contrat signé', kind: 'milestone', detail: 'Compromis ou promesse (ancien), contrat de réservation (neuf, BRS). 10 jours de rétractation ; le délai de la condition de prêt court dès la signature.' },
       c.useBroker
-        ? { date: addDays(T, -S.loanFiled), label: 'Dossier complet remis au courtier avec l’avant-contrat', kind: 'milestone', detail: 'Exigez son accusé de réception daté : une demande adressée à un courtier vaut demande de prêt. Action Logement en parallèle, à votre nom ; votre banque aussi si le mandat n’est pas exclusif.' }
+        ? { date: addDays(T, -S.loanFiled), label: 'Dossier complet remis au courtier avec l’avant-contrat', kind: 'milestone', detail: `Exigez son accusé de réception daté : une demande adressée à un courtier vaut demande de prêt. La même semaine, votre demande à ${c.bank.referenceName}, en direct, et, si votre plan en compte un, le prêt Action Logement, à votre nom.` }
         : { date: addDays(T, -S.loanFiled), label: 'Demandes de prêt déposées avec l’avant-contrat', kind: 'milestone', detail: 'Banque actuelle, deux concurrentes, un courtier et Action Logement, la même semaine. Gardez la preuve datée : c’est elle qui vous protège si le prêt est refusé.' },
       { date: addDays(T, -S.loanOfferIssued), label: 'Émission de l’offre de prêt', kind: 'milestone', detail: `Maintenue 30 jours au moins. Le PTZ retiendra votre revenu fiscal de référence ${c.offerYear - 2} (avis d’imposition ${c.offerYear - 1}).` },
       { date: addDays(preContract, S.loanConditionDays), label: `Fin du délai de la condition de prêt (${S.loanConditionDays} jours)`, kind: 'deadline', detail: 'Si l’offre de prêt n’est pas émise d’ici là, demandez au notaire un avenant de prolongation, signé par le vendeur, avant cette date.' },
@@ -523,7 +533,7 @@
     }
     list.push({ date: ECO_PTZ_OFFER_DEADLINE, label: 'Fin de l’Éco-PTZ (offres émises)', kind: 'deadline', detail: 'Utile pour l’ancien à rénover.' });
     if (c.useBroker) {
-      list.push({ date: addDays(c.start, BROKER_DUE.mandate), label: 'Mandat de courtage signé', kind: 'milestone', detail: 'Après comparaison écrite de 2 ou 3 courtiers et vérification à l’ORIAS. Honoraires, moment du paiement, durée et exclusivité écrits dans le mandat.' });
+      list.push({ date: addDays(c.start, BROKER_DUE.mandate), label: 'Mandat de courtage signé', kind: 'milestone', detail: 'Après l’accord de principe de votre banque, la comparaison écrite de 2 ou 3 courtiers et la vérification à l’ORIAS. Honoraires, moment du paiement, durée (jusqu’à l’offre de prêt) et exclusivité écrits dans le mandat.' });
     }
     const b = c.bank;
     if (b.decision === 'negotiate' || b.decision === 'switch') {
@@ -663,6 +673,13 @@
     const ref = c.bank.referenceName;
     const fee = c.brokerFee;
     const hasLoan = c.R.borrowed > 0;
+    // Le courtier ne dépose rien avant l'avant-contrat : son mandat doit courir jusqu'à l'acceptation de l'offre de prêt.
+    const preContract = addDays(c.target, -SCHEDULE.preContract);
+    const mandateEnd = addDays(c.target, -SCHEDULE.loanOfferAccepted);
+    // Un mandat de 3 mois signé à la date prévue ici expire-t-il avant l'avant-contrat ?
+    const threeMonths = parseIso(addDays(c.start, BROKER_DUE.mandate));
+    threeMonths.setMonth(threeMonths.getMonth() + 3);
+    const threeMonthsExpired = isoDate(threeMonths) < preContract;
     let feeTxt;
     if (fee > 0) {
       feeTxt = `${fmtEur(fee)} d’honoraires${c.profile.broker_fees_negotiated ? ', montant de votre mandat' : `, estimation prudente des barèmes (${c.brokerFeeRule}) à remplacer par le montant de votre mandat dans le profil`}`;
@@ -679,7 +696,8 @@
       window: { start: addDays(c.start, 7), end: addDays(c.start, BROKER_DUE.study) },
       goal: 'Un courtier immatriculé, un mandat clair et chiffré, et votre banque gardée comme point de comparaison.',
       intro: [
-        'Vous avez choisi le mode courtier : un intermédiaire en opérations de banque, immatriculé à l’ORIAS, présentera votre dossier à plusieurs banques et négociera pour vous. Il ne change pas l’ordre de l’achat : il étudie votre budget maintenant, mais ne dépose vos demandes de prêt qu’avec l’avant-contrat signé, comme vous l’auriez fait vous-même. Votre propre banque reste votre point de comparaison : gardez son accord de principe.',
+        'Vous avez choisi le mode courtier : un intermédiaire en opérations de banque, immatriculé à l’ORIAS, présentera votre dossier à plusieurs banques et négociera pour vous. Il ne change pas l’ordre de l’achat : il étudie votre budget maintenant, mais ne dépose vos demandes de prêt qu’avec l’avant-contrat signé, comme vous l’auriez fait vous-même.',
+        `Ordre conseillé : 1. l’accord de principe de ${ref}, obtenu vous-même (chapitre précédent) ; 2. pendant qu’elle étudie votre dossier, les questions écrites à 2 ou 3 courtiers et la vérification ORIAS ; 3. le mandat, une fois l’accord de principe en main : vous savez alors ce que le courtier doit battre, et c’est avant de signer que ses honoraires se négocient ; 4. son étude, qui recoupe votre budget. ${ref} reste à vous : vous la sollicitez vous-même, le courtier sollicite les autres banques, et vous lui dites par écrit lesquelles vous gardez, pour qu’aucune ne reçoive votre dossier deux fois.`,
         `Ce qu’il vous coûte : ${feeTxt}. Ces honoraires sont déjà inclus dans vos budgets, vos plans de financement et le TAEG ; ils ne peuvent être payés qu’après le versement effectif des fonds, le jour de l’acte (article L519-6 du Code monétaire et financier).`,
         c.brokerBreakEven != null
           ? `Ce qu’il vaut : sur votre prêt principal (${fmtEur(c.mainLoan)} sur ${c.years} ans à ${fmtPct(c.rate)}), chaque 0,10 point vaut ${fmtEur(c.saving10bp)} d’intérêts. Le courtier est rentable s’il obtient au moins ${fmtPts(c.brokerBreakEven)} de taux de moins que ${ref}, à conditions égales, ou l’équivalent en frais de dossier, garantie ou assurance. En dessous, c’est le temps gagné que vous payez.`
@@ -698,7 +716,7 @@
             'Ce qui distingue vraiment deux courtiers : les banques qu’ils sollicitent (votre piste a-t-elle besoin d’une banque qui distribue le PTZ, finance la VEFA ou le BRS ?), le moment où leurs honoraires deviennent dus, et l’exclusivité qu’ils demandent.',
           ],
           actions: [
-            'Envoyer le courrier ci-dessous à 2 ou 3 courtiers (réseau d’agences, courtier en ligne, courtier indépendant recommandé).',
+            'Envoyer le courrier ci-dessous à 2 ou 3 courtiers (réseau d’agences, courtier en ligne, courtier indépendant recommandé), sans attendre l’accord de principe : une question écrite n’engage à rien.',
             `Indiquer votre projet sans votre plafond : piste ${R.long}, signature visée en ${fmtMonth(c.target)}.`,
             'Reporter les réponses dans vos notes, question par question, et écarter tout courtier qui refuse de répondre par écrit.',
           ],
@@ -728,14 +746,16 @@
           title: 'Signer un mandat de courtage clair et chiffré',
           kind: 'must',
           due: addDays(c.start, BROKER_DUE.mandate),
-          why: 'Le mandat fixe ce que vous paierez et à quelles conditions : ce qui n’y est pas écrit se discute trop tard.',
+          why: `Le mandat fixe ce que vous paierez et à quelles conditions : ce qui n’y est pas écrit se discute trop tard. Signé avec l’accord de principe de ${ref} en main, il se négocie face à un objectif chiffré.`,
           details: [
             'Le mandat autorise le courtier à présenter votre dossier aux banques et à leur transmettre vos documents. Ses frais et sa rémunération doivent être convenus avec vous par écrit (ou sur un autre support durable) avant qu’il ne commence à travailler sur votre dossier ; il doit aussi vous dire s’il est payé par la banque pour votre prêt, et combien ou selon quel calcul (article R519-26 du Code monétaire et financier).',
             'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés (article L519-6, règle maintenue par la réforme du 20 novembre 2026). Un courtier qui demande un acompte ou des « frais d’ouverture de dossier » avant enfreint la loi : refusez. Seule exception : un service de conseil indépendant (article L519-6-1), qui compare un nombre suffisant de crédits du marché et n’est payé que par vous, jamais par une banque (articles L313-14 et L313-15 du Code de la consommation) ; son prix vous est indiqué par écrit avant de le commander.',
             'Certaines clauses rendent les honoraires dus même si vous obtenez vous-même votre prêt pendant le mandat, ou si vous refusez une offre conforme qu’il a obtenue. Ce n’est pas forcément illégal : c’est à négocier avant de signer.',
+            `Durée : le courtier ne dépose vos demandes qu’avec l’avant-contrat, prévu vers le ${fmtDate(preContract)} dans votre calendrier${threeMonthsExpired ? ' ; un mandat de 3 mois signé à la date prévue ici aurait expiré avant' : ''}. Faites-le courir jusqu’à l’acceptation de l’offre de prêt (vers le ${fmtDate(mandateEnd)}), sans reconduction tacite, ou faites prévoir une prolongation par écrit si votre recherche dure. Plus il est long, moins il doit être exclusif : au plus, une exclusivité limitée aux autres courtiers. Autre possibilité : ne le signer qu’une fois votre offre d’achat acceptée, l’accord de principe de votre banque suffisant pour chercher ; l’étude du courtier attend alors ce moment.`,
           ],
           actions: [
-            'Faire écrire dans le mandat : le montant ou le calcul exact des honoraires et leur base (prêt principal seul ou montant total), leur exigibilité au versement des fonds, la durée, l’exclusivité et les conditions de résiliation.',
+            `Ne le signer qu’avec l’accord de principe de ${ref} en main, et donner au courtier un objectif : faire mieux, à conditions égales${c.brokerBreakEven != null ? ` (au moins ${fmtPts(c.brokerBreakEven)} de taux en moins pour rembourser ses honoraires)` : ''}.`,
+            `Faire écrire dans le mandat : le montant ou le calcul exact des honoraires et leur base (prêt principal seul ou montant total), leur exigibilité au versement des fonds, la durée (jusqu’au ${fmtDate(mandateEnd)} au moins, sans reconduction tacite), l’exclusivité et les conditions de résiliation.`,
             `Garder le droit de solliciter vous-même ${ref}, et d’obtenir la liste des banques consultées et chaque proposition écrite.`,
             'Reporter le montant des honoraires dans le profil (onglet Crédit, partie « 5. Mode courtier » : montant, puis case « J’ai le montant écrit de mon mandat ») : tous les budgets sont recalculés.',
           ],
@@ -754,7 +774,7 @@
           ],
           actions: [
             `Comparer son plafond à celui de l’accord de principe de ${ref} et au budget de l’application (${fmtEur(R.maxPrice)} en piste ${R.label}, honoraires inclus).`,
-            'Lui demander une attestation au montant de chaque offre d’achat, pas à votre plafond.',
+            `Lui demander une attestation au montant de chaque offre d’achat seulement si ${ref} ne réédite pas la sienne à ce montant : une seule attestation par offre suffit.`,
           ],
           proof: 'Étude écrite du courtier, comparée à l’accord de principe de votre banque.',
           pitfalls: ['Retenir le plafond le plus élevé sans comprendre l’écart (durée, taux, aides supposées).'],
@@ -1189,7 +1209,7 @@
           '1. m’accuser réception de ce dossier par écrit, avec sa date de dépôt ;',
           '2. me donner la liste des banques que vous sollicitez et la date de chaque dépôt ;',
           '3. me transmettre chaque proposition écrite (taux, TAEG avec vos honoraires, assurance, garantie, frais, indemnités de remboursement anticipé, clauses) et chaque refus.',
-          `[Je consulte moi-même ${ref} : merci de ne pas la solliciter.]`,
+          `Je sollicite moi-même ${ref}[ et (autres banques que je garde)] : merci de ne pas les solliciter.`,
           '',
           `L’offre de prêt doit être émise au plus tard le [date limite de la condition suspensive].${alEligible && R.actionLogement > 0 ? ' Je dépose moi-même ma demande de prêt Action Logement.' : ''}`,
           '',
@@ -1589,7 +1609,7 @@
           '',
           'Merci pour votre projet de mandat. Avant de le signer, je souhaite y voir écrits les points suivants :',
           '- honoraires : [montant] € [ou (pourcentage) % de (base de calcul)], dus seulement si un prêt est effectivement versé grâce à votre intervention, et payables au versement des fonds ;',
-          '- durée : [3] mois, sans reconduction tacite, résiliable [conditions] ;',
+          `- durée : jusqu’au ${fmtDate(addDays(T, -SCHEDULE.loanOfferAccepted))} au moins (acceptation de l’offre de prêt prévue dans mon calendrier ; l’avant-contrat est attendu vers le ${fmtDate(addDays(T, -SCHEDULE.preContract))}), sans reconduction tacite, prolongeable par écrit, résiliable [conditions] ;`,
           `- exclusivité : [aucune / limitée aux autres courtiers] ; je reste libre de solliciter moi-même ${ref} ;`,
           '- transmission de la liste des banques consultées, de chaque proposition écrite et de chaque refus ;',
           '- le montant de toute rémunération que vous recevriez des banques pour ce prêt, ou son mode de calcul (article R519-26 du Code monétaire et financier).',
@@ -1611,7 +1631,7 @@
           '',
           `Pouvez-vous me remettre par écrit votre étude de ma capacité d’emprunt (montant, durée de ${years} ans, montage avec ${montagePhrase(R)}, mensualité assurance comprise, taux d’endettement) ? Je la comparerai à l’accord de principe de ${ref}.`,
           '',
-          'Je souhaiterais aussi une attestation de faisabilité à joindre à mes offres d’achat, rééditable au montant de chaque offre.',
+          '[Si ma banque ne peut pas rééditer son attestation au montant de chaque offre :] je souhaiterais aussi une attestation de faisabilité à joindre à mes offres d’achat, rééditable au montant de chaque offre.',
           '',
           'Bien cordialement,',
           '',
@@ -1759,6 +1779,9 @@
         intro: [
           'Avant de chercher, faites confirmer votre budget par une banque. À ce stade, elle étudie votre capacité d’emprunt, pas encore un bien : elle vous remet un accord de principe et une attestation de financement. Ni l’un ni l’autre ne l’engage (seule l’offre de prêt le fera), mais ils fixent jusqu’où vous pouvez aller et prouvent au vendeur que votre achat est finançable.',
           'La vraie demande de prêt viendra plus tard, une fois votre offre d’achat acceptée et l’avant-contrat signé : l’avant-contrat est une pièce obligatoire de toute demande de prêt. C’est à ce moment-là, pendant le délai de la condition suspensive, que vous mettrez les banques en concurrence, déposerez la demande de prêt Action Logement et ferez valider votre assurance déléguée (chapitre « Financement »).',
+          ...(c.useBroker
+            ? [`Mode courtier : commencez quand même ici, par ${ref}, en direct. Son accord de principe sert trois fois : il fixe votre budget de recherche, il donne au courtier l’objectif à battre, et c’est avec ses chiffres en main que vous négocierez ses honoraires, avant de signer le mandat (chapitre suivant). Vous garderez ensuite ${ref} pour vous : le courtier sollicitera les autres banques.`]
+            : []),
         ],
         steps: [
           {
@@ -1809,14 +1832,14 @@
               'Demander ce que la banque accepte d’écrire au contrat : frais de dossier réduits, pas d’indemnités de remboursement anticipé en cas de vente, modulation des échéances, transfert du prêt. La négociation viendra avec l’avant-contrat, face aux propositions concurrentes.',
               'Faire confirmer le respect de la règle HCSF : 35 % maximum, assurance comprise.',
               c.useBroker
-                ? 'Mode courtier : gardez ce rendez-vous. L’accord de principe de votre banque est le point de comparaison du courtier (chapitre « Courtier : choisir et mandater »).'
+                ? 'Mode courtier : gardez ce rendez-vous, et obtenez cet accord de principe avant de signer le mandat : c’est le point de comparaison du courtier et la base de la négociation de ses honoraires (chapitre « Courtier : choisir et mandater »).'
                 : 'Facultatif : demander à un courtier une étude de votre capacité d’emprunt pour recouper ce plafond.',
             ],
             proof: 'Accord de principe ou simulation signée par le conseiller.',
             pitfalls: ['Se contenter d’une simulation orale.', 'Prendre le taux de l’accord de principe pour acquis : seul celui de l’offre de prêt compte, et les taux peuvent bouger d’ici là.'],
             links: [
               { label: 'Prêt habitat à taux fixe (La Banque Postale)', url: 'https://www.labanquepostale.fr/particulier/emprunter/financement-logement-et-travaux/pret-habitat-taux-fixe.html' },
-              { label: 'Taux d’usure (Banque de France)', url: 'https://www.banque-france.fr/' },
+              { label: 'Taux d’usure du trimestre (Banque de France)', url: usuryUrl(c.today) },
             ],
             tab: 'finance',
           },
@@ -1834,6 +1857,9 @@
               'La demander à La Banque Postale après l’accord de principe.',
               `Montant à faire attester : ${fmtEur(R.maxPrice)} (piste ${R.label})${P ? ` et ${fmtEur(P.maxPrice)} (piste ${P.label})` : ''}.`,
               'La joindre à chaque offre d’achat, et la renouveler tous les 3 mois tant que vous cherchez.',
+              ...(c.useBroker
+                ? [`Mode courtier : c’est cette attestation que vous joignez à vos offres. Celle du courtier ne sert qu’en recours, si ${ref} ne réédite pas la sienne au montant de chaque offre.`]
+                : []),
             ],
             proof: 'Attestation datée de moins de 3 mois.',
             pitfalls: ['La présenter comme un accord de prêt : elle n’engage pas la banque, et le vendeur le sait.'],
@@ -2116,8 +2142,8 @@
             due: addDays(T, -S.preContract),
             why: 'Le contrat de réservation fixe le prix, la date de livraison et ce que vous recevrez.',
             details: [
-              'Le dépôt de garantie est versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Vous disposez de 10 jours pour vous rétracter après la remise du contrat, sans motif ni pénalité.',
-              'Le dépôt vous est rendu sans retenue notamment si le prêt prévu au contrat est refusé, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de sa valeur par rapport à ce qui était prévu. La restitution doit intervenir dans les 3 mois de votre demande.',
+              'Le dépôt de garantie est versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Vous disposez de 10 jours pour vous rétracter, sans motif ni pénalité, à compter du lendemain de la première présentation de la lettre recommandée qui vous notifie le contrat (ou de sa remise en main propre).',
+              'Le dépôt vous est rendu sans retenue notamment si les prêts prévus au contrat ne sont pas obtenus ou sont accordés pour un montant inférieur de 10 % aux prévisions, si le prix de vente dépasse de plus de 5 % le prix prévisionnel révisé, ou si le logement perd plus de 10 % de sa valeur par rapport à ce qui était prévu. La restitution doit intervenir dans les 3 mois de votre demande.',
               'Pendant le chantier, vous ne remboursez pas encore le crédit : la banque verse les fonds au promoteur à chaque appel, et vous payez seulement des intérêts intercalaires sur les sommes déjà versées, plus l’assurance emprunteur. Ils sont dus dès le premier déblocage et s’arrêtent quand le remboursement commence, après la livraison. Tant que vous êtes locataire, ils s’ajoutent à votre loyer. Ils ne sont pas compris dans le TAEG de l’offre (service-public.fr) : chiffrez-les à part avec le simulateur.',
             ],
             actions: [
@@ -2161,7 +2187,7 @@
             ],
             actions: [
               c.useBroker
-                ? `Remettre au courtier, dans la semaine, le dossier complet avec l’avant-contrat signé (courrier ci-dessous) et exiger son accusé de réception daté. Si le mandat n’est pas exclusif, déposer aussi la même demande chez ${ref} : deux circuits, les mêmes chiffres, la même semaine.`
+                ? `Vérifier d’abord que votre mandat court encore jusqu’à l’offre de prêt (date de fin écrite) ; sinon, le prolonger par écrit. Puis remettre au courtier, dans la semaine, le dossier complet avec l’avant-contrat signé (courrier ci-dessous), exiger son accusé de réception daté, et déposer vous-même la même demande chez ${ref} si votre mandat vous le permet : deux circuits, les mêmes chiffres, la même semaine, et aucune banque qui reçoit le dossier deux fois.`
                 : `Envoyer le même dossier, avec l’avant-contrat signé, à ${ref}, à deux autres banques et à un courtier, la même semaine : des propositions faites au même moment, sur les mêmes chiffres, sont comparables.`,
               'Demander exactement le prêt décrit dans la condition suspensive : montant au plus égal, même durée, taux au plus égal au taux maximal.',
               ...(offPlan
@@ -2220,9 +2246,10 @@
                 ? [
                     'Demander au courtier, une semaine après le dépôt, la liste des banques sollicitées et l’état de chaque demande (courrier ci-dessous) ; exiger chaque proposition écrite et chaque refus.',
                     'Saisir chaque proposition dans l’onglet Banques avec le modèle « Offre obtenue par un courtier » : ses honoraires y sont pré-remplis et comptés dans le coût réel ; corrigez-les s’ils diffèrent de votre mandat.',
+                    `Ne solliciter vous-même, en plus de ${ref}, qu’une banque absente de la liste du courtier, et le lui dire par écrit : une banque saisie par les deux canaux reçoit deux dossiers concurrents, et une offre obtenue en direct auprès d’une banque qu’il a sollicitée peut rendre ses honoraires exigibles selon votre mandat.`,
+                    `Relancer ${ref} (et toute banque sollicitée vous-même) une semaine après le dépôt ; le courtier relance les siennes. Comptez 2 à 3 semaines pour une réponse écrite.`,
                   ]
-                : []),
-              'Relancer chaque banque une semaine après le dépôt : comptez 2 à 3 semaines pour obtenir une réponse écrite.',
+                : ['Relancer chaque banque une semaine après le dépôt : comptez 2 à 3 semaines pour obtenir une réponse écrite.']),
               'Partir de l’annuaire de l’onglet Banques : pour chaque réseau, ce que disent ses grilles officielles, les questions à poser et une offre type à pré-remplir.',
               ...(c.usesPtz && under36
                 ? [`Moins de 36 ans avec PTZ : demander les prêts jeunes à taux zéro — Primo Jeunes de la Caisse d’Épargne Île-de-France (jusqu’à 20 000 €, annoncé jusqu’au 31/12/2026${addDays(T, -S.loanFiled) > IDF_FIRST_BUYER_OFFERS_END ? ' : demandez s’il a été reconduit' : ''}) et PTZ+X de la Banque Populaire (jusqu’à 25 000 €, sans date de fin publiée).`]
@@ -2331,7 +2358,7 @@
               'La garantie change souvent avec la banque. Crédit Logement intervient pour ses banques partenaires (dont La Banque Postale, BNP Paribas, Société Générale, LCL, CIC, Crédit Agricole et Crédit Mutuel) et restitue une partie de sa participation en fin de prêt ; les Caisses d’Épargne et les Banques Populaires n’en font pas partie et s’appuient sur d’autres cautions (CEGC dans l’exemple officiel de la Caisse d’Épargne Île-de-France, CASDEN pour les agents publics). Coût et part restituée diffèrent : vérifiez la garantie de chaque offre.',
             ],
             actions: [
-              `Confirmer à ${best} que vous retenez sa proposition et lui demander un accord écrit sur le montage exact de votre avant-contrat, sur ${c.years} ans (selon le bien retenu : piste ${R.label}, ${montage(R)}${P && P.eligible ? ` ; piste ${P.label}, ${montage(P)}` : ''}).`,
+              `Confirmer à ${best}${c.useBroker ? ' (par le courtier, si c’est lui qui vous l’a présentée)' : ''} que vous retenez sa proposition et lui demander un accord écrit sur le montage exact de votre avant-contrat, sur ${c.years} ans (selon le bien retenu : piste ${R.label}, ${montage(R)}${P && P.eligible ? ` ; piste ${P.label}, ${montage(P)}` : ''}).`,
               ...(c.usesPtz ? ['Faire confirmer par écrit qu’elle distribue le PTZ : seuls les établissements ayant signé une convention avec l’État le peuvent, et aucun n’est obligé de l’accorder.'] : []),
               'Demander quelle garantie elle prendra (Crédit Logement, caution de son réseau, hypothèque) et son coût exact, puis corriger l’offre dans l’onglet Banques si besoin.',
             ],
@@ -2547,7 +2574,7 @@
             ],
             actions: [
               'Venir avec un expert ou un commissaire de justice, une lampe et un niveau.',
-              'Noter chaque défaut sur le procès-verbal de livraison ; consigner le solde de 5 % en cas de réserves.',
+              'Noter chaque défaut sur le procès-verbal de livraison ; en cas de réserves sur la conformité, consigner le solde de 5 % (au lieu de le verser au promoteur) jusqu’à leur levée.',
               'Garanties : parfait achèvement 1 an, bon fonctionnement des équipements 2 ans, décennale 10 ans.',
             ],
             proof: 'PV de livraison signé avec la liste des réserves.',
@@ -2906,7 +2933,7 @@ ${esc(step.note)}</textarea>
     nbsp,
     placeholderCount,
     cleanUserText,
-    constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
+    constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, BROKER_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
     utils: { addDays, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso },
   };
   root.MaxenceRoadmap = api;
