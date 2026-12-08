@@ -718,6 +718,7 @@ test('informations recueillies : saisies dans la feuille de route, reprises en l
   }
 
   // Effacer les informations : les champs redeviennent modifiables, la dernière valeur reste
+  await page.click('#nav-roadmap');
   for (const [sid, id] of [['rdv-banque', 'bank-accord-rate'], ['rdv-banque', 'bank-accord-guarantee'], ['reservation-choix', 'lot-price'], ['reservation-choix', 'lot-acte-month']]) {
     const el = page.locator(`[data-rm-fact="${id}"][data-rm-fact-step="${sid}"]`);
     if (!(await el.isVisible())) await page.locator(`[data-rm-expand="${sid}"]`).click();
