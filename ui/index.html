@@ -467,14 +467,17 @@
             <div class="panel-head">
               <div>
                 <h2>Votre profil financier local</h2>
-                <p class="panel-sub">Enregistré uniquement sur votre PC · Recalcule instantanément toutes les gares et toutes les annonces</p>
-                <p class="panel-sub profile-split-intro">Vos informations de base se saisissent ici. Les réponses que vous recevrez (banque, Action Logement, courtier, notaire, promoteur) se notent dans la feuille de route : elles apparaissent ci-dessus et remplacent les hypothèses concernées, alors verrouillées et marquées « Reçu ».</p>
+                <p class="panel-sub">Enregistré uniquement sur votre PC. Chaque enregistrement recalcule les gares et les annonces.</p>
               </div>
               <button type="submit" class="btn btn-primary" id="btn-save-profile">Enregistrer &amp; Recalculer</button>
             </div>
+            <div class="profile-howto" id="profile-howto">
+              <p>Saisissez ici vos informations de base : coordonnées, revenus, épargne et charges.</p>
+              <p>Les réponses écrites que vous recevrez ensuite (banque, Action Logement, courtier, notaire, promoteur) se notent dans la feuille de route, à l'étape concernée. Elles s'affichent alors en haut de cet onglet, dans l'encadré « Informations recueillies dans la feuille de route », et remplacent les valeurs correspondantes de ce formulaire, qui passent en lecture seule avec la mention « Reçu ».</p>
+            </div>
 
             <div class="form-section-title">1. Informations de base</div>
-            <p class="panel-sub contact-intro">Vos nom, téléphone et adresse e-mail signent automatiquement chaque courrier type de la feuille de route : vous n'avez plus à les recopier. Le téléphone et l'e-mail sont facultatifs ; tant qu'ils sont vides, le courrier garde un repère entre crochets à compléter. Ils restent sur votre PC et ne sont envoyés à personne : c'est vous qui copiez le courrier dans votre messagerie.</p>
+            <p class="section-intro contact-intro">Vos nom, téléphone et adresse e-mail signent automatiquement chaque courrier type de la feuille de route : vous n'avez plus à les recopier. Le téléphone et l'e-mail sont facultatifs ; tant qu'ils sont vides, le courrier garde un repère entre crochets à compléter. Ils restent sur votre PC et ne sont envoyés à personne : c'est vous qui copiez le courrier dans votre messagerie.</p>
             <div class="form-grid-3 contact-grid">
               <label class="field">
                 <span>Prénom / Nom sur le dossier</span>
@@ -496,10 +499,11 @@
                 <label class="field">
                   <span>Revenu mensuel net avant impôt (€)</span>
                   <input type="number" step="0.01" min="0" name="monthly_net_before_tax" required />
-                  <small>Ligne « Net à payer avant impôt sur le revenu » d'un mois habituel, plus votre 13e mois de l'année divisé par 12. Exemple : 2 400 € par mois et un 13e mois de 2 400 € → 2 400 + 200 = 2 600 €. Versé en deux fois (par exemple 1 200 € en juin et 1 200 € en janvier) : c'est le total de l'année qui compte, le résultat est le même. Une prime versée chaque année se compte pareil (divisée par 12) ; pas les primes exceptionnelles. La prime de vacances de mai, 1&nbsp;% du salaire de l'année 13e mois compris, ajoute 1&nbsp;% : 2 626 € dans cet exemple ; l'aide ci-dessous la calcule.</small>
+                  <small>« Net à payer avant impôt » d'un mois habituel, plus 13e mois et primes annuelles divisés par 12 (sans les primes exceptionnelles). Exemple et calcul ci-dessous.</small>
                 </label>
                 <details class="income-helper" id="income-helper">
                   <summary>J'ai un 13e mois ou une prime annuelle : calculer pour moi</summary>
+                  <p class="income-helper-tip income-helper-example">Exemple : 2 400 € par mois et un 13e mois de 2 400 € → 2 400 + 200 = 2 600 €. Versé en deux fois (par exemple 1 200 € en juin et 1 200 € en janvier), c'est le total de l'année qui compte : le résultat est le même. Une prime versée chaque année se compte pareil (divisée par 12). La prime de vacances de mai, 1&nbsp;% du salaire de l'année 13e mois compris, ajoute 1&nbsp;% : 2 626 € dans cet exemple.</p>
                   <div class="income-helper-grid">
                     <label class="field">
                       <span>Net avant impôt d'un mois habituel, sans 13e mois ni prime (€)</span>
@@ -648,7 +652,7 @@
             </section>
 
             <div class="form-section-title">4. Paramètres du crédit La Banque Postale &amp; critères recherche</div>
-            <p class="panel-sub profile-split-intro">Durée et critères de recherche : vos choix. Taux, assurances, frais de dossier et garantie : des hypothèses, jusqu’à ce que l’accord de principe, l’offre de prêt ou l’assurance déléguée soient notés dans la feuille de route.</p>
+            <p class="section-intro">Durée et critères de recherche : vos choix. Taux, assurances, frais de dossier et garantie : des hypothèses, jusqu’à ce que l’accord de principe, l’offre de prêt ou l’assurance déléguée soient notés dans la feuille de route.</p>
             <div class="form-grid-3">
               <label class="field">
                 <span>Durée du prêt (ans)</span>
@@ -964,7 +968,7 @@
               </label>
             </div>
             <div class="form-section-title">Garantie Crédit Logement — estimations à ajuster avec votre offre LBP</div>
-            <p class="panel-sub" style="margin:-4px 0 10px;">Crédit Logement ne publie pas de grille officielle : valeurs par défaut calées sur l'exemple public le plus cité (Classic, 200 000 € → commission 650 € + FMG 2 010 €). Elles servent d'estimation générale tant que votre banque ne vous a pas donné de montant écrit. Quand vous l'avez (accord de principe, puis offre de prêt), notez-le dans la feuille de route ou dans l'onglet Crédit, rubrique 4 (« Frais de garantie écrits ») : il remplace cette estimation dans tous les calculs, sans qu'il faille retoucher les taux ci-dessous. Ne les modifiez que pour corriger l'estimation générale.</p>
+            <p class="section-intro">Crédit Logement ne publie pas de grille officielle : valeurs par défaut calées sur l'exemple public le plus cité (Classic, 200 000 € → commission 650 € + FMG 2 010 €). Elles servent d'estimation générale tant que votre banque ne vous a pas donné de montant écrit. Quand vous l'avez (accord de principe, puis offre de prêt), notez-le dans la feuille de route ou dans l'onglet Crédit, rubrique 4 (« Frais de garantie écrits ») : il remplace cette estimation dans tous les calculs, sans qu'il faille retoucher les taux ci-dessous. Ne les modifiez que pour corriger l'estimation générale.</p>
             <div class="form-grid-2">
               <label class="field">
                 <span>Participation FMG (% du capital)</span>
@@ -999,7 +1003,7 @@
               </label>
             </div>
             <div class="form-section-title">Frais de dossier La Banque Postale — grille officielle</div>
-            <p class="panel-sub" style="margin:-4px 0 10px;">Tarifs particuliers 2026 et 2027 : prêt immobilier amortissable 1 % du montant, minimum 500 € ; PTZ et Éco-PTZ gratuits. Appliqués au prêt principal, sauf si votre banque vous écrit un autre montant : notez-le dans la feuille de route (accord de principe) ou dans l'onglet Crédit, rubrique 4.</p>
+            <p class="section-intro">Tarifs particuliers 2026 et 2027 : prêt immobilier amortissable 1 % du montant, minimum 500 € ; PTZ et Éco-PTZ gratuits. Appliqués au prêt principal, sauf si votre banque vous écrit un autre montant : notez-le dans la feuille de route (accord de principe) ou dans l'onglet Crédit, rubrique 4.</p>
             <div class="form-grid-2">
               <label class="field">
                 <span>Frais de dossier (% du prêt principal)</span>
@@ -1011,7 +1015,7 @@
               </label>
             </div>
             <div class="form-section-title">Honoraires de courtier — estimation (mode courtier)</div>
-            <p class="panel-sub" style="margin:-4px 0 10px;">Repères publics, pas un tarif réglementé : les honoraires sont libres et se négocient (« autour de 1 % du montant emprunté », forfait chez certains courtiers, selon la Caisse d’Épargne). Appliqués au montant total emprunté (PTZ et Action Logement compris, par prudence), seulement en mode courtier et tant que le montant écrit dans votre mandat n’est pas noté (feuille de route, étape de la signature du mandat, ou onglet Crédit, rubrique 5).</p>
+            <p class="section-intro">Repères publics, pas un tarif réglementé : les honoraires sont libres et se négocient (« autour de 1 % du montant emprunté », forfait chez certains courtiers, selon la Caisse d’Épargne). Appliqués au montant total emprunté (PTZ et Action Logement compris, par prudence), seulement en mode courtier et tant que le montant écrit dans votre mandat n’est pas noté (feuille de route, étape de la signature du mandat, ou onglet Crédit, rubrique 5).</p>
             <div class="form-grid-3">
               <label class="field">
                 <span>Honoraires (% du montant emprunté)</span>

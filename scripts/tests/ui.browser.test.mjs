@@ -784,8 +784,8 @@ test('informations recueillies : saisies dans la feuille de route, reprises en l
   await ctx.close();
 });
 
-// Mesure, dans la page, de chaque texte long : lignes réellement affichées (une ligne = un fragment de texte
-// par colonne et par hauteur), caractères par ligne, et jusqu'où le texte va vers la droite de son bloc.
+// Mesure, dans la page, de chaque texte long : où commencent et finissent ses lignes réellement affichées,
+// et l'espace laissé entre deux paragraphes.
 function measureProse(selectors) {
   return selectors.map((sel) => {
     const el = document.querySelector(sel);
@@ -803,55 +803,35 @@ function measureProse(selectors) {
       range.selectNodeContents(n);
       rects.push(...[...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0));
     }
-    // Fragments à la même hauteur : une même ligne s'ils se touchent, deux colonnes s'ils sont séparés
-    const byTop = new Map();
+    // Une ligne = les fragments posés à la même hauteur
+    const rows = new Map();
     for (const r of rects) {
       const k = Math.round(r.top);
-      if (!byTop.has(k)) byTop.set(k, []);
-      byTop.get(k).push(r);
+      const row = rows.get(k) || { left: Infinity, right: -Infinity };
+      row.left = Math.min(row.left, r.left);
+      row.right = Math.max(row.right, r.right);
+      rows.set(k, row);
     }
-    const widths = [];
-    const starts = [];
-    for (const row of byTop.values()) {
-      row.sort((a, b) => a.left - b.left);
-      let start = row[0].left;
-      for (let i = 1; i <= row.length; i++) {
-        if (i === row.length || row[i].left - row[i - 1].right > 12) {
-          widths.push(row[i - 1].right - start);
-          starts.push(start);
-          if (i < row.length) start = row[i].left;
-        }
-      }
-    }
-    // Colonnes possibles à cette largeur (règle CSS : autant de colonnes de largeur minimale que la place permet,
-    // dans la limite du nombre maximal), et colonnes réellement remplies
-    const avail = right - left;
-    const colW = parseFloat(cs.columnWidth);
-    const gap = parseFloat(cs.columnGap) || 0;
-    const maxN = parseInt(cs.columnCount, 10);
-    const cols = Number.isFinite(colW)
-      ? Math.max(1, Math.min(Number.isFinite(maxN) ? maxN : Infinity, Math.floor((avail + gap) / (colW + gap))))
-      : Number.isFinite(maxN) ? maxN : 1;
-    const used = new Set(starts.map((x) => Math.floor((x - left + 2) / ((avail + gap) / cols)))).size;
-    // Largeur moyenne d'un caractère dans ce bloc, puis longueur des lignes pleines (90e centile) :
-    // la dernière ligne, courte, de chaque paragraphe ne fausse pas la mesure
-    const chars = [...el.querySelectorAll('p')].reduce((s, p) => s + p.textContent.trim().length, 0);
-    const charW = widths.reduce((s, w) => s + w, 0) / Math.max(1, chars);
-    const perLine = widths.map((w) => w / charW).sort((a, b) => a - b);
-    const maxRight = Math.max(...rects.map((r) => r.right));
+    const lines = [...rows.values()];
+    const paras = [...el.querySelectorAll(':scope > p')].map((p) => p.getBoundingClientRect());
+    const gaps = paras.slice(1).map((r, i) => r.top - paras[i].bottom);
     return {
       sel,
-      cpl: Math.round(perLine[Math.floor(perLine.length * 0.9)] || 0),
-      reach: +((maxRight - left) / (right - left)).toFixed(2),
-      lines: widths.length,
-      cols,
-      used,
+      columns: cs.columnCount,
+      lines: lines.length,
+      paras: paras.length,
+      // Toutes les lignes partent du bord gauche du bloc : une seule colonne
+      starts: [...new Set(lines.map((l) => Math.round(l.left - left)))],
+      // Jusqu'où va la ligne la plus longue, en part de la largeur du bloc
+      reach: +((Math.max(...lines.map((l) => l.right)) - left) / (right - left)).toFixed(2),
+      width: Math.round(right - left),
+      minGap: gaps.length ? Math.min(...gaps) : null,
       overflow: rects.some((r) => r.right > right + 1 || r.left < left - 1),
     };
   });
 }
 
-test('feuille de route : « En clair », guide de lecture et explications s’adaptent à la largeur de l’écran', { skip: SKIP, timeout: 120000 }, async () => {
+test('feuille de route : « En clair », guide de lecture et explications en lignes complètes sur toute la largeur', { skip: SKIP, timeout: 120000 }, async () => {
   const { ctx, page, errors } = await openUi();
   await page.click('#nav-roadmap');
   await page.locator('.rm-guide').waitFor();
@@ -866,30 +846,85 @@ test('feuille de route : « En clair », guide de lecture et explications s’ad
     '[data-rm-step="apport-matelas"] .rm-plain .rm-prose',
     '[data-rm-step="apport-matelas"] .rm-details .rm-prose',
   ];
-  // 1 080 px : fenêtre la plus étroite permise par l'application ; 2 560 px : très grand écran ; 3 440 px : écran
-  // ultra-large ; 3 840 px : écran 4K sans agrandissement
-  for (const width of [1080, 1366, 1920, 2560, 3440, 3840]) {
+  // 1 080 px : fenêtre la plus étroite permise par l'application ; 3 840 px : écran 4K sans agrandissement
+  for (const width of [1080, 1366, 1920, 2560, 3840]) {
     await page.setViewportSize({ width, height: 900 });
     await page.waitForTimeout(150);
     for (const m of await page.evaluate(measureProse, selectors)) {
       assert.ok(!m.missing, `${width} px : ${m.sel} présent`);
-      // Lignes confortables : ni trop courtes (texte haché), ni trop longues (l'œil perd la ligne suivante)
-      assert.ok(m.cpl >= 40 && m.cpl <= 95, `${width} px : ${m.sel} : lignes de ${m.cpl} caractères`);
-      // Le texte occupe la largeur de son bloc : chaque colonne qui peut recevoir au moins trois lignes est remplie.
-      // Un texte court (deux paragraphes de trois lignes, par exemple) peut laisser la dernière colonne vide
-      // plutôt que d'être haché ligne à ligne.
-      const needed = Math.min(m.cols, Math.floor(m.lines / 3));
-      assert.ok(m.used >= needed, `${width} px : ${m.sel} : ${m.used} colonne(s) remplie(s) sur ${m.cols} pour ${m.lines} lignes`);
-      if (m.lines >= 3 * m.cols) assert.ok(m.reach >= 0.85, `${width} px : ${m.sel} n'occupe que ${Math.round(m.reach * 100)} % de la largeur`);
+      assert.ok(m.columns === 'auto' || m.columns === '1', `${width} px : ${m.sel} en une seule colonne (${m.columns})`);
+      assert.deepEqual(m.starts, [0], `${width} px : ${m.sel} : chaque ligne part du bord gauche`);
+      // Dès qu'un paragraphe tient sur plusieurs lignes, il va jusqu'au bord droit avant de revenir à la ligne
+      if (m.lines > m.paras) assert.ok(m.reach >= 0.9, `${width} px : ${m.sel} s'arrête à ${Math.round(m.reach * 100)} % de ${m.width} px`);
+      // Un paragraphe = une idée : un espace visible le sépare du suivant
+      if (m.paras > 1) assert.ok(m.minGap >= 6, `${width} px : ${m.sel} : ${m.minGap} px entre deux paragraphes`);
       assert.ok(!m.overflow, `${width} px : ${m.sel} déborde de son bloc`);
     }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width} px : pas de défilement horizontal`);
   }
-  // Sur papier : une seule colonne, plus simple à suivre d'une page à l'autre
   await page.emulateMedia({ media: 'print' });
   const printed = await page.evaluate(() => [...document.querySelectorAll('.rm-prose')].map((el) => getComputedStyle(el).columnCount));
   assert.ok(printed.length > 10 && printed.every((c) => c === 'auto' || c === '1'), `impression en une colonne : ${[...new Set(printed)]}`);
   await page.emulateMedia({ media: 'screen' });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('Crédit : en-tête du profil lisible (sous-titre court, mode d’emploi aéré sur toute la largeur, aide du revenu concise)', { skip: SKIP, timeout: 120000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await page.click('#nav-finance');
+  await page.locator('#profile-form .panel-head').waitFor();
+  for (const width of [1080, 1366, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(150);
+    const r = await page.evaluate(() => {
+      const form = document.querySelector('#profile-form');
+      const fcs = getComputedStyle(form);
+      const inner = form.getBoundingClientRect().width - parseFloat(fcs.paddingLeft) - parseFloat(fcs.paddingRight);
+      const head = form.querySelector('.panel-head');
+      const howto = form.querySelector('#profile-howto');
+      const ps = howto ? [...howto.querySelectorAll('p')] : [];
+      const rects = ps.map((p) => p.getBoundingClientRect());
+      const hcs = howto && getComputedStyle(howto);
+      const income = form.querySelector('[name="monthly_net_before_tax"]').closest('label').querySelector('small');
+      const lh = income ? parseFloat(getComputedStyle(income).lineHeight) : 0;
+      return {
+        subs: [...head.querySelectorAll('p')].map((p) => p.textContent.trim()),
+        inHead: !!(howto && head.contains(howto)),
+        howtoWidth: howto ? howto.getBoundingClientRect().width / inner : 0,
+        gapAfterHead: howto ? howto.getBoundingClientRect().top - head.getBoundingClientRect().bottom : -1,
+        paras: ps.map((p) => p.textContent.trim()),
+        minGap: rects.slice(1).reduce((g, r, i) => Math.min(g, r.top - rects[i].bottom), Infinity),
+        fontSize: hcs ? parseFloat(hcs.fontSize) : 0,
+        lineHeight: hcs ? parseFloat(hcs.lineHeight) / parseFloat(hcs.fontSize) : 0,
+        incomeLines: income ? Math.round(income.getBoundingClientRect().height / lh) : 99,
+        helperText: form.querySelector('#income-helper').textContent,
+        // Grilles du formulaire : largeur de chaque colonne
+        grids: [...form.querySelectorAll('.form-grid-2, .form-grid-3')].map((g) => getComputedStyle(g).gridTemplateColumns.split(' ').map(parseFloat)),
+      };
+    });
+    // Sous le titre : une seule ligne courte, pas un paragraphe collé à un autre
+    assert.equal(r.subs.length, 1, `${width} px : un seul sous-titre (${r.subs.length})`);
+    assert.ok(r.subs[0].length <= 110, `${width} px : sous-titre court (${r.subs[0].length} caractères)`);
+    // Mode d'emploi : hors de l'en-tête (le bouton ne le comprime pas), sur toute la largeur du formulaire, aéré
+    assert.ok(!r.inHead, `${width} px : mode d’emploi sous l’en-tête`);
+    assert.ok(r.howtoWidth >= 0.98, `${width} px : mode d’emploi sur ${Math.round(r.howtoWidth * 100)} % de la largeur`);
+    assert.ok(r.gapAfterHead >= 8, `${width} px : ${r.gapAfterHead} px sous l’en-tête`);
+    assert.ok(r.paras.length >= 2 && r.minGap >= 6, `${width} px : paragraphes séparés (${r.minGap} px)`);
+    assert.ok(r.fontSize >= 13 && r.lineHeight >= 1.45, `${width} px : texte lisible (${r.fontSize} px, interligne ${r.lineHeight.toFixed(2)})`);
+    // L'aide sous « Revenu mensuel » tient en quelques lignes ; l'exemple chiffré est dans l'aide dépliable
+    assert.ok(r.incomeLines <= 5, `${width} px : aide du revenu sur ${r.incomeLines} lignes`);
+    // Colonnes égales : une liste déroulante au libellé long n'écrase plus sa voisine
+    for (const cols of r.grids) assert.ok(Math.max(...cols) - Math.min(...cols) <= 1, `${width} px : colonnes inégales ${cols.map(Math.round)}`);
+  }
+  const head = await page.evaluate(() => document.querySelector('#profile-howto').textContent);
+  // L'encadré où apparaissent les réponses est nommé (il n'existe pas tant que rien n'est reçu : « ci-dessus » ne désignait rien)
+  assert.doesNotMatch(head, /ci-dessus/);
+  assert.match(head, /« Informations recueillies dans la feuille de route »/);
+  assert.match(head, /« Reçu »/);
+  const helper = await page.evaluate(() => document.querySelector('#income-helper').textContent);
+  assert.match(helper, /2 400 \+ 200 = 2 600 €/);
+  assert.match(helper, /2 626 €/);
   assert.deepEqual(errors, []);
   await ctx.close();
 });

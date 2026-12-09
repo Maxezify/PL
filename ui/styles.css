@@ -741,6 +741,8 @@ html, body {
   color: var(--ink-primary);
   font-family: var(--font-sans);
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
 }
 .input-search:focus { outline: 2px solid var(--focus-ring); border-color: var(--accent-primary); }
 
@@ -860,14 +862,16 @@ html, body {
 }
 .form-section-title:first-of-type { margin-top: 4px; border-top: none; padding-top: 0; }
 
-.form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+/* Colonnes égales : minmax(0, 1fr) empêche une liste déroulante au libellé long d'élargir sa colonne */
+.form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .span-2 { grid-column: span 2; }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 .field > span { font-size: 12px; font-weight: 600; color: var(--ink-secondary); }
 .field small { font-size: 11px; color: var(--ink-muted); line-height: 1.3; }
@@ -2223,34 +2227,10 @@ html[data-theme="dark"] .leaflet-popup-tip {
 .rm-next-plain { color: var(--ink-primary); }
 
 /* Textes longs (« En clair », introductions, « Pour comprendre », guide de lecture, prochaine action) :
-   ils occupent toute la largeur disponible en se répartissant en colonnes, comme dans un journal.
-   Une colonne fait au moins 20em (environ 45 caractères) : une seule colonne dans une fenêtre étroite,
-   deux ou trois sur un écran large, quatre ou cinq sur un très grand écran. Les lignes gardent ainsi
-   une longueur confortable à lire (45 à 90 caractères environ), quelle que soit la taille de l'écran. */
-.rm-prose { columns: 20em 3; column-gap: 2.25em; column-rule: 1px solid var(--border-hairline); }
+   des lignes complètes, d'un bord à l'autre de leur encadré, quelle que soit la taille de l'écran.
+   Pas de colonnes (l'œil devrait remonter en haut de la suivante) ni de largeur maximale (elle laissait
+   un grand vide à droite sur grand écran). Chaque paragraphe est séparé du suivant par un espace. */
 .rm-prose p { orphans: 2; widows: 2; }
-.rm-prose.rm-prose-2 { columns: 20em 2; }
-/* Guide de lecture : rubriques courtes et indépendantes, chacune d'un seul tenant */
-.rm-prose.rm-prose-items { columns: 19em 4; }
-.rm-prose-items p { break-inside: avoid; }
-/* Très grand écran : une colonne de plus à chaque palier, pour que les lignes ne dépassent pas 90 caractères.
-   Le guide (huit rubriques) passe de quatre colonnes de deux rubriques à six, puis à huit. */
-@media (min-width: 2300px) {
-  .rm-prose { column-count: 4; }
-  .rm-prose.rm-prose-2 { column-count: 3; }
-}
-@media (min-width: 2700px) {
-  .rm-prose.rm-prose-items { column-count: 6; }
-}
-@media (min-width: 3000px) {
-  .rm-prose { column-count: 5; }
-  .rm-prose.rm-prose-2 { column-count: 4; }
-}
-@media (min-width: 3600px) {
-  .rm-prose { column-count: 6; }
-  .rm-prose.rm-prose-2 { column-count: 5; }
-  .rm-prose.rm-prose-items { column-count: 8; }
-}
 
 /* Guide de lecture et lexique : encadrés repliables */
 .rm-guide, .rm-glossary { padding: 0; }
@@ -2358,8 +2338,13 @@ html[data-theme="dark"] .leaflet-popup-tip {
   background: var(--accent-emerald-bg); border-color: var(--accent-emerald); color: var(--ink-primary); cursor: not-allowed;
 }
 .is-collected select:disabled, .is-collected input[type="checkbox"]:disabled { opacity: 1; }
-.profile-split-intro { margin: -4px 0 10px; }
-.contact-intro { margin: 0 0 10px; line-height: 1.45; }
+/* Mode d'emploi du profil : sous l'en-tête (le bouton ne le comprime pas), sur toute la largeur, paragraphes séparés */
+.profile-howto { margin: 0 0 18px; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--bg-subtle); font-size: 13px; line-height: 1.55; color: var(--ink-secondary); }
+.profile-howto p { margin: 0 0 6px; }
+.profile-howto p:last-child { margin-bottom: 0; }
+/* Introduction d'une rubrique de formulaire : texte courant lisible, détaché du titre et des champs */
+.section-intro { margin: 0 0 12px; font-size: 13px; line-height: 1.55; color: var(--ink-secondary); }
+.income-helper-example { margin-bottom: 8px; line-height: 1.45; }
 .baremes-intro { margin: 0 0 12px; line-height: 1.45; }
 .contact-grid { margin-bottom: 12px; }
 .resource-caps { margin: 12px 0 4px; padding: 12px 14px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-canvas); }
@@ -2420,7 +2405,6 @@ html[data-theme="dark"] .leaflet-popup-tip {
   .rm-glossary { box-shadow: none; break-before: page; }
   .rm-glossary > summary::before { content: none; }
   .rm-plain, .rm-phase-plain { break-inside: avoid; }
-  .rm-prose, .rm-prose.rm-prose-2, .rm-prose.rm-prose-items { columns: auto; column-rule: none; }
 }
 
 

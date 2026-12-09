@@ -10,7 +10,14 @@
  *    (l'ancien avec travaux est réservé aux zones B2/C) ; ressources = max(RFR N-2, coût total / 9) ;
  *    résidence principale (8 mois par an) pendant 6 ans à compter du déblocage ; seuls les établissements
  *    ayant signé une convention avec l'État le distribuent, et aucun n'est obligé de l'accorder.
- *  - Éco-PTZ : jusqu'à 50 000 €, offres émises jusqu'au 31/12/2027, cumulable avec le prêt principal.
+ *  - Éco-PTZ (service-public F19905) : 7 000 € (fenêtres seules), 15 000 € (une autre action), 25 000 € (deux),
+ *    30 000 € (trois ou plus), 50 000 € (rénovation globale) ; offres émises jusqu'au 31/12/2027, cumulable
+ *    avec le prêt principal ; artisans RGE ; travaux achevés dans les 3 ans ; demandé avec le prêt d'achat, les
+ *    devis détaillés peuvent être remis au plus tard au versement.
+ *  - DPE (service-public A17975, A18446) : classe G non décente pour tout bail signé, renouvelé ou reconduit
+ *    depuis le 1/1/2025, classe F à partir du 1/1/2028 (projet de loi « relance du logement » en discussion fin
+ *    2026 : calendrier susceptible de changer) ; facteur de conversion de l'électricité 1,9 (2026) puis 1,7
+ *    (1/1/2027), étiquette recalculée gratuitement sur l'Observatoire DPE de l'Ademe.
  *  - Prêt Action Logement : 1 % (hors assurance), jusqu'à 30 000 € en zone A, salariés du privé, sous conditions.
  *  - Offre de prêt : maintenue 30 jours au moins, acceptée au plus tôt le 11e jour (réflexion de 10 jours),
  *    caduque si la vente n'est pas conclue dans les 4 mois de l'acceptation ; refuser une offre ne coûte aucun
@@ -922,7 +929,7 @@
         id: 'ptz',
         label: 'Prêt à taux zéro (PTZ)',
         cap: num(caps.ptz_cap),
-        note: `Pour le PTZ, le revenu comparé au plafond est le plus élevé de deux montants : votre revenu fiscal de référence, et le prix du logement divisé par 9. Pour rester sous ce plafond, le prix du logement ne doit donc pas dépasser ${fmtEur(num(caps.ptz_cap) * 9)}.`,
+        note: `Pour le PTZ, le revenu comparé au plafond est le plus élevé de deux montants : votre revenu fiscal de référence, et le coût total de l’opération (pour un logement neuf, essentiellement son prix) divisé par 9. Pour rester sous ce plafond, ce coût total ne doit donc pas dépasser ${fmtEur(num(caps.ptz_cap) * 9)}.`,
       },
       {
         id: 'brs',
@@ -1424,8 +1431,8 @@
     moves.push({
       id: 'bold-passoire',
       title: 'La passoire thermique décotée + Éco-PTZ',
-      pitch: `Un T2 classé F ou G se négocie avec une forte décote : classé G, il ne peut plus être loué depuis le 1er janvier 2025 ; classé F, il ne le pourra plus à partir de 2028. Achetez-le moins cher, puis financez l’isolation, les fenêtres ou le chauffage avec un Éco-PTZ (jusqu’à 50 000 € à 0 %, offres jusqu’au ${fmtDate(ECO_PTZ_OFFER_DEADLINE)}) et MaPrimeRénov’. En zone A, le PTZ ne finance pas l’ancien du marché libre : l’Éco-PTZ est alors le seul prêt à 0 % possible.`,
-      risk: 'Devis d’artisans RGE obligatoires avant l’offre ; travaux de façade ou de toiture soumis au vote de la copropriété ; bien compter le reste à charge.',
+      pitch: `Un T2 classé F ou G se vend en général moins cher qu’un logement mieux classé, parce que le louer devient interdit : depuis le 1er janvier 2025, un logement classé G ne peut plus faire l’objet d’un nouveau bail, ni d’un renouvellement ou d’une reconduction du bail en cours ; ce sera le cas des logements classés F à partir du 1er janvier 2028. Ces règles ne visent que la location : vous pouvez y habiter. Achetez-le moins cher, puis financez l’isolation, les fenêtres ou le chauffage avec un Éco-PTZ à 0 % (7 000 € pour les seules fenêtres, 15 000 € pour un autre type de travaux, 25 000 € pour deux, 30 000 € pour trois ou plus, jusqu’à 50 000 € pour une rénovation globale ; offres jusqu’au ${fmtDate(ECO_PTZ_OFFER_DEADLINE)}) et, selon vos revenus, les aides MaPrimeRénov’. En zone A, le PTZ ne finance pas l’ancien du marché libre : l’Éco-PTZ est alors le seul prêt à 0 % possible.`,
+      risk: 'Ce calendrier peut changer : fin 2026, un projet de loi sur le logement, encore en discussion au Parlement, prévoit d’assouplir ou de supprimer ces interdictions de louer, ce qui réduirait la décote. Le calcul du DPE a été revu au 1er janvier 2026 et l’est de nouveau au 1er janvier 2027, en faveur du chauffage électrique : un logement chauffé à l’électricité peut gagner une classe, et une étiquette recalculée s’obtient gratuitement sur l’Observatoire DPE de l’Ademe avec le numéro du DPE. Travaux confiés à des artisans RGE et terminés dans les 3 ans ; demandé avec le prêt d’achat, l’Éco-PTZ peut être accordé sur un descriptif des travaux, les devis détaillés étant remis au plus tard au versement. Façade, toiture ou isolation des murs : vote de la copropriété. Bien compter le reste à charge.',
     });
     moves.push({
       id: 'bold-dossier',
@@ -2748,14 +2755,14 @@
             why: 'Une visite de 20 minutes sans méthode rate les défauts qui coûtent cher.',
             details: [
               'Dans l’ancien en copropriété (loi Carrez) : si la surface réelle est inférieure de plus de 5 % à celle indiquée dans l’acte, vous pouvez demander une baisse de prix proportionnelle dans l’année qui suit la signature. Mesurer dès la visite évite la surprise et donne un argument de négociation.',
-              'DPE : depuis le 1er janvier 2025, un logement classé G ne peut plus être proposé à la location comme logement décent, et les logements F suivront en 2028. Cela ne vous empêche pas d’y habiter, mais pèse sur le prix et sur la revente.',
+              'DPE : depuis le 1er janvier 2025, un logement classé G n’est plus un logement décent pour la location : il ne peut plus faire l’objet d’un nouveau bail, ni d’un renouvellement ou d’une reconduction du bail en cours. Ce sera le cas des logements classés F à partir du 1er janvier 2028 (un projet de loi en discussion fin 2026 pourrait changer ce calendrier). Cela ne vous empêche pas d’y habiter, mais pèse sur le prix et sur la revente.',
             ],
             actions: [
               'Mesurer vous-même la surface au télémètre laser et la comparer à la surface Carrez annoncée.',
               'Bruit : visiter en semaine en fin de journée, fenêtres fermées puis ouvertes.',
               'Humidité : traces au plafond, odeurs, moisissures derrière les meubles, ventilation présente et fonctionnelle.',
               'Électricité (tableau, différentiel 30 mA), eau chaude (âge du ballon ou de la chaudière), fenêtres (double vitrage).',
-              'DPE : lettre, date et cohérence avec le chauffage réel ; montant des charges et de la taxe foncière.',
+              'DPE : lettre, date et cohérence avec le chauffage réel ; montant des charges et de la taxe foncière. Chauffage électrique et DPE réalisé avant le changement de calcul (1er janvier 2026, puis 1er janvier 2027) : demandez le numéro du DPE, l’étiquette recalculée s’obtient gratuitement sur l’Observatoire DPE de l’Ademe.',
               'Parties communes : état de la cage d’escalier, de la toiture visible, de la façade.',
             ],
             proof: 'Fiche de visite remplie dans les notes de l’annonce.',

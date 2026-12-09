@@ -1284,27 +1284,70 @@ test('pédagogie : guide de lecture, explications en clair et lexique affichés,
   assert.match(html, /<p class="rm-next-plain">/, 'prochaine action expliquée');
 });
 
-test('pédagogie : chaque texte long est posé dans un bloc à colonnes adaptées à la largeur de l’écran', () => {
+test('pédagogie : chaque texte long s’écrit en lignes complètes, sur toute la largeur, un paragraphe après l’autre', () => {
   const m = R.buildRoadmap(baseInput());
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['apport-matelas']) });
   const steps = m.phases.flatMap((p) => p.steps);
   const count = (re) => (html.match(re) || []).length;
-  // Le titre reste au-dessus, sur toute la largeur ; seuls les paragraphes se répartissent en colonnes
-  assert.equal(count(/<div class="rm-plain"><strong class="rm-plain-title">En clair<\/strong><div class="rm-prose">/g), steps.length);
-  assert.equal(count(/<div class="rm-phase-plain"><strong class="rm-plain-title">Ce chapitre en clair<\/strong><div class="rm-prose">/g), m.phases.length);
-  assert.equal(count(/<div class="rm-phase-intro"><div class="rm-prose">/g), m.phases.filter((p) => p.intro && p.intro.length).length);
-  assert.equal(count(/<div class="rm-details"><strong>Pour comprendre<\/strong><div class="rm-prose">/g), steps.filter((s) => s.details && s.details.length).length);
-  // Guide : chaque rubrique reste d'un seul tenant ; prochaine action : au plus deux colonnes
-  assert.match(html, /<div class="rm-guide-body rm-prose rm-prose-items">/);
+  // Le titre reste au-dessus ; chaque paragraphe est un <p> distinct : on revient à la ligne entre deux idées
+  assert.equal(count(/<div class="rm-plain"><strong class="rm-plain-title">En clair<\/strong><div class="rm-prose"><p>/g), steps.length);
+  assert.equal(count(/<div class="rm-phase-plain"><strong class="rm-plain-title">Ce chapitre en clair<\/strong><div class="rm-prose"><p>/g), m.phases.length);
+  assert.equal(count(/<div class="rm-phase-intro"><div class="rm-prose"><p>/g), m.phases.filter((p) => p.intro && p.intro.length).length);
+  assert.equal(count(/<div class="rm-details"><strong>Pour comprendre<\/strong><div class="rm-prose"><p>/g), steps.filter((s) => s.details && s.details.length).length);
+  assert.match(html, /<div class="rm-guide-body rm-prose rm-prose-items"><p><strong>/);
   assert.match(html, /<div class="rm-next-text rm-prose rm-prose-2"><p class="rm-next-plain">/);
-  // Plus de largeur maximale en caractères : c'est elle qui laissait un grand vide à droite sur grand écran
+  // Ni colonnes (difficiles à suivre : l'œil doit remonter en haut de la colonne suivante), ni largeur maximale
+  // (elle laissait un grand vide à droite sur grand écran) : le texte va d'un bord à l'autre de son encadré
   const css = readFileSync(new URL('../../ui/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.rm-prose \{ columns: 20em 3;/);
-  for (const sel of ['.rm-plain p', '.rm-phase-plain p', '.rm-guide-body p']) {
+  assert.doesNotMatch(css, /(^|[\s{;])columns\s*:/m, 'aucune mise en colonnes');
+  assert.doesNotMatch(css, /(^|[\s{;])column-(count|width|rule|gap|span|fill)\s*:/m, 'aucune propriété de colonnes');
+  for (const sel of ['.rm-plain p', '.rm-phase-plain p', '.rm-guide-body p', '.rm-phase-intro p', '.rm-details p', '.rm-next p']) {
     const rule = css.match(new RegExp(`^${sel.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`, 'm'));
     assert.ok(rule, `règle ${sel}`);
     assert.doesNotMatch(rule[1], /max-width/, `${sel} sans largeur maximale`);
+    assert.match(rule[1], /margin: 0 0 \d+px/, `${sel} : un espace sépare deux paragraphes`);
   }
+});
+
+test('DPE : interdiction de louer décrite exactement (nouveau bail, renouvellement), calendrier susceptible de changer, calcul revu en 2026 et 2027 ; Éco-PTZ précis', () => {
+  const m = R.buildRoadmap(baseInput());
+  const passoire = m.boldMoves.find((b) => b.id === 'bold-passoire');
+  assert.ok(passoire, 'piste « passoire thermique »');
+  const all = `${passoire.pitch} ${passoire.risk}`;
+  // Service-public (A17975) : l'interdiction vise les baux signés, renouvelés ou reconduits tacitement depuis le
+  // 1er janvier 2025 ; un bail en cours n'est pas rompu. « Il ne peut plus être loué » était trop absolu.
+  assert.doesNotMatch(all, /ne peut plus être loué/);
+  assert.match(all, /nouveau bail/);
+  assert.match(all, /renouvel/);
+  assert.match(all, /1er janvier 2025/);
+  assert.match(all, /1er janvier 2028/);
+  // Vous pouvez y habiter : l'interdiction ne vise que la location
+  assert.match(all, /habiter/);
+  // Projet de loi « relance du logement » en discussion fin 2026 : le calendrier peut changer
+  assert.match(all, /projet de loi/);
+  // Calcul du DPE revu au 1er janvier 2026 puis au 1er janvier 2027, en faveur du chauffage électrique (A18446)
+  assert.match(all, /1er janvier 2026/);
+  assert.match(all, /1er janvier 2027/);
+  assert.match(all, /Observatoire DPE/);
+  // Éco-PTZ (F19905) : montants par nombre de travaux, 50 000 € seulement pour une rénovation globale ; demandé avec
+  // le prêt d'achat, les devis détaillés peuvent être remis jusqu'au versement : pas « obligatoires avant l'offre »
+  assert.match(all, /7 000/);
+  assert.match(all, /30 000/);
+  assert.match(all, /50 000 € pour une rénovation globale/);
+  assert.doesNotMatch(all, /obligatoires avant l’offre/);
+  assert.match(all, /au plus tard au versement/);
+  assert.match(all, /3 ans/);
+  // Plus de « forte décote » chiffrée sans source
+  assert.doesNotMatch(all, /forte décote/);
+  // Protocole de visite : même règle exacte
+  const visit = m.phases.flatMap((p) => p.steps).find((s) => s.details && s.details.some((d) => /^DPE :/.test(d)));
+  assert.ok(visit, 'étape de visite avec la règle DPE');
+  const dpe = visit.details.find((d) => /^DPE :/.test(d));
+  assert.match(dpe, /nouveau bail/);
+  assert.match(dpe, /1er janvier 2028/);
+  assert.match(dpe, /projet de loi/);
+  assert.match(dpe, /habiter/);
+  assert.ok(visit.actions.some((a) => /^DPE :.*Observatoire DPE/.test(a)), 'action de visite : DPE recalculé');
 });
 
 test('pédagogie : dépôt de garantie, acte authentique et courtier décrits sans approximation', () => {

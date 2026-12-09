@@ -86,6 +86,7 @@ impl Storage {
         };
         storage.init_schema()?;
         storage.ensure_defaults()?;
+        storage.upgrade_superseded_baremes()?;
         Ok(storage)
     }
 
@@ -204,6 +205,22 @@ impl Storage {
             tx.commit()?;
         }
 
+        Ok(())
+    }
+
+    /// Barèmes enregistrés (et dernier instantané officiel) : remplace les valeurs par défaut corrigées depuis
+    /// une version précédente, sans toucher aux valeurs saisies à la main (voir `upgrade_superseded_defaults`).
+    fn upgrade_superseded_baremes(&self) -> Result<()> {
+        if let Some(mut baremes) = self.get_kv::<Baremes2026>("baremes")? {
+            if !baremes.upgrade_superseded_defaults().is_empty() && baremes.validate().is_ok() {
+                self.set_kv("baremes", &baremes)?;
+            }
+        }
+        if let Some(mut snapshot) = self.get_baremes_official_snapshot()? {
+            if !snapshot.upgrade_superseded_defaults().is_empty() && snapshot.validate().is_ok() {
+                self.set_baremes_official_snapshot(&snapshot)?;
+            }
+        }
         Ok(())
     }
 
@@ -723,11 +740,10 @@ impl Storage {
                 serde_json::to_string(&bundle.profile)?,
                 now
             ])?;
-            kv_stmt.execute(params![
-                "baremes",
-                serde_json::to_string(&bundle.baremes)?,
-                now
-            ])?;
+            // Sauvegarde faite avant une correction de valeur par défaut : la valeur erronée n'est pas réimportée
+            let mut baremes = bundle.baremes.clone();
+            let _ = baremes.upgrade_superseded_defaults();
+            kv_stmt.execute(params!["baremes", serde_json::to_string(&baremes)?, now])?;
             kv_stmt.execute(params![
                 "weights",
                 serde_json::to_string(&bundle.weights)?,
@@ -902,6 +918,58 @@ pub fn default_lbp_checklist() -> Vec<ChecklistItem> {
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    /// Barèmes enregistrés par une version antérieure à la correction des plafonds Action Logement (v0.8.10) :
+    /// à l'ouverture comme à l'import d'une ancienne sauvegarde, les valeurs par défaut erronées sont remplacées.
+    fn stale_baremes() -> Baremes2026 {
+        Baremes2026 {
+            action_logement_rfr_cap_1p: dec!(43953),
+            action_logement_rfr_cap_2p: dec!(65691),
+            action_logement_rfr_cap_extra: dec!(14039),
+            // Valeur personnelle : conservée
+            notary_debours_eur: dec!(1350),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stale_default_baremes_are_upgraded_on_open_and_on_backup_import() {
+        let dir = std::env::temp_dir().join(format!("mi-baremes-{}", Uuid::new_v4().simple()));
+        let db = dir.join("db.sqlite");
+        {
+            let store = Storage::open(&db).unwrap();
+            store.save_baremes(&stale_baremes()).unwrap();
+            store
+                .set_baremes_official_snapshot(&stale_baremes())
+                .unwrap();
+        }
+        let store = Storage::open(&db).unwrap();
+        let b = store.get_baremes().unwrap();
+        assert_eq!(b.action_logement_rfr_cap_1p, dec!(44344));
+        assert_eq!(b.action_logement_rfr_cap_2p, dec!(66276));
+        assert_eq!(b.action_logement_rfr_cap_extra, dec!(14164));
+        assert_eq!(
+            b.notary_debours_eur,
+            dec!(1350),
+            "valeur personnelle conservée"
+        );
+        // L'instantané officiel suit : une prochaine synchronisation ne prend pas 44 344 € pour une saisie manuelle
+        let snap = store.get_baremes_official_snapshot().unwrap().unwrap();
+        assert_eq!(snap.action_logement_rfr_cap_1p, dec!(44344));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Import d'une sauvegarde faite avant la correction
+        let src = Storage::open_in_memory().unwrap();
+        src.save_baremes(&stale_baremes()).unwrap();
+        let bundle = src.export_backup().unwrap();
+        assert_eq!(bundle.baremes.action_logement_rfr_cap_1p, dec!(43953));
+        let dst = Storage::open_in_memory().unwrap();
+        dst.import_backup(&bundle).unwrap();
+        let b = dst.get_baremes().unwrap();
+        assert_eq!(b.action_logement_rfr_cap_1p, dec!(44344));
+        assert_eq!(b.notary_debours_eur, dec!(1350));
+    }
 
     #[test]
     fn backup_export_and_restore_roundtrip() {

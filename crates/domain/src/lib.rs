@@ -334,6 +334,9 @@ pub fn is_valid_email(email: &str) -> bool {
     };
     let local_ok = !local.is_empty()
         && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
         && local
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
@@ -393,13 +396,20 @@ pub fn normalize_phone(raw: &str) -> String {
         Some(d) => format!("0{} {}", &d[..1], pairs(&d[1..])),
         // Numéro étranger avec l'indicatif écrit « 00 » (« 0041 22… ») : « + » à la place, le reste tel quel
         None if compact.starts_with("00") && !compact.starts_with("000") => {
-            let after_zeros = trimmed
+            // « (0) » (zéro à omettre depuis l'étranger) et parenthèses autour de l'indicatif retirés
+            let cleaned: String = trimmed
+                .replace("(0)", "")
+                .chars()
+                .filter(|c| !matches!(c, '(' | ')'))
+                .collect();
+            let after_zeros = cleaned
                 .char_indices()
                 .filter(|(_, c)| c.is_ascii_digit())
                 .nth(1)
-                .map_or(trimmed.len(), |(i, c)| i + c.len_utf8());
+                .map_or(cleaned.len(), |(i, c)| i + c.len_utf8());
             let rest =
-                trimmed[after_zeros..].trim_start_matches([' ', '.', '-', '\u{a0}', '\u{202f}']);
+                cleaned[after_zeros..].trim_start_matches([' ', '.', '-', '\u{a0}', '\u{202f}']);
+            let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
             format!("+{rest}")
         }
         None => trimmed,
@@ -585,6 +595,68 @@ impl BorrowerProfile {
 }
 
 impl Baremes2026 {
+    /// Remplace les valeurs par défaut d'une version précédente, corrigées depuis, quand elles sont restées telles
+    /// quelles dans les barèmes enregistrés. Sans cela, une correction livrée dans une mise à jour n'atteint que les
+    /// nouvelles installations : les barèmes déjà enregistrés gardent l'erreur jusqu'à la prochaine synchronisation
+    /// réussie (une fois par semaine au plus, jamais hors ligne). Une valeur saisie à la main, différente de
+    /// l'ancienne valeur par défaut, n'est jamais modifiée. Renvoie les champs mis à jour.
+    pub fn upgrade_superseded_defaults(&mut self) -> Vec<&'static str> {
+        let current = Self::default();
+        let mut upgraded = Vec::new();
+        let mut upgrade =
+            |name: &'static str, field: &mut Decimal, new: Decimal, old: &[Decimal]| {
+                if *field != new && old.contains(field) {
+                    *field = new;
+                    upgraded.push(name);
+                }
+            };
+        // v0.8.10 : plafonds du logement intermédiaire 2025 repris par erreur pour 2026
+        // (fiche Action Logement de mars 2026 : 44 344 / 66 276 / 79 666 / 95 427 / 112 968 / 127 122 € + 14 164 €)
+        upgrade(
+            "action_logement_rfr_cap_1p",
+            &mut self.action_logement_rfr_cap_1p,
+            current.action_logement_rfr_cap_1p,
+            &[dec!(43953)],
+        );
+        upgrade(
+            "action_logement_rfr_cap_2p",
+            &mut self.action_logement_rfr_cap_2p,
+            current.action_logement_rfr_cap_2p,
+            &[dec!(65691)],
+        );
+        upgrade(
+            "action_logement_rfr_cap_3p",
+            &mut self.action_logement_rfr_cap_3p,
+            current.action_logement_rfr_cap_3p,
+            &[dec!(78963)],
+        );
+        upgrade(
+            "action_logement_rfr_cap_4p",
+            &mut self.action_logement_rfr_cap_4p,
+            current.action_logement_rfr_cap_4p,
+            &[dec!(94585)],
+        );
+        upgrade(
+            "action_logement_rfr_cap_5p",
+            &mut self.action_logement_rfr_cap_5p,
+            current.action_logement_rfr_cap_5p,
+            &[dec!(111971)],
+        );
+        upgrade(
+            "action_logement_rfr_cap_6p",
+            &mut self.action_logement_rfr_cap_6p,
+            current.action_logement_rfr_cap_6p,
+            &[dec!(126001)],
+        );
+        upgrade(
+            "action_logement_rfr_cap_extra",
+            &mut self.action_logement_rfr_cap_extra,
+            current.action_logement_rfr_cap_extra,
+            &[dec!(14039)],
+        );
+        upgraded
+    }
+
     /// Refuse les barèmes hors de toute plausibilité (saisie manuelle, import de sauvegarde ou synchronisation en ligne).
     pub fn validate(&self) -> Result<(), String> {
         let z = Decimal::ZERO;
@@ -2977,6 +3049,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn superseded_default_baremes_are_upgraded_but_manual_values_kept() {
+        // Barèmes enregistrés avant la v0.8.10 : plafonds Action Logement 2025 repris par erreur pour 2026
+        let mut stored = Baremes2026::default();
+        stored.action_logement_rfr_cap_1p = dec!(43953);
+        stored.action_logement_rfr_cap_2p = dec!(65691);
+        stored.action_logement_rfr_cap_3p = dec!(78963);
+        stored.action_logement_rfr_cap_4p = dec!(94585);
+        stored.action_logement_rfr_cap_5p = dec!(111971);
+        stored.action_logement_rfr_cap_6p = dec!(126001);
+        stored.action_logement_rfr_cap_extra = dec!(14039);
+        let upgraded = stored.upgrade_superseded_defaults();
+        assert_eq!(upgraded.len(), 7, "{upgraded:?}");
+        assert_eq!(stored.action_logement_rfr_cap_1p, dec!(44344));
+        assert_eq!(stored.action_logement_rfr_cap_2p, dec!(66276));
+        assert_eq!(stored.action_logement_rfr_cap_3p, dec!(79666));
+        assert_eq!(stored.action_logement_rfr_cap_4p, dec!(95427));
+        assert_eq!(stored.action_logement_rfr_cap_5p, dec!(112968));
+        assert_eq!(stored.action_logement_rfr_cap_6p, dec!(127122));
+        assert_eq!(stored.action_logement_rfr_cap_extra, dec!(14164));
+        assert!(stored.validate().is_ok());
+        // Deuxième passage : rien à faire
+        assert!(stored.upgrade_superseded_defaults().is_empty());
+
+        // Une valeur saisie à la main (ni l'ancienne valeur par défaut, ni la nouvelle) n'est jamais touchée
+        let mut manual = Baremes2026::default();
+        manual.action_logement_rfr_cap_1p = dec!(45000);
+        manual.action_logement_rfr_cap_2p = dec!(65691);
+        let upgraded = manual.upgrade_superseded_defaults();
+        assert_eq!(upgraded, vec!["action_logement_rfr_cap_2p"]);
+        assert_eq!(manual.action_logement_rfr_cap_1p, dec!(45000));
+        assert_eq!(manual.action_logement_rfr_cap_2p, dec!(66276));
+
+        // Barèmes à jour : aucun changement
+        assert!(Baremes2026::default()
+            .upgrade_superseded_defaults()
+            .is_empty());
+    }
+
+    #[test]
     fn fr_num_formats_numbers_the_french_way() {
         assert_eq!(fr_num(27.14, 1), "27,1");
         assert_eq!(fr_num(-18.75, 1), "-18,8");
@@ -3021,6 +3132,10 @@ mod tests {
             ("0041 22 000 00 00", "+41 22 000 00 00"),
             ("00 41 22 000 00 00", "+41 22 000 00 00"),
             ("0032-2-000-00-00", "+32-2-000-00-00"),
+            // Parenthèses autour de l'indicatif : le numéro est remis au propre, sans parenthèse orpheline
+            ("(00) 41 22 000 00 00", "+41 22 000 00 00"),
+            ("(0041) 22 000 00 00", "+41 22 000 00 00"),
+            ("0041 (0)22 000 00 00", "+41 22 000 00 00"),
             ("", ""),
             ("   ", ""),
         ] {
@@ -3066,6 +3181,10 @@ mod tests {
             "prenom.nom@example..com",
             "prenom.nom@-example.com",
             "prenom.nom@example.com\u{202E}",
+            // Point en tête, en fin ou doublé avant le @ : refusé par les messageries (RFC 5322, « dot-atom »)
+            ".prenom@example.com",
+            "prenom.@example.com",
+            "prenom..nom@example.com",
         ] {
             let p = BorrowerProfile {
                 contact_email: bad.into(),
