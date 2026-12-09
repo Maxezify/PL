@@ -106,8 +106,8 @@ after(async () => {
   if (dataDir) rmSync(dataDir, { recursive: true, force: true });
 });
 
-async function openUi({ theme = 'light', bypassCSP = false } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, bypassCSP });
+async function openUi({ theme = 'light', bypassCSP = false, viewport = { width: 1360, height: 900 } } = {}) {
+  const ctx = await browser.newContext({ viewport, bypassCSP });
   await ctx.route('**/*', (r) => (new URL(r.request().url()).hostname === '127.0.0.1' ? r.continue() : r.abort()));
   await ctx.route('**/api/open-external**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"opened":false,"url":""}' }));
   await ctx.route('**/api/crawl/start**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
@@ -206,6 +206,47 @@ test('accessibilité WCAG 2.2 AA (axe-core) : aucun défaut dans les neuf onglet
       found.push(...v.map((x) => `${theme}/${view} ${x}`));
     }
     await ctx.close();
+  }
+  assert.deepEqual(found, []);
+});
+
+test('accessibilité WCAG 2.2 AA (axe-core) : aide hors plafond (carte grisée) et téléphone (390 px), thèmes clair et sombre', { skip: SKIP || (!AXE && 'axe-core absent (AXE_CORE_PATH)'), timeout: 180000 }, async () => {
+  // Revenu au-dessus du plafond BRS / TVA 5,5 % (38 844 € pour une personne) : deux cartes d'enveloppe grisées
+  const original = (await (await fetch(`${base}/api/bootstrap`)).json()).profile;
+  const put = (profile) => fetch(`${base}/api/profile`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
+  assert.equal((await put({ ...original, rfr_n_minus_2: '41000' })).status, 200);
+  const found = [];
+  try {
+    for (const [theme, width] of [['light', 1360], ['dark', 1360], ['light', 390], ['dark', 390]]) {
+      const { ctx, page } = await openUi({ theme, bypassCSP: true, viewport: { width, height: 900 } });
+      await page.addScriptTag({ content: AXE });
+      assert.ok((await page.locator('#overview-envelopes .envelope-card.disabled, .envelope-card.disabled').count()) >= 1, 'au moins une carte grisée');
+      for (const view of width === 390 ? VIEWS : ['overview']) {
+        await page.click(`#nav-${view}`);
+        await page.waitForTimeout(500);
+        const v = await page.evaluate(async () =>
+          (
+            await window.axe.run(document, {
+              runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+              resultTypes: ['violations'],
+            })
+          ).violations.map((x) => `${x.id} (${x.nodes.length}) : ${x.nodes[0]?.target.join(' ')}`)
+        );
+        found.push(...v.map((x) => `${theme}/${width}/${view} ${x}`));
+      }
+      // Une zone défilante reçoit le focus et porte un nom ; une zone qui ne défile pas n'ajoute pas d'arrêt clavier
+      const regions = await page.evaluate(() =>
+        [...document.querySelectorAll('.rm-table-wrap, .lots-table-wrap, #listings-list, #listing-detail')]
+          .filter((el) => el.offsetParent)
+          .map((el) => ({ scrolls: el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1, tab: el.getAttribute('tabindex'), name: el.getAttribute('aria-label') }))
+      );
+      for (const r of regions) {
+        if (r.tab === '0') assert.ok(r.scrolls && r.name, JSON.stringify(r));
+      }
+      await ctx.close();
+    }
+  } finally {
+    assert.equal((await put(original)).status, 200);
   }
   assert.deepEqual(found, []);
 });

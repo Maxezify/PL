@@ -4280,7 +4280,7 @@ ${esc(step.note)}</textarea>
               )}</p>`
             : ''
         }
-        <div class="rm-table-wrap">
+        <div class="rm-table-wrap" role="region" aria-label="Tableau des pistes d’achat">
           <table class="rm-table">
             <thead><tr><th scope="col">Piste</th><th scope="col">Budget max</th><th scope="col">PTZ</th><th scope="col">Action Logement</th><th scope="col">Mensualité</th><th scope="col">Surface médiane*</th><th scope="col">Gares accessibles</th></tr></thead>
             <tbody>${routeRows}</tbody>

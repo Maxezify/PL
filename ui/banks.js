@@ -956,7 +956,7 @@
             <p class="panel-sub">Calcul exact au centime, mois par mois · Écart positif = moins cher que la référence · Seuil pour changer de banque : ${esc(fmtEur(cmp.switch_threshold_eur))} · Souplesse : clauses obtenues sur 4</p>
           </div>
         </div>
-        <div class="rm-table-wrap">
+        <div class="rm-table-wrap" role="region" aria-label="Comparatif des offres de prêt">
           <table class="rm-table bk-table">
             <thead><tr><th scope="col">Banque</th><th scope="col">Taux</th><th scope="col">Mensualité</th><th scope="col">TAEG</th><th scope="col">Coût sur ${esc(String(cmp.horizon_years))} ans</th><th scope="col">Coût total</th><th scope="col">Écart sur ${esc(String(cmp.horizon_years))} ans</th><th scope="col">Souplesse</th><th scope="col">Statut</th></tr></thead>
             <tbody>${rows}</tbody>

@@ -3219,7 +3219,7 @@
       <div class="detail-section lots-section">
         <h3>Lots T2 du programme (${lots.length})</h3>
         <p class="lots-cap">${capLine} · <b>${a.offersUnderCeiling}</b> lot${a.offersUnderCeiling > 1 ? 's' : ''} sous le plafond, <b>${a.financeableLots}</b> finançable${a.financeableLots > 1 ? 's' : ''} d’après le plan LBP complet.</p>
-        <div class="lots-table-wrap">
+        <div class="lots-table-wrap" role="region" aria-label="Lots T2 du programme">
           <table class="lots-table">
             <thead><tr><th>Lot · surface · étage</th><th class="num">Prix · €/m²</th><th>Plafond</th><th title="Crédit + assurance par mois · taux d’endettement HCSF">Plan LBP</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -5276,9 +5276,50 @@
     });
   }
 
+  /**
+   * Zones qui défilent (tableaux larges, liste et fiche d'annonces). Sur petit écran, une zone qui déborde sans rien de
+   * focalisable à l'intérieur reçoit le focus clavier, pour la faire défiler aux flèches (WCAG 2.1.1). Elle le perd
+   * dès qu'elle ne déborde plus, pour ne pas ajouter d'arrêt clavier inutile sur grand écran.
+   */
+  const SCROLL_REGIONS = '.rm-table-wrap, .lots-table-wrap, #listings-list, #listing-detail';
+  const FOCUSABLE_INSIDE =
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+  function syncScrollableRegions() {
+    for (const el of document.querySelectorAll(SCROLL_REGIONS)) {
+      const scrolls = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+      if (scrolls && !el.querySelector(FOCUSABLE_INSIDE)) {
+        if (!el.hasAttribute('tabindex')) {
+          el.setAttribute('tabindex', '0');
+          el.dataset.scrollFocus = '1';
+        }
+      } else if (el.dataset.scrollFocus) {
+        el.removeAttribute('tabindex');
+        delete el.dataset.scrollFocus;
+      }
+    }
+  }
+
+  function watchScrollableRegions() {
+    let queued = false;
+    const schedule = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        syncScrollableRegions();
+      });
+    };
+    // Rendus, changement d'onglet (classes) et volets dépliés ; le tabindex posé ici n'est pas observé (pas de boucle)
+    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'open'] });
+    window.addEventListener('resize', schedule);
+    schedule();
+  }
+
   applyTheme(state.theme, { persist: false });
   syncMapPointFilterUI();
   bindEvents();
+  watchScrollableRegions();
   loadBootstrap()
     .then(() => {
       syncMapPointFilterUI();

@@ -329,7 +329,7 @@
       : '';
     const checklist = s.checklist ? `<ul class="rm-list br-checklist">${s.checklist.map((c) => `<li>${txt(c)}</li>`).join('')}</ul>` : '';
     const table = s.table
-      ? `<div class="rm-table-wrap"><table class="rm-table br-table">
+      ? `<div class="rm-table-wrap" role="region" aria-label="${txt(s.title)}"><table class="rm-table br-table">
           <thead><tr>${s.tableHead.map((h) => `<th scope="col">${txt(h)}</th>`).join('')}</tr></thead>
           <tbody>${s.table.map(([a, b, c]) => `<tr><th scope="row">${txt(a)}</th><td>${txt(b)}</td><td>${txt(c)}</td></tr>`).join('')}</tbody>
         </table></div>`
