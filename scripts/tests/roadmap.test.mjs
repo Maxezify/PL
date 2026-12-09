@@ -445,6 +445,9 @@ test('typographie : espaces insécables dans les montants et les unités, jamais
   assert.equal(R.nbsp('entre 600 et 2 500 €'), 'entre 600 et 2 500 €');
   assert.equal(R.nbsp('22 jours ouvrés, 10 ans, 1 %, dans 45 j'), '22 jours ouvrés, 10 ans, 1 %, dans 45 j');
   assert.equal(R.nbsp('en 2026 et 2027, 3 derniers relevés, 5 janvier'), 'en 2026 et 2027, 3 derniers relevés, 5 janvier');
+  // Guillemets et ponctuation haute : jamais seuls en début ou en fin de ligne
+  assert.equal(R.nbsp('les « frais de notaire » : oui ; non ? si !'), 'les «\u00a0frais de notaire\u00a0»\u00a0: oui\u00a0; non\u00a0? si\u00a0!');
+  assert.equal(R.nbsp('https://www.orias.fr et 8 h 15'), 'https://www.orias.fr et 8 h 15');
   const m = R.buildRoadmap(baseInput({ progress: { steps: { 'rdv-banque': { note: 'taux 3 % sur 25 ans' } } } }));
   const html = R.renderRoadmapHtml(m, { openIds: new Set(['rdv-banque']) });
   assert.ok(html.includes('>\ntaux 3 % sur 25 ans</textarea>'), 'la note est restituée telle quelle (saut de ligne après <textarea> ignoré par le navigateur)');
@@ -1055,4 +1058,205 @@ test('audit feuille de route : 240 profils, étapes dans leur chapitre et encha�
     }
   }
   assert.equal(profiles, 240);
+});
+
+test('coordonnées : nom, téléphone et e-mail du profil signent chaque courrier type', () => {
+  const contact = { display_name: 'Prénom Nom', contact_phone: '06 39 98 06 25', contact_email: 'prenom.nom@example.com' };
+  const m = R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, ...contact } }));
+  let count = 0;
+  for (const s of allSteps(m)) {
+    for (const l of s.letters || []) {
+      count += 1;
+      assert.ok(!/\[Téléphone\]|\[Adresse e-mail\]|\[Vos prénom et nom\]/.test(l.body), `${s.id}/${l.id} : coordonnées à compléter`);
+      assert.ok(l.body.endsWith('Prénom Nom\n06 39 98 06 25\nprenom.nom@example.com'), `${s.id}/${l.id} : signature complète`);
+    }
+  }
+  assert.ok(count >= 20, `${count} courriers vérifiés`);
+  // Coordonnées absentes : la place reste marquée, à compléter à la main
+  const empty = R.buildRoadmap(baseInput());
+  const l = step(empty, 'rdv-banque').letters[0];
+  assert.match(l.body, /\n\[Vos prénom et nom\]\n\[Téléphone\]\n\[Adresse e-mail\]$/);
+  // Un seul des deux : l'autre reste à compléter
+  const phoneOnly = R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, contact_phone: '01 99 00 10 34' } }));
+  assert.match(step(phoneOnly, 'rdv-banque').letters[0].body, /\n01 99 00 10 34\n\[Adresse e-mail\]$/);
+});
+
+test('coordonnées : une version modifiée qui a gardé les crochets de signature est complétée, sans autre changement', () => {
+  const contact = { display_name: 'Prénom Nom', contact_phone: '06 39 98 06 25', contact_email: 'prenom.nom@example.com' };
+  const before = R.buildRoadmap(baseInput());
+  const example = step(before, 'rdv-banque').letters[0].body;
+  const edited = example.replace('Madame, Monsieur,', 'Bonjour Madame Martin,');
+  const after = R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, ...contact }, progress: { steps: { 'rdv-banque': { letters: { 'accord-principe': edited } } } } }));
+  const l = step(after, 'rdv-banque').letters[0];
+  assert.equal(l.edited, true);
+  assert.match(l.body, /^Objet : .*\n\nBonjour Madame Martin,/);
+  assert.ok(l.body.endsWith('Prénom Nom\n06 39 98 06 25\nprenom.nom@example.com'));
+  // L'ancien exemple enregistré tel quel (crochets compris) redevient l'exemple : pas « modifié »
+  const kept = R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, ...contact }, progress: { steps: { 'rdv-banque': { letters: { 'accord-principe': example } } } } }));
+  assert.equal(step(kept, 'rdv-banque').letters[0].edited, false);
+  // Rien d'autre n'est remplacé : un crochet écrit par vous reste
+  const own = R.buildRoadmap(baseInput({ profile: { ...baseInput().profile, ...contact }, progress: { steps: { 'rdv-banque': { letters: { 'accord-principe': 'Texte [à compléter]\n[Téléphone]' } } } } }));
+  assert.equal(step(own, 'rdv-banque').letters[0].body, 'Texte [à compléter]\n06 39 98 06 25');
+});
+
+test('plafonds de ressources du foyer : repris des barèmes dans le profil officiel et l’étape Action Logement', () => {
+  const caps = { household_size: 2, psla_category: 3, intermediate_category: 2, ptz_cap: 73500, brs_cap: 76105, tva55_cap: 76105, action_logement_cap: 66276 };
+  // Sans revenu fiscal de référence : à vérifier ; sous et au-dessus du plafond : marge ou dépassement chiffrés
+  const unknown = R.resourceCapRows(caps, {});
+  assert.deepEqual(unknown.map((r) => r.status), ['unknown', 'unknown', 'unknown', 'unknown']);
+  const rows = R.resourceCapRows(caps, { rfr_n_minus_2: 70000 });
+  assert.deepEqual(rows.map((r) => `${r.id}:${r.status}`), ['ptz:under', 'brs:under', 'tva55:under', 'al:over']);
+  assert.match(rows[0].verdict, /marge de 3 500 €/);
+  assert.match(rows[3].verdict, /le dépasse de 3 724 €/);
+  // PTZ : prix maximal pour rester sous le plafond (prix ÷ 9)
+  assert.match(rows[0].note, /ne doit donc pas dépasser 661 500 €/);
+  // Jeune couple : catégorie au-dessus de son nombre de personnes, expliquée
+  assert.match(rows[1].note, /catégorie 3/);
+  assert.match(rows[1].note, /passe dans la catégorie au-dessus/);
+  assert.doesNotMatch(rows[3].note, /passe dans la catégorie au-dessus/);
+  // Saisie en cours : le revenu tapé remplace celui enregistré
+  assert.equal(R.resourceCapRows(caps, { rfr_n_minus_2: 70000 }, '50000')[3].status, 'under');
+  assert.deepEqual(R.resourceCapRows(null, {}), []);
+
+  const m = R.buildRoadmap({ ...baseInput({ profile: { ...baseInput().profile, rfr_n_minus_2: 70000, household_size: 2 } }), resourceCaps: caps });
+  const official = step(m, 'profil-officiel').details.join('\n');
+  assert.match(official, /Plafonds de ressources pour votre foyer, lus dans l’onglet Barèmes/);
+  assert.match(official, /Prêt à taux zéro \(PTZ\) : 73 500 €/);
+  assert.match(official, /Prêt Accession Action Logement — Au-dessus du plafond/);
+  const al = step(m, 'action-logement-droits');
+  assert.ok(al, 'étape Action Logement affichée');
+  const alText = al.details.join('\n');
+  assert.match(alText, /Prêt Accession Action Logement : 66 276 €/);
+  assert.doesNotMatch(alText, /PTZ/);
+  const neuf = step(m, 'neuf-programmes');
+  if (neuf) {
+    const t = neuf.details.join('\n');
+    assert.match(t, /Bail réel solidaire \(BRS\) et location-accession \(PSLA\) : 76\u00a0105\u00a0€/);
+    assert.match(t, /TVA à 5,5 % dans un quartier prioritaire \(ANRU\) — Sous le plafond/);
+  }
+  // Sans plafonds transmis : aucune ligne, aucune valeur indéfinie
+  const bare = R.buildRoadmap(baseInput());
+  assert.doesNotMatch(step(bare, 'profil-officiel').details.join('\n'), /Plafonds de ressources|undefined|NaN/);
+});
+
+/* ------------------------------------------------------------------ pédagogie (v0.11.0) */
+
+const PEDAGOGY_REQUIRED_TERMS = [
+  'Accord de principe', 'Acte authentique', 'Apport', 'Appels de fonds', 'Assurance emprunteur', 'Attestation de financement',
+  'Avant-contrat', 'Bail réel solidaire (BRS)', 'Capital restant dû', 'Compromis de vente', 'Condition suspensive',
+  'Contrat de réservation', 'Courtier', 'Délai de réflexion', 'Délai de rétractation', 'Délégation d’assurance',
+  'Dépôt de garantie', 'DPE', 'DVF', 'Frais de dossier', 'Frais de notaire', 'Garantie du prêt', 'HCSF', 'Hypothèque',
+  'Indemnités de remboursement anticipé', 'Intérêts intercalaires', 'Loi Lemoine', 'Mensualité', 'Notaire', 'Offre d’achat',
+  'Offre de prêt', 'ORIAS', 'Plan de financement', 'Prêt Action Logement', 'PTZ', 'Quotité', 'Reste à vivre',
+  'Revenu fiscal de référence (RFR)', 'TAEG', 'Taux d’endettement', 'Taux d’usure', 'Taux nominal', 'VEFA',
+];
+
+const plainText = (paras) => (Array.isArray(paras) ? paras.join(' ') : '');
+
+test('pédagogie : chaque étape et chaque chapitre ont une explication « En clair » détaillée, sans trou ni valeur indéfinie', () => {
+  const seenSteps = new Set();
+  const seenPhases = new Set();
+  for (const route of ['auto', 'ancien', 'neuf', 'brs']) {
+    for (const decision of [null, 'negotiate', 'switch']) {
+      for (const broker of [false, true]) {
+        for (const al of [true, false]) {
+          const input = (broker ? brokerInput : baseInput)({ progress: { route, steps: {} }, bankComparison: decision ? bankComparison(decision) : null });
+          input.profile.private_sector_action_logement = al;
+          const m = R.buildRoadmap(input);
+          const tag = `${route}/${decision}/${broker}/${al}`;
+          for (const p of m.phases) {
+            assert.ok(Array.isArray(p.plain) && p.plain.length >= 2, `chapitre ${p.id} : au moins deux paragraphes en clair (${tag})`);
+            assert.ok(plainText(p.plain).length >= 450, `chapitre ${p.id} : explication trop courte (${plainText(p.plain).length}) (${tag})`);
+            seenPhases.add(p.id);
+            for (const s of p.steps) {
+              assert.ok(Array.isArray(s.plain) && s.plain.length >= 3, `étape ${s.id} : au moins trois paragraphes en clair (${tag})`);
+              const t = plainText(s.plain);
+              assert.ok(t.length >= 750, `étape ${s.id} : explication trop courte (${t.length}) (${tag})`);
+              for (const para of s.plain) {
+                assert.ok(para.length >= 120, `étape ${s.id} : paragraphe trop court « ${para} »`);
+                assert.match(para, /[.!?…»)]$/, `étape ${s.id} : paragraphe sans ponctuation finale « ${para} »`);
+              }
+              assert.doesNotMatch(t, /undefined|NaN|\bnull\b|\[object /, `étape ${s.id} (${tag})`);
+              seenSteps.add(s.id);
+            }
+            assert.doesNotMatch(plainText(p.plain), /undefined|NaN|\bnull\b|\[object /, `chapitre ${p.id} (${tag})`);
+          }
+        }
+      }
+    }
+  }
+  assert.equal(seenPhases.size, 10, 'les 10 chapitres possibles sont couverts');
+  assert.equal(seenSteps.size, 44, 'les 44 étapes possibles sont couvertes');
+});
+
+test('pédagogie : les explications nomment votre banque de référence, et pas une banque écrite en dur', () => {
+  const cmp = bankComparison('switch');
+  cmp.comparison.results[0].bank_name = 'Crédit Mutuel';
+  for (const broker of [false, true]) {
+    const m = R.buildRoadmap((broker ? brokerInput : baseInput)({ progress: { route: 'brs', steps: {} }, bankComparison: cmp }));
+    assert.equal(m.bank.referenceName, 'Crédit Mutuel');
+    // Le nom de l'onglet « Crédit & Dossier LBP » est un libellé de l'application, pas une banque conseillée
+    const all = m.phases.flatMap((p) => [...p.plain, ...p.steps.flatMap((s) => s.plain)]).join('\n').replace(/Crédit & Dossier LBP/g, '');
+    assert.doesNotMatch(all, /Banque Postale|LBP/, `aucune explication ne cite La Banque Postale (courtier : ${broker})`);
+    assert.match(plainText(step(m, 'rdv-banque').plain), /Crédit Mutuel/);
+  }
+});
+
+test('pédagogie : un lexique d’au moins 45 mots, avec des définitions complètes, rangé par ordre alphabétique', () => {
+  const g = R.glossary;
+  assert.ok(Array.isArray(g) && g.length >= 45, `au moins 45 mots (${g && g.length})`);
+  const terms = g.map((e) => e.term);
+  assert.equal(new Set(terms.map((t) => t.toLowerCase())).size, terms.length, 'aucun mot en double');
+  for (const e of g) {
+    assert.ok(typeof e.term === 'string' && e.term.length >= 2, 'mot présent');
+    assert.ok(typeof e.def === 'string' && e.def.length >= 110, `définition détaillée pour « ${e.term} » (${e.def && e.def.length})`);
+    assert.match(e.def, /[.»)]$/, `définition de « ${e.term} » terminée par un point`);
+    assert.doesNotMatch(e.def, /undefined|NaN/);
+  }
+  const sorted = [...terms].sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+  assert.deepEqual(terms, sorted, 'ordre alphabétique');
+  for (const t of PEDAGOGY_REQUIRED_TERMS) assert.ok(terms.includes(t), `mot attendu dans le lexique : ${t}`);
+  // Les règles chiffrées du lexique sont celles appliquées ailleurs dans l'application
+  const def = (t) => g.find((e) => e.term === t).def;
+  assert.match(def('Taux d’endettement'), /35 %/);
+  assert.match(def('Délai de réflexion'), /11e jour/);
+  assert.match(def('Délai de rétractation'), /10 jours/);
+  assert.match(def('Indemnités de remboursement anticipé'), /6 mois d’intérêts/);
+  assert.match(def('Indemnités de remboursement anticipé'), /3 %/);
+  assert.match(def('Loi Lemoine'), /200 000 €/);
+  assert.match(def('Revenu fiscal de référence (RFR)'), /N-2/);
+});
+
+test('pédagogie : guide de lecture, explications en clair et lexique affichés, et leur ouverture conservée', () => {
+  const m = R.buildRoadmap(baseInput());
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['apport-matelas']) });
+  assert.match(html, /<details class="rm-guide panel" data-rm-panel="guide">/);
+  assert.match(html, /Comment lire cette feuille de route/);
+  assert.match(html, /<details class="rm-glossary panel" data-rm-panel="glossary">/);
+  const steps = m.phases.flatMap((p) => p.steps);
+  assert.equal((html.match(/class="rm-plain"/g) || []).length, steps.length, 'une explication en clair par étape');
+  assert.equal((html.match(/class="rm-phase-plain"/g) || []).length, m.phases.length, 'une explication en clair par chapitre');
+  const glossaryHtml = html.slice(html.indexOf('data-rm-panel="glossary"'));
+  assert.equal((glossaryHtml.match(/<dt /g) || []).length, R.glossary.length, 'tous les mots du lexique');
+  // Dans l'étape ouverte : l'explication en clair vient avant le « pourquoi » et les règles détaillées
+  const body = html.slice(html.indexOf('data-rm-step="apport-matelas"'));
+  assert.ok(body.indexOf('class="rm-plain"') < body.indexOf('class="rm-why"'), 'En clair avant le pourquoi');
+  assert.ok(body.indexOf('class="rm-why"') < body.indexOf('class="rm-details"'));
+  assert.doesNotMatch(html, /undefined|NaN/);
+  // Fermés par défaut, ouverts si la personne les a ouverts (conservé d'un rendu à l'autre)
+  assert.doesNotMatch(html, /data-rm-panel="guide" open/);
+  const open = R.renderRoadmapHtml(m, { openPanels: new Set(['guide', 'glossary']) });
+  assert.match(open, /data-rm-panel="guide" open/);
+  assert.match(open, /data-rm-panel="glossary" open/);
+  // Prochaine action : sa première explication en clair est reprise
+  assert.ok(m.stats.next && m.stats.next.plain.length);
+  assert.match(html, /<p class="rm-next-plain">/, 'prochaine action expliquée');
+});
+
+test('pédagogie : chaque règle d’or est expliquée, sans changer la règle', () => {
+  const m = R.buildRoadmap(brokerInput());
+  assert.ok(m.guardrails.length >= 10);
+  for (const g of m.guardrails) assert.ok(g.length >= 140, `règle d’or expliquée : « ${g} »`);
+  assert.ok(m.guardrails.some((g) => /condition suspensive/.test(g) && /dépôt de garantie/.test(g)));
+  assert.ok(m.guardrails.some((g) => /courtier/i.test(g) && /L519-6/.test(g)));
 });

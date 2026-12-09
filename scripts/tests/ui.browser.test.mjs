@@ -606,7 +606,7 @@ test('informations recueillies : saisies dans la feuille de route, reprises en l
   assert.equal(puts.at(-1).facts['bank-accord-rate'], '3.45');
   assert.equal(await step.locator('[data-rm-fact="bank-accord-rate"]').inputValue(), '3,45');
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.rmFact), 'bank-accord-taeg', 'focus conservé sur le champ suivant');
-  assert.match(await step.locator('.rm-facts').textContent(), /Remplace votre hypothèse, désormais en lecture seule : Taux nominal LBP/);
+  assert.match(await step.locator('.rm-facts').textContent(), /Remplace votre hypothèse, désormais en lecture seule\s: Taux nominal LBP/);
 
   // Saisie illisible : message sous le champ, rien n'est envoyé
   const before = puts.length;

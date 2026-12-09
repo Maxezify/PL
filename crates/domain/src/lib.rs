@@ -72,6 +72,13 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BorrowerProfile {
     pub display_name: String,
+    /// Adresse e-mail de contact (facultative), reprise dans la signature des courriers types de la feuille de
+    /// route. Reste sur votre PC comme le reste du profil.
+    #[serde(default)]
+    pub contact_email: String,
+    /// Téléphone de contact (facultatif), même usage ; mis en forme par [`normalize_phone`].
+    #[serde(default)]
+    pub contact_phone: String,
     /// Revenu mensuel net avant impôt sur le revenu (base légale HCSF 35%).
     pub monthly_net_before_tax: Decimal,
     /// Impôt sur le revenu prélevé à la source (€ / mois). Déduit du reste à vivre réel
@@ -139,6 +146,14 @@ pub struct BorrowerProfile {
     /// Vrai : `lbp_dossier_fees` est un montant obtenu par écrit. Faux (défaut) : grille tarifaire officielle.
     #[serde(default)]
     pub lbp_dossier_fees_negotiated: bool,
+    /// Frais de garantie écrits par la banque de référence (accord de principe ou offre de prêt), payés à la
+    /// signature : commission de caution et participation au fonds mutuel (Crédit Logement), ou frais d'hypothèque.
+    /// Utilisés seulement si `guarantee_fees_negotiated` ; sinon l'estimation des barèmes s'applique.
+    #[serde(default)]
+    pub guarantee_fees_eur: Decimal,
+    /// Vrai : `guarantee_fees_eur` est un montant écrit. Faux (défaut) : estimation des barèmes.
+    #[serde(default)]
+    pub guarantee_fees_negotiated: bool,
     /// Mode courtier : un courtier (intermédiaire en opérations de banque inscrit à l'ORIAS) consulte les banques
     /// pour vous. Ses honoraires s'ajoutent au coût du projet et entrent dans le TAEG ; ils ne peuvent être
     /// encaissés qu'après le versement effectif des fonds prêtés (art. L519-6 du Code monétaire et financier).
@@ -168,6 +183,8 @@ impl Default for BorrowerProfile {
     fn default() -> Self {
         Self {
             display_name: "Maxence".to_string(),
+            contact_email: String::new(),
+            contact_phone: String::new(),
             monthly_net_before_tax: dec!(3200),
             monthly_income_tax: dec!(0),
             existing_monthly_debt: dec!(0),
@@ -194,6 +211,8 @@ impl Default for BorrowerProfile {
             delegation_insurance_rate_pct: dec!(0.12),
             lbp_dossier_fees: dec!(1000),
             lbp_dossier_fees_negotiated: false,
+            guarantee_fees_eur: Decimal::ZERO,
+            guarantee_fees_negotiated: false,
             use_broker: false,
             broker_fees_eur: Decimal::ZERO,
             broker_fees_negotiated: false,
@@ -304,7 +323,101 @@ pub fn has_forbidden_text_chars(text: &str, multiline: bool) -> bool {
 }
 const MAX_STOCK_EUR: Decimal = dec!(100_000_000);
 
+/// Adresse e-mail au format accepté par les formulaires web (règle du standard HTML, caractères ASCII), avec en
+/// plus un domaine à au moins deux niveaux (« exemple.fr ») : c'est l'adresse à laquelle la banque vous répondra.
+pub fn is_valid_email(email: &str) -> bool {
+    if email.len() > 254 || has_forbidden_text_chars(email, false) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    let local_ok = !local.is_empty()
+        && local.len() <= 64
+        && local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
+    let labels: Vec<&str> = domain.split('.').collect();
+    let domain_ok = labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    local_ok && domain_ok
+}
+
+/// Chiffres d'un numéro, sans les séparateurs usuels (espaces, points, tirets, parenthèses).
+fn phone_compact(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !matches!(c, ' ' | '.' | '-' | '(' | ')' | '\u{a0}' | '\u{202f}'))
+        .collect()
+}
+
+/// Les 9 chiffres d'un numéro français après le 0 (« 0X XX XX XX XX », « +33 X… », « +33 (0)X… », « 0033 X… »).
+fn french_phone_digits(compact: &str) -> Option<&str> {
+    let rest = if let Some(r) = compact.strip_prefix("+33") {
+        r.strip_prefix('0').unwrap_or(r)
+    } else if let Some(r) = compact.strip_prefix("0033") {
+        r.strip_prefix('0').unwrap_or(r)
+    } else {
+        compact.strip_prefix('0')?
+    };
+    let ok = rest.len() == 9 && rest.chars().all(|c| c.is_ascii_digit()) && !rest.starts_with('0');
+    ok.then_some(rest)
+}
+
+/// Met en forme un numéro de téléphone saisi : numéro français écrit par paires (« 06 12 34 56 78 »), numéro
+/// français saisi en international écrit « +33 6 12 34 56 78 » ; un autre numéro garde sa saisie, espaces
+/// superflus retirés. Une saisie illisible est rendue telle quelle (la validation la refuse).
+pub fn normalize_phone(raw: &str) -> String {
+    let trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let compact = phone_compact(&trimmed);
+    let pairs = |d: &str| {
+        d.as_bytes()
+            .chunks(2)
+            .map(|c| String::from_utf8_lossy(c).into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    match french_phone_digits(&compact) {
+        Some(d) if compact.starts_with('+') || compact.starts_with("00") => {
+            format!("+33 {} {}", &d[..1], pairs(&d[1..]))
+        }
+        Some(d) => format!("0{} {}", &d[..1], pairs(&d[1..])),
+        None => trimmed,
+    }
+}
+
+/// Numéro français (10 chiffres commençant par 0, ou +33 suivi de 9 chiffres) ou numéro international
+/// (« + » puis 8 à 15 chiffres, norme E.164).
+pub fn is_valid_phone(phone: &str) -> bool {
+    if phone.chars().count() > 30 || has_forbidden_text_chars(phone, false) {
+        return false;
+    }
+    let compact = phone_compact(phone);
+    if french_phone_digits(&compact).is_some() {
+        return true;
+    }
+    if compact.starts_with("+33") || compact.starts_with("0033") || !compact.starts_with('+') {
+        return false;
+    }
+    let digits = &compact[1..];
+    (8..=15).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit())
+}
+
 impl BorrowerProfile {
+    /// Met en forme les coordonnées saisies (espaces superflus, numéro écrit par paires) avant validation.
+    pub fn normalize_contact(&mut self) {
+        self.contact_email = self.contact_email.trim().to_string();
+        self.contact_phone = normalize_phone(&self.contact_phone);
+    }
+
     /// Refuse les profils incohérents (valeurs négatives, taux absurdes…) AVANT tout calcul :
     /// sans ce contrôle, un taux de -5 % produisait des enveloppes « conformes » avec un TAEG de 0 %.
     pub fn validate(&self) -> Result<(), String> {
@@ -315,6 +428,14 @@ impl BorrowerProfile {
         }
         if has_forbidden_text_chars(&self.display_name, false) {
             c.0.push("Le nom affiché contient des caractères de contrôle ou d'inversion du sens d'écriture.".to_string());
+        }
+        if !self.contact_email.is_empty() && !is_valid_email(&self.contact_email) {
+            c.0.push(
+                "L'adresse e-mail n'est pas valide (exemple : prenom.nom@exemple.fr).".to_string(),
+            );
+        }
+        if !self.contact_phone.is_empty() && !is_valid_phone(&self.contact_phone) {
+            c.0.push("Le numéro de téléphone n'est pas valide (exemple : 06 12 34 56 78, ou +33 6 12 34 56 78 depuis l'étranger).".to_string());
         }
         c.range(
             "Le revenu mensuel net avant impôt",
@@ -419,6 +540,12 @@ impl BorrowerProfile {
         c.range(
             "Les frais de dossier LBP",
             self.lbp_dossier_fees,
+            z,
+            dec!(20000),
+        );
+        c.range(
+            "Les frais de garantie écrits",
+            self.guarantee_fees_eur,
             z,
             dec!(20000),
         );
@@ -1926,6 +2053,7 @@ pub const COLLECTED_FACTS: &[(&str, &str, FactKind)] = &[
     ("bank-accord-monthly", "Mensualité annoncée, assurance comprise", FACT_AMOUNT),
     ("bank-accord-dossier-fees", "Frais de dossier écrits", FACT_FEES),
     ("bank-accord-guarantee", "Garantie proposée", FactKind::Choice(FACT_GUARANTEES)),
+    ("bank-accord-guarantee-fees", "Frais de garantie écrits, payés à la signature", FACT_FEES),
     ("bank-attestation-date", "Date de l’attestation de financement", FactKind::Date),
     ("bank-attestation-amount", "Prix d’achat attesté", FACT_AMOUNT),
     ("bank-aligned-rate", "Taux nominal obtenu après négociation, hors assurance", FACT_RATE),
@@ -1972,6 +2100,7 @@ pub const COLLECTED_FACTS: &[(&str, &str, FactKind)] = &[
     ("loan-offer-amount", "Montant total des prêts de l’offre", FACT_AMOUNT),
     ("loan-offer-rate", "Taux nominal de l’offre de prêt", FACT_RATE),
     ("loan-offer-taeg", "TAEG de l’offre de prêt", FACT_TAEG),
+    ("loan-offer-guarantee-fees", "Frais de garantie de l’offre de prêt, payés à la signature", FACT_FEES),
     ("loan-offer-accepted-date", "Envoi de votre acceptation de l’offre", FactKind::Date),
     ("notary-funds-amount", "Somme à virer au notaire (décompte)", FACT_AMOUNT),
     ("act-date", "Date de signature de l’acte fixée par le notaire", FactKind::Date),
@@ -2271,6 +2400,24 @@ impl RoadmapProgress {
         if let Some(g) = guarantee {
             profile.guarantee_type = g;
             lock("guarantee_type", "bank-accord-guarantee");
+        }
+        // Frais de garantie écrits : ceux de l'offre de prêt de la banque de référence priment sur ceux de l'accord
+        // de principe ; l'offre d'une autre banque se compare dans l'onglet Banques.
+        let offer_guarantee = if self.fact("loan-offer-bank") == Some("reference") {
+            self.fact_decimal("loan-offer-guarantee-fees")
+                .map(|fees| (fees, "loan-offer-guarantee-fees"))
+        } else {
+            None
+        };
+        let written_guarantee = offer_guarantee.or_else(|| {
+            self.fact_decimal("bank-accord-guarantee-fees")
+                .map(|fees| (fees, "bank-accord-guarantee-fees"))
+        });
+        if let Some((fees, fact)) = written_guarantee {
+            profile.guarantee_fees_eur = fees;
+            profile.guarantee_fees_negotiated = true;
+            lock("guarantee_fees_eur", fact);
+            lock("guarantee_fees_negotiated", fact);
         }
         if let Some(result) = self.fact("al-test-result") {
             profile.private_sector_action_logement = result == "eligible";
@@ -2835,6 +2982,103 @@ mod tests {
     }
 
     #[test]
+    fn contact_details_are_optional_tidied_and_checked() {
+        // Facultatives : vides par défaut, anciennes sauvegardes lues sans elles
+        let base = BorrowerProfile::default();
+        assert_eq!(base.contact_email, "");
+        assert_eq!(base.contact_phone, "");
+        assert_eq!(base.validate(), Ok(()));
+        let mut json = serde_json::to_value(&base).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        obj.remove("contact_email");
+        obj.remove("contact_phone");
+        let old: BorrowerProfile = serde_json::from_value(json).unwrap();
+        assert_eq!(old.contact_email, "");
+
+        // Numéros français écrits par paires, quelle que soit la saisie (numéros réservés à la fiction)
+        for (typed, tidy) in [
+            ("0639980625", "06 39 98 06 25"),
+            (" 06.39.98.06.25 ", "06 39 98 06 25"),
+            ("06-39-98-06-25", "06 39 98 06 25"),
+            ("01 99 00 10 34", "01 99 00 10 34"),
+            ("+33639980625", "+33 6 39 98 06 25"),
+            ("+33 (0)6 39 98 06 25", "+33 6 39 98 06 25"),
+            ("0033 6 39 98 06 25", "+33 6 39 98 06 25"),
+            ("+41 22 000 00 00", "+41 22 000 00 00"),
+            ("", ""),
+            ("   ", ""),
+        ] {
+            assert_eq!(normalize_phone(typed), tidy, "« {typed} »");
+        }
+        let mut p = BorrowerProfile {
+            contact_email: "  prenom.nom@example.com ".into(),
+            contact_phone: "06.39.98.06.25".into(),
+            ..base.clone()
+        };
+        p.normalize_contact();
+        assert_eq!(p.contact_email, "prenom.nom@example.com");
+        assert_eq!(p.contact_phone, "06 39 98 06 25");
+        assert_eq!(p.validate(), Ok(()));
+
+        // Adresses refusées, avec un message clair
+        for bad in [
+            "prenom.nom",
+            "prenom.nom@",
+            "@example.com",
+            "prenom nom@example.com",
+            "prenom.nom@example",
+            "prenom@@example.com",
+            "prenom.nom@example..com",
+            "prenom.nom@-example.com",
+            "prenom.nom@example.com\u{202E}",
+        ] {
+            let p = BorrowerProfile {
+                contact_email: bad.into(),
+                ..base.clone()
+            };
+            let err = p.validate().unwrap_err();
+            assert!(err.contains("adresse e-mail"), "« {bad} » : {err}");
+        }
+        let long = format!("{}@example.com", "a".repeat(250));
+        assert!(BorrowerProfile {
+            contact_email: long,
+            ..base.clone()
+        }
+        .validate()
+        .is_err());
+        for ok in [
+            "prenom.nom@example.com",
+            "p+immo@sous.example.org",
+            "a_b-c@example.co.uk",
+        ] {
+            let p = BorrowerProfile {
+                contact_email: ok.into(),
+                ..base.clone()
+            };
+            assert_eq!(p.validate(), Ok(()), "« {ok} »");
+        }
+
+        // Numéros refusés (après mise en forme)
+        for bad in [
+            "06 39 98 06",
+            "6 39 98 06 25",
+            "06 39 98 06 25 1",
+            "+33 6 39 98",
+            "téléphone",
+            "+1",
+            "00 00 00 00 00",
+        ] {
+            let mut p = BorrowerProfile {
+                contact_phone: bad.into(),
+                ..base.clone()
+            };
+            p.normalize_contact();
+            let err = p.validate().unwrap_err();
+            assert!(err.contains("numéro de téléphone"), "« {bad} » : {err}");
+        }
+    }
+
+    #[test]
     fn free_text_fields_reject_control_and_bidi_override_characters() {
         assert!(!has_forbidden_text_chars(
             "Maxence Dupont-Élysée « T2 »",
@@ -2934,6 +3178,8 @@ mod tests {
             ("bank-accord-insurance", "0.3"),
             ("bank-accord-dossier-fees", "500.50"),
             ("bank-accord-guarantee", "credit_logement_initio"),
+            ("bank-accord-guarantee-fees", "2660"),
+            ("loan-offer-guarantee-fees", "2702.40"),
             ("al-test-result", "not_eligible"),
             ("broker-name", "Courtier Exemple SARL"),
             ("broker-orias", "12345678"),
@@ -2960,6 +3206,8 @@ mod tests {
             ("bank-accord-amount", "12.345"),
             ("bank-accord-amount", "5000000.01"),
             ("bank-accord-dossier-fees", "20000.01"),
+            ("bank-accord-guarantee-fees", "20000.01"),
+            ("loan-offer-guarantee-fees", "-5"),
             ("bank-accord-rate", "0"),
             ("bank-accord-rate", "20.001"),
             ("bank-accord-rate", "3.1234"),
@@ -3068,6 +3316,8 @@ mod tests {
             ("delegation-accepted-date", "2027-04-02"),
             ("bank-accord-dossier-fees", "500"),
             ("bank-accord-guarantee", "credit_logement_initio"),
+            ("bank-accord-guarantee-fees", "2400"),
+            ("loan-offer-guarantee-fees", "2380.50"),
             ("al-test-result", "eligible"),
             ("al-granted-amount", "22000"),
             ("broker-mandate-fees", "1800"),
@@ -3086,6 +3336,8 @@ mod tests {
                 ("lbp_dossier_fees", "bank-accord-dossier-fees"),
                 ("lbp_dossier_fees_negotiated", "bank-accord-dossier-fees"),
                 ("guarantee_type", "bank-accord-guarantee"),
+                ("guarantee_fees_eur", "loan-offer-guarantee-fees"),
+                ("guarantee_fees_negotiated", "loan-offer-guarantee-fees"),
                 ("private_sector_action_logement", "al-test-result"),
                 ("action_logement_granted_eur", "al-granted-amount"),
                 ("broker_fees_eur", "broker-mandate-fees"),
@@ -3096,6 +3348,55 @@ mod tests {
         assert_eq!(p.lbp_nominal_rate_pct, dec!(2.98));
         assert_eq!(p.insurance_rate_pct, dec!(0.10));
         assert_eq!(p.action_logement_granted_eur, Some(dec!(22000)));
+        assert_eq!(p.guarantee_fees_eur, dec!(2380.50));
+        assert!(p.guarantee_fees_negotiated);
+    }
+
+    #[test]
+    fn written_guarantee_fees_of_the_reference_offer_win_over_the_accord_but_not_another_bank_offer(
+    ) {
+        let base = BorrowerProfile::default();
+        assert!(!base.guarantee_fees_negotiated);
+        assert_eq!(base.guarantee_fees_eur, Decimal::ZERO);
+        let both = |bank: &str| {
+            with_facts(&[
+                ("bank-accord-guarantee-fees", "2660"),
+                ("loan-offer-bank", bank),
+                ("loan-offer-guarantee-fees", "2702.40"),
+            ])
+        };
+        let mut p = base.clone();
+        let locks = both("reference").apply_to_profile(&mut p);
+        assert_eq!(p.guarantee_fees_eur, dec!(2702.40));
+        assert!(p.guarantee_fees_negotiated);
+        assert_eq!(locks[0].field, "guarantee_fees_eur");
+        assert_eq!(locks[0].fact, "loan-offer-guarantee-fees");
+        assert_eq!(locks[1].field, "guarantee_fees_negotiated");
+
+        let mut p = base.clone();
+        let locks = both("other").apply_to_profile(&mut p);
+        assert_eq!(p.guarantee_fees_eur, dec!(2660));
+        assert_eq!(locks[0].fact, "bank-accord-guarantee-fees");
+
+        // Offre d'une autre banque sans accord noté : le profil (banque de référence) ne change pas
+        let mut p = base.clone();
+        assert!(with_facts(&[
+            ("loan-offer-bank", "other"),
+            ("loan-offer-guarantee-fees", "2702.40"),
+        ])
+        .apply_to_profile(&mut p)
+        .is_empty());
+        assert!(!p.guarantee_fees_negotiated);
+        // Garantie gratuite écrite : 0 € est un montant valable
+        let mut p = base.clone();
+        with_facts(&[("bank-accord-guarantee-fees", "0")]).apply_to_profile(&mut p);
+        assert!(p.guarantee_fees_negotiated);
+        assert_eq!(p.guarantee_fees_eur, Decimal::ZERO);
+        assert_eq!(p.validate(), Ok(()));
+        // Montant hors bornes saisi dans l'onglet Crédit : refusé
+        let mut p = base.clone();
+        p.guarantee_fees_eur = dec!(20000.01);
+        assert!(p.validate().unwrap_err().contains("frais de garantie"));
     }
 
     #[test]

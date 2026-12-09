@@ -20,7 +20,7 @@ use maxence_immo_domain::{
 };
 use maxence_immo_finance::{
     compute_all_envelopes, compute_lot_financing, compute_property_plan,
-    dossier::render_feasibility_dossier_html,
+    dossier::render_feasibility_dossier_html, resource_caps, ResourceCaps,
 };
 use maxence_immo_geo::{
     build_http_client, fetch_ign_pedestrian_isochrone, is_cached_isochrone_valid_for_station,
@@ -728,6 +728,8 @@ struct BootstrapResponse {
     /// Champs du profil fixés par une réponse recueillie : en lecture seule dans l'onglet Crédit.
     profile_locks: Vec<CollectedLock>,
     baremes: Baremes2026,
+    /// Plafonds de ressources des aides pour le foyer du profil (onglet Crédit, feuille de route).
+    resource_caps: ResourceCaps,
     weights: ScoringWeights,
     envelopes: Vec<FinancingEnvelope>,
     station_opportunities: Vec<StationOpportunity>,
@@ -779,6 +781,7 @@ async fn api_bootstrap(
         build_sha: env!("MAXENCE_BUILD_SHA").to_string(),
         port: state.port,
         local_token,
+        resource_caps: resource_caps(&profile, &baremes),
         profile,
         profile_locks,
         baremes,
@@ -796,6 +799,7 @@ async fn api_update_profile(
     State(state): State<AppState>,
     Json(mut profile): Json<BorrowerProfile>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    profile.normalize_contact();
     // Un champ fixé par une réponse recueillie ne se modifie que dans la feuille de route
     state
         .storage
@@ -5695,6 +5699,7 @@ async fn api_import_backup(
     State(state): State<AppState>,
     Json(mut bundle): Json<BackupBundle>,
 ) -> Result<Json<BootstrapResponse>, (StatusCode, String)> {
+    bundle.profile.normalize_contact();
     bundle.profile.validate().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -10734,6 +10739,84 @@ mod tests {
     /// Réponses recueillies dans la feuille de route : elles remplacent les hypothèses du profil et du
     /// simulateur, verrouillent les champs concernés et restent la seule voie pour les modifier.
     #[tokio::test]
+    async fn contact_details_are_tidied_checked_and_kept_in_backups() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        let app = build_router(state);
+        let call = |method: Method, uri: &'static str, body: String| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("host", "127.0.0.1:8787")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
+                let res = app.oneshot(req).await.unwrap();
+                let status = res.status();
+                let bytes = axum::body::to_bytes(res.into_body(), 1 << 23)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&bytes).into_owned())
+            }
+        };
+        // Saisie libre : mise en forme par le serveur (numéro réservé à la fiction, domaine d'exemple)
+        let mut profile = serde_json::to_value(storage.get_profile().unwrap()).unwrap();
+        profile["contact_email"] = serde_json::json!("  prenom.nom@example.com ");
+        profile["contact_phone"] = serde_json::json!("+33 (0)6.39.98.06.25");
+        let (st, msg) = call(Method::PUT, "/api/profile", profile.to_string()).await;
+        assert_eq!(st, StatusCode::OK, "{msg}");
+        let saved = storage.get_profile().unwrap();
+        assert_eq!(saved.contact_email, "prenom.nom@example.com");
+        assert_eq!(saved.contact_phone, "+33 6 39 98 06 25");
+        // Adresse illisible : refusée, rien n'est écrasé
+        profile["contact_email"] = serde_json::json!("prenom.nom@example");
+        let (st, msg) = call(Method::PUT, "/api/profile", profile.to_string()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(msg.contains("adresse e-mail"), "{msg}");
+        assert_eq!(
+            storage.get_profile().unwrap().contact_email,
+            "prenom.nom@example.com"
+        );
+        // Sauvegarde : exportée, puis restaurée (avec mise en forme)
+        let mut bundle = storage.export_backup().unwrap();
+        assert_eq!(bundle.profile.contact_phone, "+33 6 39 98 06 25");
+        bundle.profile.contact_phone = "0199001034".into();
+        let (st, msg) = call(
+            Method::POST,
+            "/api/backup/import",
+            serde_json::to_string(&bundle).unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{msg}");
+        assert_eq!(
+            storage.get_profile().unwrap().contact_phone,
+            "01 99 00 10 34"
+        );
+    }
+
+    #[tokio::test]
     async fn collected_facts_fill_the_profile_and_simulator_which_cannot_override_them() {
         use axum::body::Body;
         use tower::ServiceExt;
@@ -10786,6 +10869,13 @@ mod tests {
         let (st, boot) = call(Method::GET, "/api/bootstrap", String::new()).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(boot["profile_locks"], serde_json::json!([]));
+        // Plafonds de ressources du foyer, pour l'onglet Crédit et la feuille de route
+        assert_eq!(boot["resource_caps"]["ptz_cap"].as_f64(), Some(49000.0));
+        assert_eq!(boot["resource_caps"]["brs_cap"].as_f64(), Some(38844.0));
+        assert_eq!(
+            boot["resource_caps"]["action_logement_cap"].as_f64(),
+            Some(44344.0)
+        );
         let base_rate = boot["profile"]["lbp_nominal_rate_pct"].clone();
         let base_borrowed = boot["envelopes"][0]["total_borrowed"].as_f64().unwrap();
 
@@ -10866,6 +10956,41 @@ mod tests {
             .unwrap()
             .iter()
             .any(|l| l["fact"] == "loan-offer-rate"));
+
+        // Frais de garantie écrits : ceux de l'offre de la banque de référence remplacent l'accord et l'estimation
+        // des barèmes dans tous les budgets ; l'onglet Crédit ne peut plus les modifier
+        roadmap["facts"]["bank-accord-guarantee-fees"] = "2600".into();
+        roadmap["facts"]["loan-offer-guarantee-fees"] = "2702.40".into();
+        let (st, _) = call(Method::PUT, "/api/roadmap", roadmap.to_string()).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, boot) = call(Method::GET, "/api/bootstrap", String::new()).await;
+        assert_eq!(boot["profile"]["guarantee_fees_eur"].as_f64(), Some(2702.4));
+        assert_eq!(boot["profile"]["guarantee_fees_negotiated"], true);
+        let mut checked = 0;
+        for env in boot["envelopes"].as_array().unwrap() {
+            if env["total_borrowed"].as_f64().unwrap() > 0.0 {
+                assert_eq!(env["guarantee_upfront"].as_f64(), Some(2702.4), "{env}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+        let mut profile = boot["profile"].clone();
+        profile["guarantee_fees_eur"] = "100".into();
+        profile["guarantee_fees_negotiated"] = false.into();
+        let (st, after) = call(Method::PUT, "/api/profile", profile.to_string()).await;
+        assert_eq!(st, StatusCode::OK, "{after}");
+        assert_eq!(
+            after["profile"]["guarantee_fees_eur"].as_f64(),
+            Some(2702.4)
+        );
+        assert_eq!(after["profile"]["guarantee_fees_negotiated"], true);
+        assert!(boot["profile_locks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |l| l["field"] == "guarantee_fees_eur" && l["fact"] == "loan-offer-guarantee-fees"
+            ));
 
         // Information effacée : le champ redevient modifiable et garde la dernière valeur connue
         let (st, _) = call(

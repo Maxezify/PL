@@ -53,6 +53,8 @@
     vefaSaving: Promise.resolve(),
     vefaDetails: new Map(),
     roadmapOpen: new Set(),
+    /** Encadrés repliables de la feuille de route (guide de lecture, lexique) ouverts par vous. */
+    roadmapPanels: new Set(),
     /** Dernier modèle affiché : sert à comparer un courrier modifié à son exemple pendant la frappe. */
     roadmapModel: null,
     roadmapSaveTimer: null,
@@ -530,6 +532,7 @@
       progress: roadmapProgress(),
       bankComparison: state.banks ? state.banks.comparison : null,
       baremes: d.baremes,
+      resourceCaps: d.resource_caps,
     });
   }
 
@@ -593,7 +596,7 @@
     const caret = typing ? [active.selectionStart, active.selectionEnd, active.scrollTop] : null;
     const pendingValue = ds.rmFact ? active.value : null;
     const pendingError = ds.rmFact ? active.getAttribute('aria-invalid') === 'true' : false;
-    rootEl.innerHTML = window.MaxenceRoadmap.renderRoadmapHtml(model, { openIds: state.roadmapOpen });
+    rootEl.innerHTML = window.MaxenceRoadmap.renderRoadmapHtml(model, { openIds: state.roadmapOpen, openPanels: state.roadmapPanels });
     if (selector) {
       const again = rootEl.querySelector(selector);
       if (again) {
@@ -787,6 +790,18 @@
 
   function bindRoadmapEvents() {
     const rootEl = $('#roadmap-root');
+    // Guide de lecture et lexique : leur ouverture survit aux re-rendus (« toggle » ne remonte pas : écoute en capture)
+    rootEl.addEventListener(
+      'toggle',
+      (ev) => {
+        const d = ev.target;
+        const name = d && d.dataset ? d.dataset.rmPanel : null;
+        if (!name) return;
+        if (d.open) state.roadmapPanels.add(name);
+        else state.roadmapPanels.delete(name);
+      },
+      true
+    );
     if (!rootEl || rootEl.dataset.bound) return;
     rootEl.dataset.bound = '1';
 
@@ -912,6 +927,8 @@
     $('#btn-roadmap-print')?.addEventListener('click', () => {
       const model = buildRoadmapModel();
       if (model) state.roadmapOpen = new Set(model.phases.flatMap((ph) => ph.steps.map((s) => s.id)));
+      // Sur papier, le lexique accompagne les étapes (le guide de lecture, propre à l'écran, reste masqué)
+      state.roadmapPanels.add('glossary');
       renderRoadmap();
       setTimeout(() => window.print(), 50);
     });
@@ -3850,6 +3867,8 @@
     lbp_dossier_fees: (el, p) => { el.value = Number(p.lbp_dossier_fees); },
     lbp_dossier_fees_negotiated: (el, p) => { el.checked = Boolean(p.lbp_dossier_fees_negotiated); },
     guarantee_type: (el, p) => { el.value = p.guarantee_type; },
+    guarantee_fees_eur: (el, p) => { el.value = Number(p.guarantee_fees_eur || 0); },
+    guarantee_fees_negotiated: (el, p) => { el.checked = Boolean(p.guarantee_fees_negotiated); },
     private_sector_action_logement: (el, p) => { el.checked = Boolean(p.private_sector_action_logement); },
     broker_fees_eur: (el, p) => { el.value = Number(p.broker_fees_eur || 0); },
     broker_fees_negotiated: (el, p) => { el.checked = Boolean(p.broker_fees_negotiated); },
@@ -3959,6 +3978,8 @@
     const form = $('#profile-form');
     if (!preserveForms || !isEditingForm('#profile-form')) {
       form.display_name.value = p.display_name;
+      form.contact_phone.value = p.contact_phone || '';
+      form.contact_email.value = p.contact_email || '';
       form.monthly_net_before_tax.value = Number(p.monthly_net_before_tax);
       form.monthly_income_tax.value = Number(p.monthly_income_tax ?? 0);
       form.total_savings.value = Number(p.total_savings);
@@ -3977,6 +3998,7 @@
       form.household_size.value = String(p.household_size);
       form.household_composition.value = p.household_composition || 'standard';
       form.rfr_n_minus_2.value = p.rfr_n_minus_2 != null ? Number(p.rfr_n_minus_2) : '';
+      renderResourceCaps();
       form.private_sector_action_logement.checked = Boolean(p.private_sector_action_logement);
       form.is_first_time_buyer.checked = Boolean(p.is_first_time_buyer);
       form.target_duration_years.value = String(p.target_duration_years);
@@ -3989,6 +4011,8 @@
       form.broker_fees_eur.value = Number(p.broker_fees_eur || 0);
       form.broker_fees_negotiated.checked = Boolean(p.broker_fees_negotiated);
       form.guarantee_type.value = p.guarantee_type;
+      form.guarantee_fees_eur.value = Number(p.guarantee_fees_eur || 0);
+      form.guarantee_fees_negotiated.checked = Boolean(p.guarantee_fees_negotiated);
       form.max_walk_minutes.value = p.max_walk_minutes;
       form.walking_speed_kmh.value = p.walking_speed_kmh;
       form.min_surface_m2.value = p.min_surface_m2;
@@ -4148,6 +4172,57 @@
     if (hint && b.broker_fee_pct != null) {
       hint.textContent = `Sinon, estimation des barèmes : ${fmtNum(b.broker_fee_pct, 2)} % du montant total emprunté, minimum ${fmtNum(b.broker_fee_min_eur, 0)} €, maximum ${fmtNum(b.broker_fee_max_eur, 0)} €`;
     }
+  }
+
+  /**
+   * Plafonds de ressources des aides pour votre foyer (lus dans les barèmes par le serveur), face au revenu fiscal de
+   * référence : celui enregistré, ou celui en cours de saisie (`rfrTyped`).
+   */
+  function renderResourceCaps(rfrTyped) {
+    const box = $('#resource-caps');
+    if (!box || !state.data || !window.MaxenceRoadmap) return;
+    const d = state.data;
+    const caps = d.resource_caps;
+    const rows = window.MaxenceRoadmap.resourceCapRows(caps, d.profile, rfrTyped);
+    if (!rows.length) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const n = Number(caps.household_size) || 1;
+    const status = { under: 'Sous le plafond', over: 'Au-dessus', unknown: 'À vérifier' };
+    box.innerHTML = `
+      <h3 class="resource-caps-title" id="resource-caps-title">Vos plafonds de ressources (foyer de ${n} personne${n > 1 ? 's' : ''}, zone A)</h3>
+      <p>Chaque aide ci-dessous n'est accessible que si le revenu fiscal de référence de votre foyer ne dépasse pas un plafond. Ce plafond dépend du nombre de personnes qui vivront dans le logement (rubrique 1) ; l'application le lit dans l'onglet Barèmes, mis à jour à chaque nouvelle année. La comparaison suit le revenu que vous tapez ci-dessus, avant même d'enregistrer.</p>
+      <table class="compact-table">
+        <thead><tr><th scope="col">Aide</th><th scope="col" class="num">Plafond pour votre foyer</th><th scope="col">Votre situation</th></tr></thead>
+        <tbody>
+          ${rows
+            .map(
+              (r) => `<tr>
+                <th scope="row">${esc(r.label)}</th>
+                <td class="num">${fmtEur(r.cap)}</td>
+                <td class="resource-caps-status"><strong>${esc(status[r.status])}</strong><small>${esc(capitalize(r.verdict.replace(/^[^:]+ : /, '')))} ${esc(r.note)}</small></td>
+              </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>`;
+    // Aides réglées dans les barèmes, rappelées à côté des cases qui les ouvrent
+    const b = d.baremes || {};
+    const alHint = $('#al-loan-hint');
+    if (alHint && b.action_logement_max_eur != null) {
+      alHint.textContent = `Ouvre le droit au Prêt Accession Action Logement : jusqu'à ${fmtEur(b.action_logement_max_eur)} à ${fmtNum(b.action_logement_rate_pct, 2)}\u00a0% (hors assurance) dans le neuf, sous plafond de ressources (tableau ci-dessous)`;
+    }
+    const primoHint = $('#primo-hint');
+    if (primoHint && b.dmto_ancien_primo_pct != null && b.dmto_ancien_standard_pct != null) {
+      primoHint.textContent = `Dans l'ancien, droits de mutation à ${fmtPct(b.dmto_ancien_primo_pct, 2)} au lieu de ${fmtPct(b.dmto_ancien_standard_pct, 2)} ; ouvre aussi l'accès au PTZ dans le neuf`;
+    }
+  }
+
+  function capitalize(text) {
+    const t = String(text || '');
+    return t.charAt(0).toLocaleUpperCase('fr-FR') + t.slice(1);
   }
 
   function triggerBackupDownload() {
@@ -4823,6 +4898,8 @@
 
     const profileFormEl = $('#profile-form');
     profileFormEl.addEventListener('input', updateOwnerChargesPreview);
+    // Plafonds de ressources : comparés au revenu fiscal de référence pendant la saisie
+    profileFormEl.rfr_n_minus_2.addEventListener('input', (ev) => renderResourceCaps(ev.target.value));
     profileFormEl.addEventListener('change', updateOwnerChargesPreview);
 
     // Aide au calcul du revenu mensuel : (net habituel × 12 + 13e mois + prime de vacances + autres primes) ÷ 12.
@@ -4880,6 +4957,9 @@
       const payload = {
         ...state.data.profile,
         display_name: fd.get('display_name'),
+        // Coordonnées facultatives : elles signent les courriers types de la feuille de route
+        contact_phone: String(fd.get('contact_phone') || '').trim(),
+        contact_email: String(fd.get('contact_email') || '').trim(),
         monthly_net_before_tax: decStr(fd.get('monthly_net_before_tax')),
         monthly_income_tax: decStr(fd.get('monthly_income_tax') || '0'),
         total_savings: decStr(fd.get('total_savings')),
@@ -4910,6 +4990,8 @@
         broker_fees_negotiated: e.target.broker_fees_negotiated.checked,
         // Lue sur le champ : verrouillée par une réponse recueillie, la liste est désactivée et absente de FormData
         guarantee_type: e.target.guarantee_type.value,
+        guarantee_fees_eur: decStr(fd.get('guarantee_fees_eur') || '0'),
+        guarantee_fees_negotiated: e.target.guarantee_fees_negotiated.checked,
         max_walk_minutes: Number(fd.get('max_walk_minutes')),
         walking_speed_kmh: Number(decStr(fd.get('walking_speed_kmh'))),
         min_surface_m2: Number(decStr(fd.get('min_surface_m2'))),

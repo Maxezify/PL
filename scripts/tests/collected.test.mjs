@@ -144,7 +144,7 @@ function jsKind(f) {
 
 test('catalogue : mêmes identifiants, libellés et natures que le serveur (COLLECTED_FACTS)', () => {
   const rust = rustCatalog();
-  assert.equal(rust.length, 54, 'toutes les entrées Rust lues');
+  assert.equal(rust.length, 56, 'toutes les entrées Rust lues');
   assert.deepEqual(
     FACTS.map((f) => ({ id: f.id, label: f.label, ...jsKind(f) })),
     rust,
@@ -304,7 +304,7 @@ test('étapes : le bloc « Informations reçues » suit les courriers et précè
   assert.match(article, /<label class="rm-fact-label" for="rm-fact-rdv-banque-bank-accord-rate">Taux nominal indicatif, hors assurance<\/label>/);
   // Champ vide : aide (ce qu'il remplacera) et message d'erreur ; champ rempli et verrouillant : la note suffit
   assert.match(article, /aria-describedby="rm-fact-rdv-banque-bank-accord-insurance-hint rm-fact-rdv-banque-bank-accord-insurance-error"/);
-  assert.match(article, /id="rm-fact-rdv-banque-bank-accord-insurance-hint">Remplacera dans l’onglet Crédit : Assurance groupe CNP\.</);
+  assert.match(article, /id="rm-fact-rdv-banque-bank-accord-insurance-hint">Remplacera dans l’onglet Crédit\u00a0: Assurance groupe CNP\.</);
   assert.match(article, /aria-describedby="rm-fact-rdv-banque-bank-accord-rate-error"/);
   assert.doesNotMatch(article, /id="rm-fact-rdv-banque-bank-accord-rate-hint"/);
   assert.doesNotMatch(html, /undefined|NaN|\[object Object\]/);
@@ -585,6 +585,8 @@ test('audit : ordre complet des verrous avec les informations qui prennent le re
     'delegation-accepted-date': '2027-04-02',
     'bank-accord-dossier-fees': '500',
     'bank-accord-guarantee': 'credit_logement_initio',
+    'bank-accord-guarantee-fees': '2400',
+    'loan-offer-guarantee-fees': '2380.5',
     'al-test-result': 'eligible',
     'al-granted-amount': '22000',
     'broker-mandate-fees': '1800',
@@ -595,6 +597,8 @@ test('audit : ordre complet des verrous avec les informations qui prennent le re
     'lbp_dossier_fees<-bank-accord-dossier-fees',
     'lbp_dossier_fees_negotiated<-bank-accord-dossier-fees',
     'guarantee_type<-bank-accord-guarantee',
+    'guarantee_fees_eur<-loan-offer-guarantee-fees',
+    'guarantee_fees_negotiated<-loan-offer-guarantee-fees',
     'private_sector_action_logement<-al-test-result',
     'action_logement_granted_eur<-al-granted-amount',
     'broker_fees_eur<-broker-mandate-fees',
@@ -607,4 +611,31 @@ test('audit : ordre complet des verrous avec les informations qui prennent le re
   const m = R.buildRoadmap(input({ facts: { 'bank-accord-rate': '3.2', 'bank-aligned-rate': '3.05', 'loan-offer-bank': 'reference', 'loan-offer-rate': '2.98' } }));
   assert.match(notesText(m, 'banque-negocier', 'bank-aligned-rate'), /info: Le taux de l’offre de prêt de votre banque de référence a pris le relais/);
   assert.doesNotMatch(notesText(m, 'banque-negocier', 'bank-aligned-rate'), /lock:/);
+});
+
+test('garantie : le montant écrit de l’accord, puis celui de l’offre de votre banque, remplace l’estimation des barèmes', () => {
+  // Étapes où le noter : l'accord de principe, puis l'offre de prêt
+  assert.deepEqual(FACTS.find((f) => f.id === 'bank-accord-guarantee-fees').steps, ['rdv-banque']);
+  assert.deepEqual(FACTS.find((f) => f.id === 'loan-offer-guarantee-fees').steps, ['offre-pret']);
+  for (const field of ['guarantee_fees_eur', 'guarantee_fees_negotiated']) assert.ok(LOCKED_FIELD_LABELS[field], field);
+  // Accord seul
+  assert.deepEqual(collectedLocks({ 'bank-accord-guarantee-fees': '2660' }).profile.map((l) => `${l.field}<-${l.fact}`), [
+    'guarantee_fees_eur<-bank-accord-guarantee-fees',
+    'guarantee_fees_negotiated<-bank-accord-guarantee-fees',
+  ]);
+  // Offre d'une autre banque : l'accord reste ; banque non précisée : rien
+  const other = collectedLocks({ 'bank-accord-guarantee-fees': '2660', 'loan-offer-bank': 'other', 'loan-offer-guarantee-fees': '1900' });
+  assert.deepEqual(other.profile.map((l) => l.fact), ['bank-accord-guarantee-fees', 'bank-accord-guarantee-fees']);
+  assert.deepEqual(collectedLocks({ 'loan-offer-guarantee-fees': '1900' }).profile, []);
+  // Garantie gratuite écrite : 0 € est accepté
+  assert.deepEqual(parseFact('bank-accord-guarantee-fees', '0'), { ok: true, value: '0' });
+  // Notes : remplace l'hypothèse ; l'offre de votre banque prend le relais de l'accord
+  const m = R.buildRoadmap(input({ facts: { 'bank-accord-guarantee-fees': '2660', 'loan-offer-bank': 'reference', 'loan-offer-guarantee-fees': '2702.4' } }));
+  assert.match(notesText(m, 'offre-pret', 'loan-offer-guarantee-fees'), /lock: Remplace votre hypothèse, désormais en lecture seule : Frais de garantie écrits/);
+  assert.match(notesText(m, 'rdv-banque', 'bank-accord-guarantee-fees'), /info: Le montant de garantie de l’offre de prêt de votre banque de référence a pris le relais/);
+  assert.doesNotMatch(notesText(m, 'rdv-banque', 'bank-accord-guarantee-fees'), /lock:/);
+  const o = R.buildRoadmap(input({ facts: { 'loan-offer-bank': 'other', 'loan-offer-guarantee-fees': '1900' } }));
+  assert.match(notesText(o, 'offre-pret', 'loan-offer-guarantee-fees'), /Offre d’une autre banque/);
+  const none = R.buildRoadmap(input({ facts: { 'loan-offer-guarantee-fees': '1900' } }));
+  assert.match(notesText(none, 'offre-pret', 'loan-offer-guarantee-fees'), /Indiquez la banque qui émet l’offre/);
 });

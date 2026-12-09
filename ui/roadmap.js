@@ -167,6 +167,7 @@
     { id: 'bank-accord-monthly', label: 'Mensualité annoncée, assurance comprise', ...AMOUNT, group: 'banque', steps: ['rdv-banque'] },
     { id: 'bank-accord-dossier-fees', label: 'Frais de dossier écrits', ...FEES, group: 'banque', steps: ['rdv-banque'], locks: ['lbp_dossier_fees', 'lbp_dossier_fees_negotiated'] },
     { id: 'bank-accord-guarantee', label: 'Garantie proposée', kind: 'Choice', choices: GUARANTEE_CHOICES, group: 'banque', steps: ['rdv-banque'], locks: ['guarantee_type'] },
+    { id: 'bank-accord-guarantee-fees', label: 'Frais de garantie écrits, payés à la signature', ...FEES, group: 'banque', steps: ['rdv-banque'], locks: ['guarantee_fees_eur', 'guarantee_fees_negotiated'] },
     { id: 'bank-attestation-date', label: 'Date de l’attestation de financement', kind: 'Date', group: 'banque', steps: ['attestation-financement'] },
     { id: 'bank-attestation-amount', label: 'Prix d’achat attesté', ...AMOUNT, group: 'banque', steps: ['attestation-financement'] },
     { id: 'bank-aligned-rate', label: 'Taux nominal obtenu après négociation, hors assurance', ...RATE, group: 'banque', steps: ['banque-negocier'], locks: ['lbp_nominal_rate_pct'] },
@@ -246,6 +247,7 @@
     { id: 'loan-offer-amount', label: 'Montant total des prêts de l’offre', ...AMOUNT, group: 'offre', steps: ['offre-pret'] },
     { id: 'loan-offer-rate', label: 'Taux nominal de l’offre de prêt', ...RATE, group: 'offre', steps: ['offre-pret'], locks: ['lbp_nominal_rate_pct'], lockWhen: 'reference' },
     { id: 'loan-offer-taeg', label: 'TAEG de l’offre de prêt', ...TAEG, group: 'offre', steps: ['offre-pret'] },
+    { id: 'loan-offer-guarantee-fees', label: 'Frais de garantie de l’offre de prêt, payés à la signature', ...FEES, group: 'offre', steps: ['offre-pret'], locks: ['guarantee_fees_eur', 'guarantee_fees_negotiated'], lockWhen: 'reference' },
     { id: 'loan-offer-accepted-date', label: 'Envoi de votre acceptation de l’offre', kind: 'Date', group: 'offre', steps: ['offre-pret'] },
     { id: 'notary-funds-amount', label: 'Somme à virer au notaire (décompte)', ...AMOUNT, group: 'offre', steps: ['preparer-signature'] },
     { id: 'act-date', label: 'Date de signature de l’acte fixée par le notaire', kind: 'Date', group: 'offre', steps: ['preparer-signature'] },
@@ -258,6 +260,7 @@
     'loan-offer-rate': 'Le taux de l’offre de prêt de votre banque de référence',
     'bank-aligned-rate': 'Le taux obtenu après négociation',
     'delegation-rate': 'L’assurance déléguée acceptée',
+    'loan-offer-guarantee-fees': 'Le montant de garantie de l’offre de prêt de votre banque de référence',
   };
   /** Libellés des champs que les informations recueillies remplacent, tels qu'affichés dans l'onglet Crédit. */
   const LOCKED_FIELD_LABELS = {
@@ -267,6 +270,8 @@
     lbp_dossier_fees: 'Frais de dossier LBP',
     lbp_dossier_fees_negotiated: 'J’ai un montant écrit de frais de dossier',
     guarantee_type: 'Garantie',
+    guarantee_fees_eur: 'Frais de garantie écrits',
+    guarantee_fees_negotiated: 'J’ai le montant écrit de la garantie',
     private_sector_action_logement: 'Salarié privé (entreprise ≥ 10 salariés)',
     action_logement_granted_eur: 'Montant du prêt Action Logement retenu dans les budgets',
     broker_fees_eur: 'Honoraires de votre mandat',
@@ -415,6 +420,27 @@
     return isoDate(d);
   }
 
+  /** Repères de la signature des courriers types, remplacés par les coordonnées de l'onglet Crédit quand elles existent. */
+  const CONTACT_PLACEHOLDERS = { name: '[Vos prénom et nom]', phone: '[Téléphone]', email: '[Adresse e-mail]' };
+
+  /**
+   * Complète les repères de signature avec le nom, le téléphone et l'e-mail du profil (onglet Crédit) ; un repère
+   * sans valeur reste tel quel. Rien d'autre n'est modifié, même dans une version que vous avez réécrite.
+   */
+  function fillContact(text, profile) {
+    const p = profile || {};
+    const values = {
+      name: String(p.display_name || '').trim(),
+      phone: String(p.contact_phone || '').trim(),
+      email: String(p.contact_email || '').trim(),
+    };
+    let out = String(text);
+    for (const [key, mark] of Object.entries(CONTACT_PLACEHOLDERS)) {
+      if (values[key]) out = out.split(mark).join(values[key]);
+    }
+    return out;
+  }
+
   /** Dimanche de Pâques (calendrier grégorien, algorithme de Meeus) au format « AAAA-MM-JJ ». */
   function easterSunday(year) {
     const a = year % 19;
@@ -507,6 +533,11 @@
       profile.push({ field: 'lbp_dossier_fees', fact: 'bank-accord-dossier-fees' }, { field: 'lbp_dossier_fees_negotiated', fact: 'bank-accord-dossier-fees' });
     }
     if (GUARANTEE_CHOICES.some((g) => g.value === facts['bank-accord-guarantee'])) profile.push({ field: 'guarantee_type', fact: 'bank-accord-guarantee' });
+    // Frais de garantie écrits : ceux de l'offre de prêt de votre banque de référence priment sur ceux de l'accord
+    const guaranteeFees = facts['loan-offer-bank'] === 'reference' && has('loan-offer-guarantee-fees')
+      ? 'loan-offer-guarantee-fees'
+      : has('bank-accord-guarantee-fees') ? 'bank-accord-guarantee-fees' : null;
+    if (guaranteeFees) profile.push({ field: 'guarantee_fees_eur', fact: guaranteeFees }, { field: 'guarantee_fees_negotiated', fact: guaranteeFees });
     if (has('al-test-result')) profile.push({ field: 'private_sector_action_logement', fact: 'al-test-result' });
     // Test noté « Non éligible » : le montant accordé n'entre pas dans les budgets (contradiction signalée)
     if (has('al-granted-amount') && facts['al-test-result'] !== 'not_eligible') profile.push({ field: 'action_logement_granted_eur', fact: 'al-granted-amount' });
@@ -737,6 +768,10 @@
         else if (!facts['loan-offer-bank']) add('info', `Indiquez la banque qui émet l’offre : si c’est ${refName}, ce taux remplacera celui de l’onglet Crédit.`);
         break;
       }
+      case 'loan-offer-guarantee-fees':
+        if (facts['loan-offer-bank'] === 'other') add('info', `Offre d’une autre banque que ${refName} : les frais de garantie de l’onglet Crédit, qui décrit votre banque de référence, ne changent pas. Saisissez cette offre dans l’onglet Banques pour la comparer.`);
+        else if (!facts['loan-offer-bank']) add('info', `Indiquez la banque qui émet l’offre : si c’est ${refName}, ce montant remplacera l’estimation des frais de garantie dans tous vos calculs.`);
+        break;
       case 'delegation-rate':
         if (!facts['delegation-accepted-date']) add('info', 'Une fois la délégation acceptée par écrit (date ci-dessous), ce taux remplacera aussi l’Assurance groupe CNP dans tous les calculs : mensualité, endettement, TAEG.');
         break;
@@ -769,7 +804,8 @@
     if (f.locks && locks) {
       const all = [...locks.profile, ...locks.vefa];
       const mine = all.filter((l) => l.fact === id).map((l) => LOCKED_FIELD_LABELS[l.field]);
-      const relay = id === 'loan-offer-rate' ? null : all.find((l) => f.locks.includes(l.field) && l.fact !== id && RELAYS[l.fact]);
+      // Une information qui a la priorité (offre de prêt de votre banque de référence) n'a personne pour la relayer
+      const relay = id === 'loan-offer-rate' || id === 'loan-offer-guarantee-fees' ? null : all.find((l) => f.locks.includes(l.field) && l.fact !== id && RELAYS[l.fact]);
       if (mine.length) {
         add('lock', `Remplace votre hypothèse, désormais en lecture seule : ${mine.join(' ; ')}.`);
       }
@@ -838,6 +874,63 @@
 
   function fmtEur(v) {
     return `${frNum(Math.round(num(v)))}\u00a0€`;
+  }
+
+  /**
+   * Plafonds de ressources des aides pour votre foyer (calculés par le serveur à partir des barèmes : `resource_caps`),
+   * comparés à votre revenu fiscal de référence. Renvoie `[]` sans plafonds, sinon une ligne par aide :
+   * `{ id, label, cap, status: 'under' | 'over' | 'unknown', verdict, note }`. `rfrOverride` : revenu en cours de saisie.
+   */
+  function resourceCapRows(caps, profile, rfrOverride) {
+    if (!caps || typeof caps !== 'object') return [];
+    const p = profile || {};
+    const raw = rfrOverride !== undefined ? rfrOverride : p.rfr_n_minus_2;
+    const rfr = raw == null || raw === '' || !Number.isFinite(Number(raw)) ? null : Number(raw);
+    const persons = Math.max(1, num(caps.household_size));
+    const category = (n) => (n > persons
+      ? ` Votre foyer compte ici comme un foyer de ${n} personnes : une personne seule avec au moins une personne à charge, ou un jeune couple sans personne à charge dont l’addition des deux âges ne dépasse pas 55 ans, passe dans la catégorie au-dessus de son nombre de personnes, ce qui relève son plafond.`
+      : '');
+    const rows = [
+      {
+        id: 'ptz',
+        label: 'Prêt à taux zéro (PTZ)',
+        cap: num(caps.ptz_cap),
+        note: `Pour le PTZ, le revenu comparé au plafond est le plus élevé de deux montants : votre revenu fiscal de référence, et le prix du logement divisé par 9. Pour rester sous ce plafond, le prix du logement ne doit donc pas dépasser ${fmtEur(num(caps.ptz_cap) * 9)}.`,
+      },
+      {
+        id: 'brs',
+        label: 'Bail réel solidaire (BRS) et location-accession (PSLA)',
+        cap: num(caps.brs_cap),
+        note: `Plafond de la catégorie ${num(caps.psla_category)}.${category(num(caps.psla_category))}`,
+      },
+      {
+        id: 'tva55',
+        label: 'TVA à 5,5 % dans un quartier prioritaire (ANRU)',
+        cap: num(caps.tva55_cap),
+        note: `Mêmes catégories de foyer que le bail réel solidaire (catégorie ${num(caps.psla_category)}).`,
+      },
+      {
+        id: 'al',
+        label: 'Prêt Accession Action Logement',
+        cap: num(caps.action_logement_cap),
+        note: `Plafond du logement intermédiaire en zone A, catégorie ${num(caps.intermediate_category)}.${num(caps.intermediate_category) > persons ? ' Une personne seule avec au moins une personne à charge passe dans la catégorie au-dessus de son nombre de personnes.' : ''} Réservé aux salariés d’une entreprise privée de 10 salariés ou plus ; au-dessus du plafond, Action Logement peut encore accorder une partie de ses prêts (jusqu’à 20 % d’entre eux), la demande vaut donc la peine d’être faite.`,
+      },
+    ];
+    return rows.map((r) => {
+      if (rfr == null) return { ...r, status: 'unknown', verdict: 'À vérifier : renseignez votre revenu fiscal de référence dans l’onglet Crédit, rubrique 3.' };
+      if (rfr <= r.cap) return { ...r, status: 'under', verdict: `Sous le plafond : votre revenu fiscal de référence (${fmtEur(rfr)}) laisse une marge de ${fmtEur(r.cap - rfr)}.` };
+      return { ...r, status: 'over', verdict: `Au-dessus du plafond : votre revenu fiscal de référence (${fmtEur(rfr)}) le dépasse de ${fmtEur(rfr - r.cap)}.` };
+    });
+  }
+
+  /** Lignes de détail « plafond pour votre foyer » d'une étape, pour les aides demandées (rien sans plafonds). */
+  function capsDetails(caps, ids) {
+    const rows = (caps || []).filter((r) => ids.includes(r.id));
+    if (!rows.length) return [];
+    return [
+      `Plafonds de ressources pour votre foyer, lus dans l’onglet Barèmes (revenu fiscal de référence, zone A) : ${rows.map((r) => `${r.label} : ${fmtEur(r.cap)}`).join(' ; ')}.`,
+      ...rows.map((r) => `${r.label} — ${r.verdict} ${r.note}`),
+    ];
   }
 
   /** Règle d'estimation des honoraires de courtier, lue dans les barèmes affichés (mêmes défauts que le moteur). */
@@ -1084,11 +1177,17 @@
       saving10bp, insuranceSaving, housingNow, housingAfter, offerYear, loanOfferIssued, primaryStations,
       backupStations, m15Stations, visited, favourites, bankDocs, bankDocsDone, listings, bank, usesPtz,
       useBroker, brokerFee, brokerBreakEven, brokerFeeRule: brokerFeeRule(input.baremes), usury: usuryRule(input.baremes),
+      caps: resourceCapRows(input.resourceCaps, profile),
     };
 
+    // Chaque chapitre et chaque étape reçoivent leur explication « En clair », pour qui découvre l'achat
+    const plain = buildPlain(ctx);
     const phases = buildPhases(ctx).map((ph) => ({
       ...ph,
-      steps: ph.steps.filter((s) => !s.routes || s.routes.includes(picked.primary) || (P && s.parallelToo && s.routes.includes(P.key))),
+      plain: plain.phases[ph.id] || [],
+      steps: ph.steps
+        .filter((s) => !s.routes || s.routes.includes(picked.primary) || (P && s.parallelToo && s.routes.includes(P.key)))
+        .map((s) => ({ ...s, plain: plain.steps[s.id] || [] })),
     }));
 
     // Avancement : les étapes facultatives (changement de banque non décidé) ne comptent ni dans le total, ni
@@ -1125,8 +1224,10 @@
         s.note = st.note || '';
         const saved = st.letters && typeof st.letters === 'object' ? st.letters : {};
         s.letters = (letters[s.id] || []).map((l) => {
-          const edited = typeof saved[l.id] === 'string' && saved[l.id] !== l.body;
-          return { ...l, example: l.body, body: edited ? saved[l.id] : l.body, edited };
+          // Version enregistrée : ses repères de signature encore entre crochets prennent vos coordonnées
+          const kept = typeof saved[l.id] === 'string' ? fillContact(saved[l.id], profile) : null;
+          const edited = kept != null && kept !== l.body;
+          return { ...l, example: l.body, body: edited ? kept : l.body, edited };
         });
         s.facts = FACTS.filter((f) => f.steps.includes(s.id)).map(factView);
         s.overdue = !s.optional && !s.done && Boolean(s.due) && s.due < today;
@@ -1249,18 +1350,18 @@
 
   function buildGuardrails(c) {
     return [
-      'Jamais d’avant-contrat sans condition suspensive d’obtention de prêt chiffrée (montant, taux maximal, durée).',
-      'Aucun nouveau crédit, même un paiement en 4 fois, jusqu’au déblocage des fonds : la banque revérifie avant l’offre.',
-      'Pas de changement d’emploi, de démission ni de période d’essai avant la signature de l’acte.',
-      `Le matelas de sécurité (${fmtEur(c.cushion)}) ne sert pas à l’achat. Jamais.`,
-      'Aucune offre au-dessus de votre prix plafond, même après un coup de cœur : vous l’avez calculé à froid.',
-      'Ne versez jamais d’argent au vendeur ni à l’agence : le dépôt de garantie va chez le notaire (séquestre) ou, dans le neuf, sur un compte spécial à votre nom. Une offre d’achat accompagnée d’un versement est nulle.',
-      'Rien à payer à un courtier avant le versement effectif des fonds prêtés : c’est la loi (article L519-6 du Code monétaire et financier).',
+      'Jamais d’avant-contrat sans condition suspensive d’obtention de prêt chiffrée (montant, taux maximal, durée). C’est elle qui vous libère de l’achat et vous fait rendre votre dépôt de garantie si les banques refusent le prêt décrit ; des chiffres précis évitent toute discussion sur ce qui a été refusé.',
+      'Aucun nouveau crédit, même un paiement en 4 fois, jusqu’au déblocage des fonds : la banque revérifie avant l’offre. Chaque crédit en plus augmente votre taux d’endettement et peut faire réduire ou refuser le prêt, même après un accord de principe.',
+      'Pas de changement d’emploi, de démission ni de période d’essai avant la signature de l’acte. La banque prête sur la stabilité de vos revenus : une période d’essai, même pour un meilleur poste, peut suffire à suspendre l’étude de votre dossier.',
+      `Le matelas de sécurité (${fmtEur(c.cushion)}) ne sert pas à l’achat. Jamais. C’est votre réserve pour les imprévus de la première année ; si le budget ne tient qu’en y touchant, c’est le prix visé qu’il faut revoir, pas le matelas.`,
+      'Aucune offre au-dessus de votre prix plafond, même après un coup de cœur : vous l’avez calculé à froid. Le jour de la visite, l’envie pousse à monter « juste un peu » ; c’est précisément pour ce moment-là que le plafond a été fixé.',
+      'Ne versez jamais d’argent au vendeur ni à l’agence : le dépôt de garantie va chez le notaire (séquestre) ou, dans le neuf, sur un compte spécial à votre nom. Une offre d’achat accompagnée d’un versement est nulle. Si quelqu’un vous le demande, refusez et parlez-en au notaire.',
+      'Rien à payer à un courtier avant le versement effectif des fonds prêtés : c’est la loi (article L519-6 du Code monétaire et financier). Un courtier qui réclame un acompte ou des « frais d’ouverture de dossier » avant cette date l’enfreint : refusez, quel que soit le motif avancé.',
       ...(c.useBroker
-        ? ['Mode courtier : aucun mandat sans honoraires chiffrés, moment du paiement, durée et exclusivité écrits ; gardez le droit de solliciter vous-même votre banque, et exigez chaque proposition des banques par écrit.']
+        ? ['Mode courtier : aucun mandat sans honoraires chiffrés, moment du paiement, durée et exclusivité écrits ; gardez le droit de solliciter vous-même votre banque, et exigez chaque proposition des banques par écrit. Ce qui n’est pas écrit dans le mandat se discute trop tard, une fois le travail fait.']
         : []),
-      'Ne fermez pas votre compte actuel avant le dernier prélèvement : un rejet le mois de l’achat coûte des frais et fait mauvais effet.',
-      `Avec PTZ : offre de prêt émise au plus tard le ${fmtDate(PTZ_OFFER_DEADLINE)}.`,
+      'Ne fermez pas votre compte actuel avant le dernier prélèvement : un rejet le mois de l’achat coûte des frais et fait mauvais effet. Gardez-le ouvert et approvisionné jusqu’à ce que tous les prélèvements et chèques en cours soient passés.',
+      `Avec PTZ : offre de prêt émise au plus tard le ${fmtDate(PTZ_OFFER_DEADLINE)}. Le PTZ est un dispositif voté pour une durée limitée : une offre émise après cette date ne pourrait plus en contenir, et tout le plan de financement serait à refaire.`,
     ];
   }
 
@@ -1504,8 +1605,9 @@
     const B = c.bank;
     const ref = B.referenceName;
     const best = B.bestName || '[nom de la nouvelle banque]';
-    const name = String(p.display_name || '').trim() || '[Vos prénom et nom]';
-    const sign = `${name}\n[Téléphone]\n[Adresse e-mail]`;
+    // Signature : nom, téléphone et e-mail de l'onglet Crédit ; ce qui manque reste entre crochets, à compléter
+    const name = fillContact(CONTACT_PLACEHOLDERS.name, p);
+    const sign = fillContact(`${CONTACT_PLACEHOLDERS.name}\n${CONTACT_PLACEHOLDERS.phone}\n${CONTACT_PLACEHOLDERS.email}`, p);
     const years = c.years;
     const rateMax = c.rate > 0 ? fmtPct(c.rate + 0.3) : '[taux maximal] %';
     const alEligible = Boolean(p.private_sector_action_logement);
@@ -1733,7 +1835,7 @@
         'Je joins mon attestation de financement du [date].',
         '',
         'Fait à [ville], le [date]',
-        name
+        sign
       ),
     });
     add('reservation-choix', {
@@ -2414,6 +2516,7 @@
             details: [
               'Les banques retiennent le revenu net avant impôt sur le revenu : la ligne « Net à payer avant impôt sur le revenu » de vos bulletins. Un 13e mois prévu par votre contrat de travail (ou votre convention collective) compte : comme il n’arrive pas chaque mois (en une fois, ou en deux fois, par exemple en juin et en janvier), la banque prend le total de l’année, le divise par 12 et l’ajoute à votre net mensuel. Les primes ne comptent que si elles reviennent chaque année et sont prouvées ; une prime exceptionnelle est en général écartée.',
               'Pour le PTZ, les ressources retenues sont le plus élevé de deux montants : votre revenu fiscal de référence de l’année N-2 et le coût total de l’opération divisé par 9. L’application fait déjà ce calcul : c’est pourquoi un bien plus cher peut réduire ou supprimer votre PTZ même si vos revenus n’ont pas changé.',
+              ...capsDetails(c.caps, ['ptz', 'brs', 'tva55', 'al']),
             ],
             actions: [
               'Revenu mensuel net avant impôt : votre net habituel d’un mois sans 13e mois ni prime, plus votre 13e mois de l’année divisé par 12 (exemple : 2 400 € par mois et un 13e mois de 2 400 € donnent 2 400 + 200 = 2 600 €). Versé en deux fois (1 200 € en juin et 1 200 € en janvier), le total et le résultat sont les mêmes ; l’aide au calcul du profil a un champ par versement. Une prime versée chaque année se compte de la même façon, divisée par 12. La prime de vacances de mai, 1 % du salaire de l’année, 13e mois compris, ajoute 1 % : (2 400 × 12 + 2 400) × 1 % = 312 €, soit 2 626 € par mois dans l’exemple ; l’aide au calcul l’ajoute d’office (case à décocher si vous ne la touchez pas).',
@@ -2492,6 +2595,7 @@
             details: [
               'Le prêt Action Logement est accordé par Action Logement, pas par la banque, sous des conditions d’employeur et de ressources qu’Action Logement fixe et peut faire évoluer. Le test d’éligibilité en ligne ne vaut pas accord : il sert seulement à savoir si vous pouvez compter sur ce prêt dans votre budget de recherche.',
               'La demande elle-même se fera plus tard : elle se complète avec l’avant-contrat (compromis ou contrat de réservation) et le plan de financement, donc après votre offre d’achat acceptée.',
+              ...capsDetails(c.caps, ['al']),
             ],
             actions: alEligible
               ? [
@@ -2642,6 +2746,7 @@
             details: [
               'TVA à 5,5 % : réservée à la résidence principale d’un ménage sous plafonds de ressources, pour un logement situé dans un quartier prioritaire de la politique de la ville ou dans le périmètre prévu autour, ou vendu en BRS. Le promoteur connaît la situation de son programme : exigez qu’il l’écrive.',
               'BRS : vous achetez les droits sur le logement à un prix encadré, l’organisme de foncier solidaire garde le terrain et vous facture une redevance mensuelle. Les ressources sont plafonnées et la revente se fait à un prix encadré, à un ménage lui aussi sous plafonds.',
+              ...capsDetails(c.caps, ['brs', 'tva55']),
             ],
             actions: [
               'Lister les programmes à moins de 10 minutes à pied de vos gares cibles (SeLoger Neuf, sites des promoteurs).',
@@ -3337,17 +3442,393 @@
     ];
   }
 
+  /* ------------------------------------------------------------------ explications en clair */
+
+  /**
+   * Explications « En clair » : chaque chapitre et chaque étape racontés à quelqu'un qui découvre l'achat
+   * immobilier et le crédit, avec les mots du métier expliqués au passage. Elles n'ajoutent aucune règle et
+   * aucun chiffre personnel : les montants restent dans les actions de l'étape, calculés depuis le profil, et
+   * les règles reprises ici (délais, plafonds, articles) sont exactement celles des textes détaillés de l'étape.
+   */
+  function buildPlain(c) {
+    const ref = c.bank.referenceName;
+    const broker = Boolean(c.useBroker);
+    const phases = {
+      p1: [
+        'Avant de chercher un appartement, on commence par regarder ses propres finances, un peu comme on vérifie son réservoir avant un long trajet. Ce premier chapitre vous fait faire trois choses simples : compter l’argent que vous pouvez vraiment mettre dans l’achat (votre « apport »), mettre de côté une réserve à laquelle vous ne toucherez pas (votre « matelas de sécurité »), et préparer des comptes bancaires bien tenus et des papiers complets pour la banque.',
+        'Rien ici ne vous engage : vous ne signez rien et vous ne payez rien. Si certains mots vous sont inconnus (apport, taux d’endettement, reste à vivre, revenu fiscal de référence…), c’est tout à fait normal : personne ne les connaît avant son premier achat. Chacun est expliqué dans les étapes ci-dessous et dans le lexique, en bas de la page.',
+      ],
+      p2: [
+        `Dans ce chapitre, une banque (ici ${ref}) regarde vos revenus, vos dépenses et votre épargne, puis vous dit par écrit combien elle serait prête à vous prêter. Ce document s’appelle un « accord de principe ». C’est une estimation sérieuse, mais la banque n’est pas encore obligée de vous prêter, puisqu’elle ne connaît pas encore le logement que vous achèterez.`,
+        'Pourquoi le faire avant même de visiter ? Parce que ce montant vous dit dans quelle gamme de prix chercher, ce qui vous évite de perdre du temps (et de vous attacher) à des appartements hors de portée. Et parce qu’un vendeur prend beaucoup plus au sérieux un acheteur qui peut montrer qu’une banque a déjà étudié son dossier. La vraie demande de prêt, celle qui engage la banque, viendra plus tard, une fois le logement trouvé et l’avant-contrat signé.',
+      ],
+      'p2-courtier': [
+        'Un courtier est un professionnel qui fait le tour des banques à votre place pour trouver le crédit le moins cher et le plus adapté. Il ne prête pas d’argent lui-même : il monte votre dossier, le présente aux banques et négocie pour vous. Il est rémunéré par des honoraires que vous lui versez, et parfois aussi par la banque qui vous accorde le prêt (il doit alors vous le dire).',
+        'Ce chapitre vous aide à le choisir sans mauvaise surprise : comparer deux ou trois courtiers sur les mêmes questions, vérifier qu’il a le droit d’exercer, puis signer un contrat (le « mandat ») où tout est écrit noir sur blanc. Retenez une règle simple qui vous protège : la loi interdit à un courtier de vous faire payer quoi que ce soit avant que la banque ait réellement versé l’argent du prêt.',
+      ],
+      p3: [
+        'C’est le chapitre de la recherche, celui que tout le monde imagine en premier : lire les annonces, visiter, comparer. L’idée centrale est de ne pas chercher partout à la fois. En vous concentrant sur quelques quartiers autour de gares bien choisies, vous apprenez vite ce que vaut un appartement à cet endroit, et vous repérez les bonnes affaires avant les autres acheteurs.',
+        'Cette période peut durer plusieurs semaines, voire plusieurs mois, et c’est normal. Visiter un appartement ne vous engage à rien : vous pouvez en voir autant que vous voulez, poser toutes vos questions et repartir sans rien promettre. Ce qui compte, c’est de noter ce que vous voyez, pour comparer à tête reposée plutôt que sur l’impression du moment.',
+      ],
+      p4: [
+        'Quand un appartement vous plaît, vous proposez un prix au vendeur, par écrit : c’est l’« offre d’achat ». S’il l’accepte, vous êtes d’accord tous les deux sur le prix, et la suite peut commencer (avant-contrat, notaire, banque). C’est un moment important, parce qu’une offre acceptée est un engagement sérieux : on ne la fait pas « pour voir ».',
+        'Négocier n’a rien d’impoli : c’est normal et attendu dans l’immobilier. La bonne méthode consiste à décider à l’avance, au calme, du prix maximum que vous accepterez, puis à justifier chaque baisse demandée par des faits (prix des ventes voisines, travaux à prévoir, défauts constatés). Dans le neuf, on négocie plutôt des avantages (frais, parking, options) que le prix affiché lui-même.',
+      ],
+      p5: [
+        'L’avant-contrat est le premier vrai contrat de votre achat. On l’appelle « compromis » ou « promesse de vente » quand le logement existe déjà, et « contrat de réservation » quand il est neuf ou vendu en bail réel solidaire (BRS). Il fixe le prix, la date de la signature définitive et, surtout, les conditions qui vous protègent, comme le droit d’annuler l’achat si aucune banque ne vous accorde le prêt prévu.',
+        'Après l’avoir signé, la loi vous laisse 10 jours pour changer d’avis, sans avoir à vous justifier et sans pénalité. Vous versez en général une somme, le « dépôt de garantie », mais jamais directement au vendeur : elle reste bloquée chez le notaire ou sur un compte spécial à votre nom. Prenez le temps de tout lire et faites-vous expliquer chaque phrase que vous ne comprenez pas : c’est précisément le rôle du notaire.',
+      ],
+      p6: [
+        'Maintenant que vous avez un logement et un avant-contrat signé, vous pouvez faire la vraie demande de prêt. Cette fois, la banque étudie votre projet réel (le prix exact, le logement, vos aides) et, si elle accepte, elle vous enverra une « offre de prêt », c’est-à-dire le contrat de crédit lui-même.',
+        'C’est aussi le moment de faire jouer la concurrence entre plusieurs banques, et de choisir votre assurance emprunteur, l’assurance qui rembourse le prêt à votre place en cas de décès, d’invalidité ou d’arrêt de travail prolongé, selon les garanties choisies. Le temps est compté, car l’avant-contrat ne vous laisse qu’un délai limité pour obtenir votre prêt : c’est pourquoi tout se dépose la même semaine. Rassurez-vous, demander un prêt à plusieurs banques est une pratique normale, et cela ne vous engage auprès d’aucune.',
+      ],
+      'p6-banque': [
+        `Rien ne vous oblige à emprunter dans la banque où vous avez votre compte. Si une autre banque vous propose, par écrit, un crédit nettement moins cher que celui de ${ref}, vous pouvez soit vous en servir pour obtenir de meilleures conditions de ${ref}, soit changer de banque pour ce prêt.`,
+        'Ce chapitre vous guide pas à pas, mais il ne s’impose pas : ses étapes ne deviennent nécessaires que si le comparateur de l’onglet Banques conclut qu’un changement vaut vraiment la peine. Changer de banque demande quelques démarches (accord écrit de la nouvelle banque, notaire prévenu, assurance à faire valider de nouveau, comptes à organiser) : chacune est expliquée ci-dessous, l’une après l’autre.',
+      ],
+      p7: [
+        'La banque vous envoie l’offre de prêt, le contrat de crédit officiel, avec tous les chiffres définitifs. La loi vous oblige à attendre avant de l’accepter : vous ne pouvez la signer qu’à partir du 11e jour après l’avoir reçue. Ce délai n’est pas une formalité : il vous laisse le temps de vérifier chaque ligne, calmement, et de poser toutes vos questions.',
+        'Vient ensuite le grand jour : la signature de l’« acte authentique » chez le notaire, l’acte définitif qui fait de vous le propriétaire. Ce jour-là, le notaire a reçu l’argent de la banque et votre apport, il paie le vendeur, et vous repartez avec les clés si le logement existe déjà. Pour un achat sur plan, l’acte vous transfère les droits sur le logement au fur et à mesure de sa construction, et les clés vous seront remises à la livraison.',
+      ],
+      p8: [
+        'Une fois propriétaire, il reste quelques démarches à ne pas oublier. Si vous achetez un logement neuf, vous le vérifiez soigneusement à la livraison et vous signalez chaque défaut par écrit, pour que le promoteur le répare ; vous le déclarez aussi aux impôts dans les délais, pour ne pas perdre l’éventuelle exonération de taxe foncière.',
+        'Les aides que vous avez reçues (PTZ, bail réel solidaire) s’accompagnent d’obligations, notamment habiter le logement comme résidence principale. Enfin, votre crédit n’est pas figé : vous pouvez changer d’assurance emprunteur à tout moment pour payer moins cher, et renégocier le prêt si les taux baissent nettement. Un petit point une fois par an suffit.',
+      ],
+    };
+
+    const steps = {
+      'apport-matelas': [
+        'Votre « apport », c’est la part de votre épargne que vous mettez dans l’achat. Votre « matelas de sécurité », c’est une autre part de votre épargne que vous gardez de côté et à laquelle vous ne touchez pas, pour faire face aux imprévus. Cette étape consiste simplement à décider, une fois pour toutes, comment votre épargne se partage entre les deux.',
+        'Pourquoi un apport ? Parce qu’acheter coûte plus cher que le prix affiché. Il faut aussi payer les « frais de notaire » (surtout des taxes reversées à l’État et aux collectivités), la garantie du prêt et les frais de dossier de la banque. En pratique, les banques financent rarement ces frais : c’est votre apport qui les paie. Ce qui reste ensuite diminue la somme à emprunter, donc les intérêts que vous paierez pendant des années.',
+        'Pourquoi un matelas ? Parce que la première année dans un logement réserve souvent des surprises : un appareil qui tombe en panne, des meubles à acheter, des charges plus élevées que prévu. Sans réserve, ces dépenses finissent en découvert ou en crédit à la consommation, deux choses qui coûtent cher et que les banques n’aiment pas voir. Mieux vaut un apport un peu plus petit et un matelas intact.',
+        'Concrètement, gardez le matelas sur un livret d’épargne séparé et considérez cet argent comme intouchable. L’application calcule votre apport à partir de l’épargne et du matelas saisis dans l’onglet Crédit & Dossier LBP : si l’un des deux change, corrigez-le là-bas, et toute la feuille de route se met à jour.',
+      ],
+      'profil-officiel': [
+        'L’application calcule tout (votre budget, les aides auxquelles vous avez droit, les gares à votre portée) à partir des chiffres de votre profil, dans l’onglet Crédit & Dossier LBP. Si ces chiffres sont approximatifs, tous les résultats le sont aussi. Cette étape consiste à remplacer vos estimations par les montants exacts écrits sur vos documents officiels.',
+        'Gardez sous la main vos trois derniers bulletins de salaire, votre dernier avis d’imposition et vos relevés de compte. Sur le bulletin de salaire, la banque regarde le « net à payer avant impôt sur le revenu » : votre salaire après les cotisations sociales, mais avant le prélèvement de l’impôt à la source. Sur l’avis d’imposition, vous trouverez votre « revenu fiscal de référence » (RFR), un montant calculé par l’administration fiscale qui sert à savoir si vous avez droit à certaines aides, comme le prêt à taux zéro (PTZ).',
+        'Ne vous inquiétez pas si ces termes sont nouveaux : chaque champ de l’onglet Crédit est accompagné d’une explication, et le lexique en bas de cette page reprend les mots importants. Recopiez les chiffres tels qu’ils sont écrits, sans les arrondir à votre avantage : la banque les vérifiera de toute façon sur vos justificatifs, et un écart ferait douter de tout le reste.',
+        'Une fois le profil à jour, l’onglet Crédit vous montre aussi les plafonds de ressources de votre foyer pour chaque aide (PTZ, bail réel solidaire, TVA réduite, prêt Action Logement), comparés à votre revenu fiscal de référence : c’est le bon moment de vérifier que vous restez en dessous.',
+      ],
+      'releves-impeccables': [
+        'Un « relevé bancaire », c’est la liste, mois par mois, de tout ce qui entre sur votre compte et de tout ce qui en sort. Quand vous demandez un prêt, la banque lit en général les trois derniers mois, ligne par ligne. Elle cherche à savoir comment vous gérez votre argent au quotidien, parce que c’est le meilleur indice de la façon dont vous paierez vos mensualités pendant 20 ou 25 ans.',
+        'Ce qui inquiète une banque : un compte à découvert (en négatif), un prélèvement rejeté faute d’argent, des paiements en plusieurs fois, des dépenses de jeux d’argent ou de cryptomonnaies. Rien de tout cela n’est interdit, mais chaque point peut faire douter la personne qui étudie votre dossier. Or, cette personne ne vous connaît souvent pas : elle ne voit que des chiffres.',
+        'Ce qui rassure, au contraire : un virement automatique vers votre épargne, chaque mois, du même montant. S’il est au moins égal à la différence entre votre loyer actuel et ce que vous coûtera le logement après l’achat, il prouve, mois après mois, que vous saurez payer la future mensualité sans difficulté. C’est une preuve simple, que vous pouvez commencer à construire dès aujourd’hui.',
+        'Si un incident a déjà eu lieu ces derniers mois, pas de panique : laissez passer quelques mois de comptes sans incident avant le rendez-vous, et préparez une explication simple et honnête au cas où l’on vous poserait la question.',
+      ],
+      'pieces-dossier': [
+        'Le « dossier bancaire », c’est l’ensemble des documents qui prouvent ce que vous déclarez : qui vous êtes, où vous habitez, combien vous gagnez, ce que vous avez déjà épargné et ce que vous remboursez déjà. La banque ne peut pas étudier votre demande sans ces justificatifs, et un seul document manquant peut bloquer le dossier pendant des jours.',
+        'La liste peut sembler longue, mais chaque pièce se trouve facilement : la pièce d’identité, une facture récente ou une quittance de loyer pour le domicile, les avis d’imposition sur votre espace du site impots.gouv.fr, les bulletins de salaire auprès de votre employeur ou sur votre espace en ligne, les relevés dans l’application de votre banque. Le détail figure ci-dessous et dans la liste à cocher de l’onglet Crédit & Dossier LBP.',
+        'Le conseil qui fait gagner le plus de temps : scannez chaque pièce en PDF lisible, une pièce par fichier, avec un nom clair qui commence par la date. Vous réutiliserez exactement le même dossier plusieurs fois : pour l’accord de principe, puis pour chaque banque, le courtier éventuel et Action Logement. Le préparer une seule fois, proprement, vous évite de tout refaire dans l’urgence.',
+        'Ces documents contiennent des informations personnelles : ne les envoyez qu’à des interlocuteurs identifiés (votre banque, un courtier inscrit à l’ORIAS, Action Logement, le notaire), par leurs adresses officielles.',
+      ],
+      'action-logement-droits': [
+        'Action Logement est un organisme financé par les entreprises, qui aide leurs salariés à se loger. Il propose notamment un prêt pour acheter sa résidence principale, à un taux bien plus bas que celui des banques. Ce prêt est accordé par Action Logement lui-même, et non par votre banque : il vient s’ajouter à votre prêt bancaire et en remplace une partie.',
+        'Tout le monde n’y a pas droit : cela dépend notamment de votre employeur (une entreprise du secteur privé concernée par ce dispositif) et de vos revenus. Votre budget de recherche compte déjà sur ce prêt si la case correspondante est cochée dans votre profil. Avant de chercher, vérifiez donc que vous y avez vraiment droit ; sinon, vous viseriez des appartements trop chers pour vous.',
+        'La vérification se fait en ligne, sur votre espace Action Logement, avec un test d’éligibilité. Ce test ne vaut pas accord : il vous dit seulement si vous pouvez raisonnablement compter sur ce prêt. La vraie demande se fera plus tard, avec l’avant-contrat. Si le test est négatif, décochez simplement la case dans le profil : l’application recalcule tous vos budgets sans ce prêt, et vous saurez exactement sur quoi compter.',
+      ],
+      'rdv-banque': [
+        `Ce rendez-vous avec ${ref} sert à obtenir un « accord de principe » : un document écrit où la banque indique combien elle serait prête à vous prêter, sur quelle durée et à quelles conditions approximatives. Elle se fonde sur vos revenus, vos charges et votre épargne, pas encore sur un logement précis, puisque vous ne l’avez pas encore trouvé.`,
+        'Un accord de principe n’oblige pas la banque à vous prêter : seule l’offre de prêt, plus tard, l’engagera. Mais il vous donne un plafond fiable pour vos recherches. Au rendez-vous, le conseiller vérifiera deux choses. D’abord, vos remboursements de crédits, assurance comprise, ne doivent pas dépasser 35 % de vos revenus : c’est le « taux d’endettement ». Ensuite, il doit vous rester assez d’argent pour vivre une fois la mensualité payée : c’est le « reste à vivre ».',
+        'Venez avec les questions de l’étape et le dossier préparé par l’application, et notez les réponses. N’hésitez pas à demander au conseiller de répéter ou de reformuler : la banque a l’obligation légale de vous donner des explications adaptées sur le crédit qu’elle propose. Demandez que tout soit confirmé par écrit (un e-mail suffit) : un chiffre dit à l’oral ne vous protège pas et s’oublie vite.',
+        'Les taux annoncés à ce stade sont indicatifs : le taux définitif sera fixé dans l’offre de prêt. Ce n’est pas un problème : ce qui compte maintenant, c’est le montant maximal, qui délimite votre recherche.',
+      ],
+      'attestation-financement': [
+        'Une « attestation de financement » est une lettre de la banque qui dit, en substance : « nous avons étudié la situation de cette personne et nous sommes disposés à financer un achat jusqu’à tel montant ». Elle ne vous accorde pas encore de prêt, mais elle montre au vendeur que vous avez déjà fait le travail sérieusement.',
+        'Pour un vendeur, le plus grand risque est de signer avec un acheteur qui n’obtiendra pas son prêt : la vente échoue alors des semaines plus tard, et tout est à recommencer. Avec cette attestation, vous montrez que ce risque est faible chez vous. À prix égal, c’est souvent elle qui fait choisir votre offre plutôt qu’une autre.',
+        'Astuce : quand la banque l’accepte, faites établir l’attestation au montant de l’offre que vous faites, plutôt qu’à votre budget maximum. Sinon, le vendeur voit jusqu’où vous pourriez monter, ce qui affaiblit votre négociation. Pensez aussi à sa date : une attestation de plus de trois mois paraît dépassée, il faut la faire renouveler tant que vous cherchez.',
+      ],
+      'gares-prioritaires': [
+        'L’application classe les gares autour de Paris selon plusieurs critères (temps de trajet, prix au mètre carré, surface que vous pouvez acheter avec votre budget) et leur donne un score. Cette étape consiste à retenir trois gares principales et deux de secours, pour concentrer vos recherches sur quelques quartiers au lieu de vous disperser.',
+        'Pourquoi se limiter ? Parce qu’on n’apprend les prix qu’en visitant. Après une dizaine de visites dans le même quartier, vous saurez tout de suite si un prix est trop élevé ou si c’est une bonne affaire. En cherchant dans dix communes à la fois, on ne développe jamais ce coup d’œil, et on laisse passer les bonnes occasions.',
+        'Le score n’est qu’un outil de tri : la vraie question est de savoir si vous aimerez vivre là. Faites le trajet jusqu’à votre travail, à l’heure où vous le ferez chaque jour, et promenez-vous dans le quartier en semaine comme le week-end. Les deux prix affichés pour chaque gare (Q1 et Q3, les « quartiles ») encadrent la moitié centrale des prix réellement payés : en dessous du premier, le prix est bas pour le secteur, et il faut comprendre pourquoi.',
+      ],
+      alertes: [
+        'Une « alerte », c’est un e-mail que les sites d’annonces vous envoient automatiquement dès qu’un logement correspondant à vos critères est publié. L’onglet Rechercher de l’application prépare ces recherches pour vous (type d’appartement, budget, surface minimale) : il ne vous reste qu’à créer l’alerte sur chaque site.',
+        'Les appartements bien placés et au juste prix partent très vite, parfois en deux jours. L’acheteur qui appelle le premier obtient souvent la première visite et, s’il est prêt à se décider, la possibilité de faire la première offre. C’est pourquoi la méthode recommandée est une petite routine : dix minutes chaque matin, à heure fixe, pour lire les nouvelles annonces et appeler tout de suite pour celles qui vous intéressent.',
+        'Au téléphone, il est normal de ne pas tout savoir : demandez simplement la surface exacte, l’étage, le montant des charges, la date de disponibilité et la raison de la vente. Dites aussi que vous avez une attestation de financement : un agent immobilier rappelle en priorité les acheteurs qui ont déjà vu leur banque.',
+      ],
+      'protocole-visite': [
+        'Une visite passe vite, et l’émotion (la lumière, la vue, la décoration) fait facilement oublier les défauts qui coûtent cher. Le « protocole de visite » est une liste de vérifications à faire à chaque fois, dans le même ordre, pour ne rien rater et pouvoir comparer les appartements entre eux.',
+        'Les points listés ne demandent aucune compétence technique : regarder s’il y a des traces d’humidité au plafond, ouvrir puis fermer les fenêtres pour écouter le bruit, demander l’âge du chauffe-eau ou de la chaudière, jeter un œil au tableau électrique. Le « DPE » (diagnostic de performance énergétique) classe le logement de A, très économe, à G, très gourmand en énergie : il donne une idée des factures de chauffage et pèse sur le prix comme sur la revente.',
+        'Mesurer la surface vous-même avec un télémètre laser (un petit appareil vendu en magasin de bricolage) est un vrai réflexe d’acheteur averti. En copropriété, la surface annoncée est la « surface Carrez » : si la surface réelle est inférieure de plus de 5 % à celle indiquée dans l’acte, vous pouvez demander une baisse de prix proportionnelle dans l’année qui suit la signature.',
+        'Vous pouvez poser toutes les questions et prendre des photos (en demandant simplement l’accord) : un vendeur sérieux s’y attend, et une visite méthodique inspire confiance.',
+      ],
+      'neuf-programmes': [
+        'Un « programme neuf » est un immeuble construit par un promoteur, souvent vendu avant la fin des travaux : on parle d’achat « sur plan », ou de VEFA (vente en l’état futur d’achèvement). Vous choisissez votre appartement (le « lot ») sur des plans, vous le payez par étapes pendant le chantier, et vous le recevez à la fin des travaux.',
+        'Deux dispositifs peuvent rendre le neuf nettement moins cher. D’abord, la TVA à 5,5 % au lieu de 20 %, possible dans certains quartiers prioritaires de la politique de la ville ou à proximité, si vos revenus restent sous un plafond et que vous y habitez. Ensuite, le bail réel solidaire (BRS) : vous achetez le logement mais pas le terrain, qui reste à un organisme agréé par l’État, l’« organisme de foncier solidaire » ; vous lui versez une redevance chaque mois, et le prix d’achat est beaucoup plus bas. Les logements en BRS bénéficient eux aussi de la TVA réduite.',
+        'Les meilleurs appartements de ces programmes sont souvent réservés par les personnes déjà inscrites, avant même la publication des annonces. Il faut donc se manifester tôt : s’inscrire auprès des organismes de foncier solidaire et des services logement des mairies, et demander aux promoteurs de vous prévenir des prochaines ventes.',
+        'Exigez toujours par écrit ce qui conditionne votre budget : l’éligibilité de l’adresse à la TVA réduite, les plafonds de ressources, la date de livraison. Une promesse orale ne vaut rien si elle se révèle fausse au moment de signer.',
+      ],
+      'registre-visites': [
+        'Le « registre », c’est votre carnet de visites : pour chaque appartement vu, vous notez ses points forts, ses défauts, les travaux à prévoir et le prix maximum que vous accepteriez de payer. L’onglet Annonces garde aussi le statut de chaque bien : tenez-le à jour au fil des visites.',
+        'Pourquoi l’écrire ? Parce que la mémoire trompe : au bout de cinq visites, les appartements se mélangent, et le dernier vu paraît toujours le meilleur. Noter le soir même, à froid, permet de comparer des choses comparables et d’éviter l’achat sur un coup de cœur que l’on regrette ensuite.',
+        'Ce registre devient peu à peu votre propre référence de prix : vous saurez ce que valent une cuisine refaite, un étage élevé sans ascenseur ou un mauvais DPE dans vos quartiers. Et le jour où vous proposerez un prix plus bas que celui affiché, vos notes vous serviront d’arguments.',
+      ],
+      'docs-copro': [
+        'Dans un immeuble, vous n’achetez pas seulement votre appartement : vous devenez aussi copropriétaire des parties communes (toit, façade, escaliers, ascenseur). Les décisions qui les concernent se prennent ensemble, lors de l’« assemblée générale » des copropriétaires, et les dépenses sont partagées entre tous, selon la part de chacun dans l’immeuble (ses « tantièmes »).',
+        'Le risque, c’est d’acheter juste avant de gros travaux : un ravalement de façade ou une réfection de toiture peuvent coûter plusieurs milliers d’euros à chaque copropriétaire. Ces travaux se voient dans les documents de la copropriété : les procès-verbaux des dernières assemblées générales (le compte rendu des décisions), le plan pluriannuel de travaux et le montant du « fonds de travaux », l’épargne commune de l’immeuble.',
+        'Ces documents devront de toute façon être joints à l’avant-contrat ; les demander avant de faire une offre vous permet d’en tenir compte dans votre prix, au lieu de les découvrir trop tard. Un procès-verbal peut paraître austère : cherchez surtout les mots « travaux », « ravalement », « toiture », « impayés » et « procédure ». Si quelque chose vous échappe, votre notaire ou l’agent immobilier peuvent vous l’expliquer.',
+      ],
+      'prix-plafond': [
+        'Le « prix plafond », c’est le prix au-delà duquel vous renoncez à cet appartement, quoi qu’il arrive. Ce n’est pas votre budget maximum : c’est ce que vaut ce logement précis pour vous, une fois comptés les travaux, les charges de copropriété et la taxe foncière. Il peut donc être bien plus bas que ce que la banque accepte de vous prêter.',
+        'Pourquoi le fixer à l’avance ? Parce que pendant une visite ou une négociation, l’envie d’emporter l’appartement est forte, et chaque « petit effort » de quelques milliers d’euros paraît raisonnable sur le moment. Décidé au calme, chez vous, avec le plan de financement sous les yeux, votre plafond vous protège de cette pression.',
+        'La méthode proposée fixe trois prix : l’offre d’ouverture (votre première proposition), le prix cible (ce que vous espérez vraiment payer) et le prix plafond. Pour les choisir, l’onglet Annonces vous donne le plan de financement du bien (taux d’endettement, reste à vivre, mensualité tout compris) et les prix réellement payés autour de la gare.',
+      ],
+      'negocier-faits': [
+        'Négocier, c’est proposer un prix plus bas que le prix affiché. C’est une pratique tout à fait normale dans l’ancien : le prix d’une annonce est souvent fixé avec une marge de discussion, et la plupart des vendeurs s’attendent à recevoir des offres inférieures.',
+        'Ce qui fait la différence, c’est la justification. Une demande de baisse appuyée sur des faits écrits se discute ; une demande sans explication est souvent refusée, voire mal prise. Les bons arguments : les prix réellement payés pour des logements comparables dans la même rue (les ventes « DVF », publiées par l’État), des travaux chiffrés par un devis, un mauvais DPE, des travaux votés en copropriété, ou une annonce en ligne depuis longtemps.',
+        'Restez courtois et factuel : vous ne critiquez pas le logement de quelqu’un, vous expliquez comment vous arrivez à votre prix. Rappelez aussi que votre financement est solide, attestation à l’appui : un vendeur accepte plus volontiers un prix un peu plus bas de la part d’un acheteur qui ne fera pas échouer la vente.',
+      ],
+      'offre-ecrite': [
+        'L’« offre d’achat » est un document écrit, souvent un simple e-mail ou une lettre, dans lequel vous proposez au vendeur d’acheter son appartement à un prix précis. Si le vendeur l’accepte par écrit, vous êtes d’accord tous les deux sur le prix, et le notaire peut préparer l’avant-contrat.',
+        'Une offre acceptée est un engagement sérieux. Vous garderez bien un délai de 10 jours pour vous rétracter après la signature de l’avant-contrat, mais revenir sur une offre acceptée crée des tensions et peut vous coûter la confiance d’un agent pour vos recherches suivantes. La règle est simple : ne faites une offre que pour un appartement que vous voulez vraiment, au prix indiqué.',
+        'Une bonne offre précise le prix, sa durée de validité (quelques jours suffisent), le fait que l’achat sera financé par un prêt, et la date souhaitée pour la signature. Joignez votre attestation de financement. Et retenez ceci : personne ne doit vous demander d’argent au moment de l’offre. Si l’on vous réclame un chèque ou un virement à ce stade, refusez : la loi rend nul un tel engagement accompagné d’un versement.',
+      ],
+      'reservation-choix': [
+        'Dans un programme neuf, plusieurs appartements de taille proche sont en vente au même moment : on les appelle des « lots ». Choisir son lot, c’est comparer leur étage, leur orientation (le côté d’où vient le soleil), la vue, le bruit de la rue ou d’un chantier voisin, et la présence d’une place de parking.',
+        'Le promoteur baisse rarement le prix affiché, car ce prix sert de référence à tous les autres acheteurs de l’immeuble. Il accepte plus facilement des « gestes commerciaux » : frais de notaire offerts, place de parking à prix réduit, options gratuites (cuisine équipée, revêtements), ou prise en charge des intérêts intercalaires, les intérêts payés pendant le chantier. Les demander est normal : c’est la façon de négocier propre au neuf.',
+        'Avant de réserver, vérifiez que le prix entre vraiment dans votre budget, frais et intérêts du chantier compris. Le simulateur « Achat sur plan » de l’application calcule, mois par mois, ce que vous paierez jusqu’à la remise des clés : loyer, intérêts intercalaires et assurance. Il vous évite la mauvaise surprise de payer à la fois un loyer et un début de crédit plus longtemps que prévu.',
+      ],
+      notaire: [
+        'Le notaire est un officier public : un juriste nommé par l’État, chargé de rédiger les actes de vente, de vérifier que tout est en règle et de garantir la sécurité de la transaction. Son intervention est obligatoire pour l’acte de vente définitif. Il garde aussi l’argent de la vente sur un compte sécurisé jusqu’au jour de la signature.',
+        'Le vendeur a souvent déjà son notaire. Vous avez le droit d’avoir le vôtre, et cela ne vous coûte rien de plus : la rémunération des notaires est fixée par un tarif officiel, et les deux notaires se la partagent. Avoir votre propre notaire, c’est avoir un professionnel qui relit l’avant-contrat de votre point de vue avant que vous le signiez.',
+        'Choisissez-le dès que votre offre est acceptée : un notaire recommandé par un proche, ou trouvé sur l’annuaire officiel des notaires. Posez-lui toutes vos questions, même celles qui vous paraissent naïves : son devoir de conseil l’oblige à vous expliquer la portée de ce que vous signez.',
+      ],
+      'conditions-suspensives': [
+        'Une « condition suspensive » est une clause de l’avant-contrat qui dit, en substance : « la vente ne se fera que si tel événement se produit ». La plus importante pour vous est la condition d’obtention du prêt : si le prêt décrit dans la clause vous est refusé alors que vous l’avez demandé correctement, la vente est annulée et vous récupérez votre dépôt de garantie.',
+        'C’est votre filet de sécurité, et il ne protège bien que s’il est bien rédigé. La clause doit décrire précisément le prêt que vous cherchez : son montant maximal, sa durée et son taux maximal. Ensuite, vous devez demander exactement ce prêt-là, et garder la preuve de vos demandes : si vous demandiez un prêt différent (plus élevé, plus court), un refus ne vous protégerait plus.',
+        'Le « dépôt de garantie » est une somme versée à la signature de l’avant-contrat pour montrer votre engagement (dans l’ancien, l’usage va de 5 à 10 % du prix). Il est bloqué chez le notaire, jamais remis au vendeur, et il est déduit du prix le jour de l’acte. Le notaire relit ces clauses avec vous : demandez-lui de vous expliquer chacune d’elles avant de signer.',
+      ],
+      'contrat-reservation': [
+        'Le « contrat de réservation » est l’avant-contrat du neuf et du bail réel solidaire. Le vendeur (promoteur ou organisme) vous réserve un logement précis, et vous vous engagez à l’acheter à la fin des démarches. Le contrat décrit le logement (plans et « notice descriptive », qui liste les matériaux et équipements), le prix, la date de livraison prévue et le montant du dépôt de garantie.',
+        'La loi prévoit plusieurs protections. Le dépôt de garantie est limité (au plus 5 % du prix si la vente définitive est signée dans l’année) et versé sur un compte spécial à votre nom, jamais au promoteur. Il vous est rendu notamment si vous n’obtenez pas les prêts prévus, si le prix augmente trop ou si le logement perd de sa valeur par rapport à ce qui était prévu, dans les conditions détaillées ci-dessous. Et comme dans l’ancien, vous avez 10 jours pour vous rétracter.',
+        'Comprenez bien la façon de payer dans le neuf : vous ne versez pas tout d’un coup, mais par étapes, au fil du chantier (ce sont les « appels de fonds »), dans des limites fixées par la loi. Pendant ce temps, vous payez des « intérêts intercalaires » sur l’argent déjà versé par la banque au promoteur, en plus de votre loyer si vous êtes locataire. Le simulateur « Achat sur plan » vous montre ces montants mois par mois.',
+        'Vérifiez enfin que la « garantie financière d’achèvement » est prévue, et demandez quel organisme la délivre : elle assure que l’immeuble sera terminé même si le promoteur rencontre des difficultés financières.',
+      ],
+      'dossier-pret': [
+        'Maintenant que l’avant-contrat est signé, vous pouvez faire la vraie demande de prêt, celle qui débouchera sur une offre de prêt. Votre dossier est prêt depuis le premier chapitre ; il n’y manquait que l’avant-contrat, que les banques exigent pour étudier un projet réel.',
+        `Le temps compte. L’avant-contrat vous laisse un délai limité pour obtenir votre prêt (celui de la condition suspensive), et ce délai a commencé le jour de la signature, sans attendre la fin des 10 jours de rétractation. C’est pourquoi tout se dépose la même semaine, avec le même dossier : vous gagnez du temps, et les réponses arrivent en même temps, sur les mêmes chiffres, ce qui permet de les comparer. ${broker ? 'Avec un courtier, c’est lui qui transmet votre dossier aux banques : une demande adressée à un courtier compte comme une demande de prêt, à condition d’en garder la preuve datée.' : 'Une demande adressée à un courtier compte, elle aussi, comme une demande de prêt, à condition d’en garder la preuve datée.'}`,
+        'Gardez la trace de tout : chaque e-mail d’envoi, chaque accusé de réception, chaque réponse, y compris les refus. Si aucune banque ne vous accorde le prêt, ce sont ces preuves qui vous permettront de vous dégager de l’achat et de récupérer votre dépôt de garantie. Et demandez exactement le prêt décrit dans l’avant-contrat : ni plus élevé, ni plus court.',
+      ],
+      'action-logement': [
+        'Si votre plan de financement comprend un prêt Action Logement, c’est maintenant qu’il faut le demander, en ligne, sur votre espace Action Logement, avec l’avant-contrat et le plan de financement. Ce prêt à taux réduit remplace une partie du prêt bancaire, plus cher : il fait baisser le coût total de votre achat.',
+        'Le point délicat est le calendrier. Votre banque doit connaître la réponse d’Action Logement avant d’émettre son offre de prêt, car ce prêt entre dans son calcul de votre taux d’endettement. Si l’accord arrive après, l’offre de la banque doit être refaite, et la signature recule. D’où la consigne : déposer la demande dans la semaine qui suit l’avant-contrat.',
+        'Relisez chaque pièce avant l’envoi, car le dossier ne peut plus être modifié en ligne une fois transmis. Et si une pièce doit venir de votre employeur, demandez-la tout de suite : c’est souvent celle qui prend le plus de temps. Dès que l’accord écrit arrive, transmettez-le à votre banque.',
+      ],
+      'concurrence-banques': [
+        '« Mettre les banques en concurrence », c’est demander à plusieurs banques une proposition écrite pour le même prêt, puis vous servir de la meilleure pour obtenir de meilleures conditions. C’est une pratique normale, que les banques connaissent bien : demander une proposition ne vous engage à rien, et refuser une offre de prêt ne vous coûte rien.',
+        'Ne regardez pas seulement le taux d’intérêt. Le vrai prix d’un crédit comprend aussi l’assurance emprunteur, la garantie, les frais de dossier, les éventuels frais de compte et les honoraires de courtier. Le « TAEG » (taux annuel effectif global) rassemble ces coûts en un seul pourcentage, et l’onglet Banques calcule le coût réel de chaque proposition, en euros, sur la durée pendant laquelle vous pensez garder le logement.',
+        `Une petite différence de taux paraît minime, mais sur 20 ou 25 ans elle représente souvent des milliers d’euros : le temps passé à comparer est l’un des plus rentables de tout l’achat. ${broker ? `En mode courtier, c’est le courtier qui sollicite les autres banques ; vous gardez ${ref} comme point de comparaison, et vous lui dites par écrit quelles banques vous sollicitez vous-même, pour qu’aucune ne reçoive votre dossier deux fois.` : `${ref} reste votre point de comparaison : chaque proposition écrite reçue ailleurs vous dira si elle est compétitive.`}`,
+        'Relancez poliment chaque banque une semaine après votre demande, et notez chaque réponse écrite dans l’onglet Banques. Méfiez-vous des contreparties floues (ouvrir un compte, y faire verser votre salaire, souscrire d’autres produits) : demandez toujours leur coût en euros avant d’accepter.',
+      ],
+      'assurance-delegation': [
+        'L’« assurance emprunteur » rembourse tout ou partie de votre prêt à la banque en cas de décès, d’invalidité ou d’arrêt de travail prolongé, selon les garanties choisies. Aucune loi ne la rend obligatoire, mais en pratique, la banque l’exige pour un prêt immobilier. Elle coûte cher : sur toute la durée du prêt, elle représente une part importante du coût total du crédit.',
+        'La banque vous proposera son propre contrat, appelé « assurance groupe ». Mais la loi vous permet d’en choisir un autre, souvent moins cher, à condition qu’il offre des garanties au moins équivalentes à celles que demande la banque : c’est la « délégation d’assurance ». La banque n’a pas le droit de vous imposer son contrat, ni de modifier votre taux en échange ; si elle refuse une assurance équivalente, elle doit expliquer pourquoi par écrit.',
+        'La « quotité », c’est la part du prêt couverte par l’assurance pour chaque emprunteur : 100 % quand vous empruntez sans co-emprunteur, et, à deux, une répartition à choisir (50 % chacun, ou 100 % chacun pour une protection maximale). Pour comparer deux assurances honnêtement, il faut la même quotité et les mêmes garanties.',
+        'Le bon moment pour faire valider votre assurance, c’est maintenant, avant que la banque n’émette son offre : après, l’offre devrait être modifiée, et la signature risquerait d’être retardée.',
+      ],
+      'offre-pret': [
+        'L’« offre de prêt » est le contrat de crédit lui-même. Elle reprend tous les chiffres définitifs : montant, durée, taux, mensualités, assurance, garantie, frais, et le « tableau d’amortissement », qui montre mois par mois la part d’intérêts et la part de capital que vous remboursez. Une fois acceptée, ses conditions s’appliquent pendant toute la durée du prêt.',
+        'La loi vous protège par un délai : la banque doit maintenir son offre au moins 30 jours, et vous ne pouvez l’accepter qu’à partir du 11e jour après l’avoir reçue. Profitez de ces 10 jours pour comparer l’offre, ligne par ligne, avec la proposition écrite que vous aviez retenue. Une erreur repérée maintenant se corrige facilement ; après l’acceptation, il faudrait un avenant, souvent payant.',
+        'Les points à vérifier en priorité : le TAEG doit rester sous le « taux d’usure », le maximum légal fixé par la Banque de France ; l’assurance doit être celle que vous avez choisie ; les « indemnités de remboursement anticipé » (ce que vous paieriez pour rembourser plus tôt, par exemple en revendant) doivent correspondre à ce qui était prévu. Si une ligne vous paraît obscure, demandez une explication écrite à la banque : c’est votre droit.',
+        'Dès que vous avez une offre conforme à la condition suspensive, prévenez le notaire : la condition de prêt est remplie, et la date de signature peut être fixée.',
+      ],
+      'preparer-signature': [
+        'La signature de l’acte définitif se prépare quelques jours à l’avance. Le notaire vous envoie le « projet d’acte » : c’est le texte que vous signerez. Lisez-le tranquillement et vérifiez qu’il correspond à ce qui était convenu (prix, description du logement, conditions). Pour un achat sur plan, ce projet doit vous avoir été envoyé au moins un mois avant la signature.',
+        'Côté argent, la banque verse elle-même le montant du prêt au notaire. Vous, vous devez lui virer votre apport et les frais, par virement bancaire, quelques jours avant le rendez-vous : le notaire ne peut pas signer tant que tous les fonds ne sont pas arrivés sur son compte. Un chèque de dernière minute ne convient pas : au-delà de 3 000 €, la loi impose le virement pour les sommes versées au notaire.',
+        'Pensez aussi à l’assurance habitation : elle doit couvrir le logement dès le jour de la signature, puisque vous en devenez responsable. Et pour un logement ancien, une dernière visite la veille ou le matin même permet de vérifier que tout est dans l’état prévu et que les équipements promis sont toujours là.',
+      ],
+      signature: [
+        'C’est le grand jour : chez le notaire, vous signez l’« acte authentique », l’acte de vente définitif. Le notaire le lit avec vous ou en présente les points importants, et vous pouvez l’interrompre à tout moment pour poser une question. À la fin du rendez-vous, vous êtes officiellement propriétaire.',
+        'Le notaire vous remet une attestation de propriété le jour même. Le titre définitif arrive plus tard, souvent après plusieurs semaines ou plusieurs mois, le temps que la vente soit enregistrée au service de la publicité foncière (le registre officiel des propriétés). Vous recevrez aussi le décompte définitif des frais, et le notaire vous rendra la différence s’il a reçu un peu plus que nécessaire.',
+        'Si le logement existe déjà, vous repartez avec les clés : relevez tout de suite les compteurs (eau, électricité, gaz) pour ouvrir vos abonnements à votre nom, et récupérez tous les jeux de clés et badges. Pour un achat sur plan, les clés vous seront remises à la livraison, une étape à part, expliquée dans le chapitre suivant.',
+      ],
+      'courtier-honoraires': [
+        'Si vous avez fait appel à un courtier, ses honoraires (sa rémunération) se règlent maintenant, et pas avant. La loi interdit à un courtier en crédit de réclamer le moindre paiement avant le versement effectif des fonds prêtés : un acompte « pour ouvrir le dossier » est illégal.',
+        'Vérifiez que la facture correspond exactement au montant prévu dans le mandat que vous avez signé, et qu’elle est datée au plus tôt du jour où la banque a versé les fonds. Selon ce qui a été convenu, elle est réglée par le notaire avec les fonds de l’achat (vérifiez alors qu’elle figure dans son décompte), ou par vous, directement, après la signature.',
+        'Si un paiement vous est demandé plus tôt, ne cédez pas : répondez avec le courrier type de l’étape, qui rappelle la règle et l’article de loi. Un courtier sérieux la connaît et la respecte.',
+      ],
+      'livraison-reserves': [
+        'La « livraison », c’est le jour où le promoteur vous remet les clés de votre logement neuf. Avant de signer le procès-verbal de livraison, vous faites le tour du logement et vous notez chaque défaut visible : une prise qui ne fonctionne pas, une porte qui frotte, une rayure, un équipement manquant par rapport à la notice descriptive. Ces remarques écrites s’appellent des « réserves ».',
+        'Chaque réserve écrite oblige le promoteur à réparer. Ce qui n’est pas noté est beaucoup plus difficile à faire reprendre ensuite. Prenez votre temps : la visite peut durer une ou deux heures, et rien ne vous oblige à aller vite. Se faire accompagner par un professionnel (un expert en bâtiment, par exemple) est une vraie aide si le bâtiment n’est pas votre domaine.',
+        'Si vous découvrez un défaut apparent après la livraison, vous avez encore un mois pour le signaler par lettre recommandée avec avis de réception. Ensuite, des garanties légales prennent le relais : la garantie de parfait achèvement pendant un an, la garantie de bon fonctionnement des équipements pendant deux ans, et la garantie décennale pendant dix ans pour les défauts graves, qui touchent la solidité du bâtiment ou le rendent impropre à l’habitation.',
+      ],
+      'taxe-fonciere-h1': [
+        'La « taxe foncière » est un impôt local que paie chaque année le propriétaire d’un logement. Pour les constructions neuves, une exonération, totale ou partielle selon la décision de la commune, peut s’appliquer pendant les deux années qui suivent l’achèvement.',
+        'Cette exonération n’est pas automatique : il faut déclarer le logement aux impôts dans les 90 jours qui suivent son achèvement. La déclaration se fait en ligne, sur votre espace particulier du site impots.gouv.fr, rubrique « Biens immobiliers ». Pour un appartement acheté sur plan, c’est à vous, en tant que propriétaire, de la faire.',
+        'Si vous dépassez le délai, vous perdez tout ou partie de l’exonération. Notez donc la date d’achèvement dès que vous la connaissez, et faites la déclaration sans attendre. Renseignez-vous aussi en mairie sur le taux appliqué, pour prévoir le montant de la taxe des années suivantes dans votre budget.',
+      ],
+      'obligations-aides': [
+        'Les aides comme le prêt à taux zéro (PTZ) ou le bail réel solidaire (BRS) vous sont accordées parce que vous achetez votre résidence principale, c’est-à-dire le logement où vous vivez au moins huit mois par an. En échange, elles s’accompagnent d’obligations qu’il faut connaître et respecter.',
+        'Avec un PTZ, le logement doit rester votre résidence principale pendant 6 ans à partir du versement du prêt. La location n’est possible que dans les cas prévus par les textes (par exemple une mobilité professionnelle, un divorce ou une invalidité), et la banque doit en être informée. Sinon, elle peut exiger le remboursement immédiat du PTZ.',
+        'Avec un BRS, l’obligation d’y habiter dure aussi longtemps que le bail, et si vous revendez, le prix et l’acheteur sont encadrés par l’organisme de foncier solidaire. Si votre situation change (un travail loin, une famille qui s’agrandit), parlez-en tôt à votre banque ou à l’organisme : des solutions existent, mais elles se préparent.',
+      ],
+      'revue-annuelle': [
+        'Votre crédit n’est pas figé pour 20 ou 25 ans. Grâce à la loi Lemoine, vous pouvez changer d’assurance emprunteur à tout moment, si vous trouvez moins cher à garanties équivalentes. La banque doit vous répondre sous 10 jours ouvrés et ne peut pas modifier le taux de votre prêt en échange.',
+        'Une fois par an, à une date facile à retenir (l’anniversaire de l’achat, par exemple), prenez une heure pour faire chiffrer une assurance concurrente et regarder où en sont les taux. Si les taux ont nettement baissé, vous pouvez demander à votre banque de renégocier, ou faire racheter votre crédit par une autre banque.',
+        'Attention : une renégociation ou un rachat de crédit ont un coût (indemnités de remboursement anticipé, nouvelle garantie, frais de dossier). Ils ne valent la peine que si l’économie dépasse nettement ces frais : faites toujours le calcul complet avant de décider.',
+      ],
+      'banque-decision': [
+        `Après avoir reçu des propositions écrites de plusieurs banques, il faut décider : rester chez ${ref}, lui demander de s’aligner sur la meilleure offre, ou changer de banque pour ce prêt. L’onglet Banques fait le calcul pour vous et donne un verdict, à partir des offres que vous y avez saisies.`,
+        'Comparez toujours le coût réel, pas le seul taux : intérêts, assurance, garantie (moins la partie rendue en fin de prêt), frais de dossier, frais de compte, et ce que vous paieriez si vous revendiez avant la fin du prêt. C’est ce total, sur la durée pendant laquelle vous pensez garder le logement, qui compte vraiment.',
+        'Changer de banque demande des démarches et peut retarder la signature : l’application ne le conseille que si le gain dépasse un seuil prudent. En dessous, la meilleure offre reste très utile : elle sert d’argument pour négocier avec votre banque actuelle.',
+      ],
+      'banque-negocier': [
+        `Une offre concurrente écrite est le meilleur argument pour obtenir de meilleures conditions de ${ref}, même si vous ne comptez pas partir. Les banques tiennent à garder leurs clients, surtout pour un prêt immobilier, qui les lie à vous pendant de longues années.`,
+        'Demandez un rendez-vous consacré à votre prêt, venez avec l’offre concurrente (ou sa « fiche d’information standardisée européenne », la FISE, qui présente toutes les offres sous le même format) et annoncez un objectif précis : le même taux, les mêmes frais. Si la banque ne baisse pas son taux, elle peut accepter des gestes qui lui coûtent peu : frais de dossier réduits, pas d’indemnités en cas de revente, souplesse des mensualités.',
+        'Restez poli et clair : il ne s’agit pas d’un bras de fer, mais d’une demande normale entre une banque et son client. Fixez un délai de réponse d’environ une semaine, et notez la réponse écrite dans l’onglet Banques : le verdict se met à jour tout seul.',
+      ],
+      'banque-accord-nouvelle': [
+        'Si vous décidez de changer, la nouvelle banque doit d’abord vous donner un accord écrit sur le montage exact de votre projet : le montant, la durée, les aides (PTZ, Action Logement) et la garantie. Ne changez jamais de banque sur la base d’une simple simulation en ligne ou d’une promesse orale.',
+        `Tant que vous n’avez pas l’offre de prêt de la nouvelle banque, gardez la proposition de ${ref} comme solution de secours : ne lui annoncez pas votre départ trop tôt. C’est une simple précaution, que les professionnels connaissent bien.`,
+        'Vérifiez aussi deux points qui changent souvent d’une banque à l’autre : la nouvelle banque distribue-t-elle le PTZ (toutes ne le font pas), et quelle garantie prendra-t-elle (une société de caution ou une hypothèque), pour quel coût ? Faites écrire ces réponses.',
+      ],
+      'banque-notaire': [
+        'Le notaire doit savoir quelle banque finance votre achat, car c’est elle qui lui versera l’argent le jour de la signature. Il vérifie aussi que le prêt obtenu correspond bien à celui décrit dans la condition suspensive de l’avant-contrat.',
+        'Si la clause parle de prêts « auprès de tout établissement de crédit », changer de banque ne pose aucun problème, du moment que le prêt reste conforme (montant, durée, taux maximal). Si elle nomme une banque en particulier, parlez-en tout de suite au notaire : un avenant signé par le vendeur peut être nécessaire.',
+        'Et si la nouvelle offre risque d’arriver après la date limite de la condition suspensive, demandez au notaire, avant cette date, de la prolonger par un avenant signé par le vendeur. Un simple e-mail au notaire suffit pour lancer la démarche.',
+      ],
+      'banque-aides': [
+        'Le PTZ et le prêt Action Logement font partie de votre plan de financement : ils réduisent la somme à emprunter au taux normal. Si vous changez de banque, la nouvelle doit les intégrer à l’identique ; sinon, votre budget ne tient plus.',
+        'Le PTZ est distribué par les banques qui ont signé une convention avec l’État ; son montant dépend de règles nationales (prix, zone, foyer, revenus), pas de la banque, mais encore faut-il que la nouvelle banque le propose. Le prêt Action Logement, lui, reste accordé par Action Logement : prévenez votre conseiller du changement et envoyez-lui le nouveau plan de financement.',
+        'Avant d’accepter l’offre, vérifiez que la somme de tous les prêts et de votre apport correspond exactement au plan de financement de l’avant-contrat. Une aide oubliée ferait remonter votre taux d’endettement, et l’offre devrait être refaite.',
+      ],
+      'banque-assurance': [
+        'L’accord obtenu pour votre assurance déléguée chez la première banque ne vaut pas automatiquement pour la nouvelle : chaque banque choisit ses propres critères de garanties, dans une liste commune à toutes les banques. Il faut donc faire valider votre assurance une nouvelle fois.',
+        'Demandez à la nouvelle banque sa « fiche standardisée d’information » sur l’assurance emprunteur : elle liste les garanties exigées. Votre assureur établit alors une proposition à ces critères, au montant et à la durée du nouveau prêt. Déposez la demande avant l’émission de l’offre, pour ne pas la retarder.',
+        'Les règles restent les mêmes partout : la banque peut exiger une assurance, mais pas vous imposer la sienne, et tout refus doit être motivé par écrit. Si l’offre est déjà émise quand vous déposez la demande, la banque a 10 jours ouvrés pour vous répondre et vous adresser une offre modifiée, ce qui peut retarder la signature : d’où l’intérêt de s’y prendre tôt.',
+      ],
+      'banque-offre': [
+        'Comme pour toute offre de prêt, vous la recevez, vous la vérifiez, et vous ne pouvez l’accepter qu’à partir du 11e jour. Vérifiez qu’elle reprend fidèlement l’accord écrit et la fiche d’information standardisée européenne : taux, TAEG, assurance, garantie, frais, conditions de remboursement anticipé et clauses de souplesse.',
+        'Saisissez les chiffres définitifs dans l’onglet Banques : le verdict doit rester « Changer ». Si ce n’est plus le cas, mieux vaut s’en rendre compte avant d’accepter, tant que l’autre solution est encore possible.',
+        `Point essentiel : n’acceptez qu’une seule offre de prêt pour le même achat, car chaque offre acceptée est un contrat. Si ${ref} vous a aussi envoyé une offre, laissez-la expirer ou refusez-la par écrit : cela ne vous coûte rien.`,
+      ],
+      'banque-compte': [
+        'La nouvelle banque vous demandera en général d’ouvrir un compte chez elle, pour y prélever les mensualités. Cela ne vous oblige pas à y faire verser votre salaire : la « domiciliation des revenus » est une contrepartie qui se négocie, et qui doit être écrite dans l’offre avec l’avantage obtenu en échange.',
+        'Si vous décidez de tout transférer, la « mobilité bancaire » est un service gratuit : avec votre accord écrit, la nouvelle banque récupère la liste de vos prélèvements et virements réguliers et prévient elle-même les organismes concernés. Les livrets d’épargne peuvent rester où ils sont.',
+        'Ne fermez pas votre ancien compte trop vite : gardez-le ouvert et approvisionné jusqu’au dernier prélèvement ou chèque en cours. Un prélèvement rejeté le mois de l’achat entraîne des frais et laisse une mauvaise impression.',
+      ],
+      'courtier-comparer': [
+        'Tous les courtiers ne se valent pas : certains travaillent avec beaucoup de banques, d’autres avec quelques-unes, et leurs honoraires comme leurs conditions varient. Pour les comparer, posez les mêmes questions, par écrit, à deux ou trois courtiers : leurs réponses deviennent alors comparables.',
+        'Les questions utiles portent sur les banques qu’ils sollicitent (distribuent-elles le PTZ, financent-elles le neuf ou le bail réel solidaire ?), le montant de leurs honoraires et leur mode de calcul, le moment où ils deviennent dus, et l’exclusivité qu’ils demandent. Le courrier type de l’étape contient ces questions, prêtes à envoyer.',
+        'Poser des questions ne vous engage à rien. Ne signez rien au premier rendez-vous : un bon courtier comprend que vous compariez, et celui qui refuse de répondre par écrit vous donne déjà une réponse.',
+      ],
+      'courtier-orias': [
+        'L’ORIAS est le registre officiel des intermédiaires en banque et en assurance. Pour avoir le droit de vous proposer des crédits, un courtier doit y être inscrit, dans la catégorie « courtier en opérations de banque et en services de paiement » (COBSP). L’inscription suppose notamment une capacité professionnelle et une assurance de responsabilité civile professionnelle.',
+        'La vérification prend deux minutes : sur le site orias.fr, cherchez le nom de la société ou son numéro ORIAS, puis vérifiez la catégorie et la date d’inscription. Le numéro doit aussi figurer sur ses documents (site, mandat, e-mails).',
+        'Même si le courtier fait partie d’un réseau connu, chaque agence ou mandataire doit avoir sa propre inscription : ne vous fiez pas au seul logo. Un intermédiaire qui n’est pas inscrit n’a pas le droit d’exercer : ne lui transmettez alors aucun document.',
+      ],
+      'courtier-mandat': [
+        'Le « mandat de courtage » est le contrat entre vous et le courtier. Il l’autorise à présenter votre dossier aux banques, et il fixe ce que vous lui paierez, quand, pendant combien de temps il travaille pour vous, et s’il est le seul à pouvoir le faire (l’« exclusivité »). Ce qui n’y est pas écrit sera difficile à réclamer ensuite.',
+        'Avant de signer, vérifiez quatre points : le montant exact des honoraires (ou leur mode de calcul), le fait qu’ils ne sont dus qu’après le versement des fonds, la durée du mandat (assez longue pour aller jusqu’à l’offre de prêt, sans reconduction automatique) et l’étendue de l’exclusivité. Le courtier doit aussi vous dire s’il est payé par la banque pour votre prêt, et combien ou selon quel calcul.',
+        `Les honoraires se négocient avant la signature, jamais après. Avoir en main l’accord de principe de ${ref} vous donne un objectif clair à fixer au courtier : faire mieux, à conditions égales. Une fois le montant écrit, reportez-le dans l’onglet Crédit & Dossier LBP, rubrique « 5. Mode courtier » : tous vos budgets seront recalculés avec le vrai chiffre.`,
+      ],
+      'courtier-etude': [
+        `Le courtier va faire son propre calcul de votre capacité d’emprunt, comme ${ref} l’a fait pour l’accord de principe. Comparer les deux est une excellente vérification : si les deux montants concordent, votre budget est solide ; s’ils diffèrent, il faut comprendre pourquoi avant de faire une offre d’achat.`,
+        'Un écart s’explique presque toujours par une hypothèse différente : une durée plus longue, un taux plus bas, une aide supposée acquise, ou des honoraires oubliés. Demandez au courtier de détailler ses chiffres, et retenez le budget le plus prudent tant que l’écart n’est pas expliqué.',
+        'Le courtier peut aussi vous remettre une attestation de faisabilité, utile pour vos offres d’achat. Elle n’engage aucune banque ; une seule attestation par offre suffit, celle de la banque ou celle du courtier.',
+      ],
+    };
+    return { phases, steps };
+  }
+
+  /**
+   * Lexique : les mots du crédit et de l'achat expliqués simplement, rangés par ordre alphabétique. Les règles
+   * chiffrées reprises ici sont celles appliquées dans les étapes (délais, plafonds, articles).
+   */
+  const GLOSSARY = [
+    { term: 'Accord de principe', def: 'Réponse écrite d’une banque qui indique combien elle serait prête à vous prêter, sur quelle durée et à quelles conditions approximatives, après avoir étudié vos revenus, vos charges et votre épargne. Il n’engage pas la banque : seule l’offre de prêt le fera.' },
+    { term: 'Acte authentique', def: 'Acte de vente définitif, rédigé et signé chez le notaire. C’est lui qui fait de vous le propriétaire. Le notaire le conserve, ce qui lui donne une force juridique particulière, et le fait enregistrer au service de la publicité foncière.' },
+    { term: 'Apport', def: 'Part de votre épargne que vous mettez dans l’achat. Il sert d’abord à payer les frais (notaire, garantie, dossier), que les banques financent rarement ; ce qui reste diminue la somme à emprunter, donc les intérêts.' },
+    { term: 'Appels de fonds', def: 'Dans un achat sur plan, paiements échelonnés que le promoteur demande au fil du chantier. La loi plafonne ce qui peut être réclamé à chaque étape : 35 % du prix à l’achèvement des fondations, 70 % à la mise hors d’eau, 95 % à l’achèvement, le solde à la livraison.' },
+    { term: 'Assemblée générale', def: 'Réunion, au moins une fois par an, des copropriétaires d’un immeuble. Elle vote le budget, les travaux et les règles de la copropriété. Ses comptes rendus, les procès-verbaux, révèlent les travaux décidés ou à venir.' },
+    { term: 'Assurance emprunteur', def: 'Assurance qui rembourse tout ou partie du prêt à la banque en cas de décès, d’invalidité ou d’arrêt de travail prolongé, selon les garanties choisies. La banque l’exige en pratique pour un prêt immobilier, mais vous pouvez choisir un autre assureur que le sien.' },
+    { term: 'Attestation de financement', def: 'Lettre d’une banque (ou d’un courtier) indiquant qu’elle a étudié votre situation et qu’elle est disposée à financer un achat jusqu’à un certain montant. Elle rassure le vendeur, sans engager la banque.' },
+    { term: 'Avant-contrat', def: 'Premier contrat de l’achat, signé avant l’acte définitif : compromis ou promesse de vente dans l’ancien, contrat de réservation dans le neuf et en bail réel solidaire. Il fixe le prix, les conditions suspensives et la date de signature, et ouvre un délai de rétractation de 10 jours.' },
+    { term: 'Bail réel solidaire (BRS)', def: 'Formule d’achat dans laquelle vous achetez le logement mais pas le terrain, qui reste à un organisme de foncier solidaire. Vous lui versez une redevance mensuelle, et le prix d’achat est nettement plus bas. En échange, vos revenus doivent rester sous un plafond, le logement doit être votre résidence principale, et la revente est encadrée.' },
+    { term: 'Capital restant dû', def: 'Partie du prêt qu’il vous reste à rembourser à un moment donné, sans compter les intérêts à venir. C’est sur ce montant que se calculent les indemnités de remboursement anticipé en cas de revente ou de rachat du crédit.' },
+    { term: 'Charges de copropriété', def: 'Dépenses communes de l’immeuble (entretien, ménage, ascenseur, chauffage collectif, assurance de l’immeuble…), partagées entre copropriétaires selon leurs tantièmes. Elles s’ajoutent chaque mois à votre mensualité de crédit.' },
+    { term: 'Compromis de vente', def: 'Avant-contrat dans lequel le vendeur et l’acheteur s’engagent tous les deux, l’un à vendre, l’autre à acheter, à un prix fixé, sous réserve des conditions suspensives. À ne pas confondre avec la promesse unilatérale de vente, où seul le vendeur s’engage pendant un délai.' },
+    { term: 'Condition suspensive', def: 'Clause de l’avant-contrat qui fait dépendre la vente d’un événement, le plus souvent l’obtention du prêt. Si le prêt décrit dans la clause est refusé alors que vous l’avez demandé correctement, la vente tombe et votre dépôt de garantie vous est rendu.' },
+    { term: 'Contrat de réservation', def: 'Avant-contrat du neuf et du bail réel solidaire. Le vendeur vous réserve un logement précis ; le contrat décrit le logement (plans, notice descriptive), le prix prévisionnel, la date de livraison et le dépôt de garantie, plafonné par la loi.' },
+    { term: 'Courtier', def: 'Intermédiaire qui compare les banques et négocie votre crédit à votre place. Il doit être inscrit à l’ORIAS, et il ne peut rien vous faire payer avant le versement effectif des fonds prêtés (article L519-6 du Code monétaire et financier).' },
+    { term: 'Délai de réflexion', def: 'Les 10 jours qui suivent la réception de l’offre de prêt, pendant lesquels vous ne pouvez pas l’accepter. Vous pouvez la signer au plus tôt le 11e jour : ce délai vous laisse le temps de tout vérifier, et il ne peut pas être raccourci.' },
+    { term: 'Délai de rétractation', def: 'Les 10 jours qui suivent la notification de l’avant-contrat, pendant lesquels vous pouvez renoncer à l’achat sans donner de raison et sans pénalité. Ils commencent le lendemain de la première présentation de la lettre recommandée qui vous le notifie, ou de sa remise en main propre.' },
+    { term: 'Délégation d’assurance', def: 'Choix d’une assurance emprunteur auprès d’un autre assureur que celui de la banque, souvent moins cher. La banque doit l’accepter si les garanties sont équivalentes à celles qu’elle exige, sans changer le taux du prêt, et motiver tout refus par écrit.' },
+    { term: 'Dépôt de garantie', def: 'Somme versée à la signature de l’avant-contrat pour montrer votre engagement, déduite ensuite du prix. Elle n’est jamais remise au vendeur : elle reste bloquée chez le notaire ou sur un compte spécial à votre nom, et vous est rendue si une condition suspensive n’est pas remplie.' },
+    { term: 'Domiciliation des revenus', def: 'Engagement de faire verser votre salaire sur un compte de la banque qui vous prête. Elle ne peut vous être demandée qu’en échange d’un avantage individualisé écrit dans l’offre, et pour 10 ans au plus.' },
+    { term: 'DPE', def: 'Diagnostic de performance énergétique : il classe un logement de A (très économe) à G (très gourmand en énergie) selon sa consommation et ses émissions de gaz à effet de serre. Il donne une idée des factures, pèse sur le prix et conditionne le droit de louer le logement.' },
+    { term: 'DVF', def: '« Demandes de valeurs foncières » : base de données publiée par l’État qui recense les prix réellement payés lors des ventes immobilières. Elle permet de comparer un prix affiché à ce qui s’est vraiment vendu à proximité.' },
+    { term: 'Fiche d’information standardisée européenne (FISE)', def: 'Document remis par la banque avant l’offre de prêt, qui présente les caractéristiques et le coût du crédit sous le même format dans toutes les banques. C’est l’outil le plus fiable pour comparer des propositions entre elles.' },
+    { term: 'Fiche standardisée d’information', def: 'Document sur l’assurance emprunteur que la banque doit vous remettre dès la première simulation. Il décrit l’assurance proposée et liste les garanties exigées : c’est avec lui qu’un autre assureur peut vous faire une proposition équivalente.' },
+    { term: 'Frais de dossier', def: 'Somme facturée par la banque pour étudier et mettre en place le prêt. Ils se négocient souvent, se paient en général avec l’apport, et entrent dans le calcul du TAEG.' },
+    { term: 'Frais de notaire', def: 'Sommes payées chez le notaire lors de l’achat. Ce sont surtout des taxes reversées à l’État et aux collectivités ; la rémunération du notaire n’en est qu’une petite partie. Elles représentent environ 7 à 8 % du prix dans l’ancien et 2 à 3 % dans le neuf.' },
+    { term: 'Garantie du prêt', def: 'Protection que prend la banque au cas où le prêt ne serait plus remboursé : soit une caution, payée à une société spécialisée comme Crédit Logement (dont une partie peut vous être rendue en fin de prêt), soit une hypothèque sur le logement. Son coût se paie à la signature.' },
+    { term: 'Garantie financière d’achèvement', def: 'Dans un achat sur plan, garantie donnée par une banque ou un assureur au profit des acheteurs : si le promoteur ne peut plus terminer l’immeuble, elle finance la fin des travaux. L’acte de vente doit la mentionner ; demandez dès la réservation quel organisme la délivre.' },
+    { term: 'HCSF', def: 'Haut Conseil de stabilité financière : autorité qui fixe les règles de prudence des banques pour le crédit immobilier, notamment un taux d’endettement de 35 % au plus, assurance comprise, et une durée de 25 ans au plus (jusqu’à 27 ans dans certains cas, notamment pour le neuf).' },
+    { term: 'Hypothèque', def: 'Garantie qui donne à la banque un droit sur le logement : si le prêt n’est plus remboursé, elle peut le faire vendre pour se rembourser. Elle est prise par acte notarié, et sa levée avant la fin du prêt, par exemple lors d’une revente, a un coût.' },
+    { term: 'Indemnités de remboursement anticipé', def: 'Somme que la banque peut vous demander si vous remboursez votre prêt plus tôt que prévu, par exemple en revendant. La loi les plafonne à 6 mois d’intérêts et à 3 % du capital restant dû (le plus faible des deux s’applique), et leur suppression en cas de revente peut se négocier.' },
+    { term: 'Intérêts intercalaires', def: 'Dans un achat sur plan, intérêts payés pendant le chantier sur les sommes déjà versées par la banque au promoteur, avant le début du remboursement. Ils s’ajoutent à votre loyer tant que vous êtes locataire.' },
+    { term: 'Loi Carrez', def: 'Règle qui impose d’indiquer la surface privative d’un lot de copropriété dans l’avant-contrat et l’acte. Si la surface réelle est inférieure de plus de 5 % à celle indiquée, l’acheteur peut obtenir une baisse de prix proportionnelle, en agissant dans l’année qui suit l’acte.' },
+    { term: 'Loi Lemoine', def: 'Loi de 2022 qui permet de changer d’assurance emprunteur à tout moment, et qui supprime le questionnaire de santé quand votre part assurée ne dépasse pas 200 000 € et que le prêt se termine avant vos 60 ans.' },
+    { term: 'Mandat de courtage', def: 'Contrat signé avec un courtier. Il fixe sa mission, ses honoraires, le moment où ils deviennent dus (jamais avant le versement des fonds), sa durée et son éventuelle exclusivité.' },
+    { term: 'Matelas de sécurité', def: 'Épargne que vous gardez de côté et ne mettez pas dans l’achat, pour faire face aux imprévus : une panne, une perte d’emploi, les dépenses inattendues de la première année dans le logement.' },
+    { term: 'Mensualité', def: 'Somme remboursée chaque mois à la banque. Elle comprend une part de capital (l’argent emprunté) et une part d’intérêts, et le plus souvent l’assurance emprunteur ; au début du prêt, la part d’intérêts est plus élevée qu’à la fin.' },
+    { term: 'Mobilité bancaire', def: 'Service gratuit par lequel la nouvelle banque, avec votre accord écrit, récupère auprès de l’ancienne la liste de vos prélèvements et virements réguliers et prévient elle-même les organismes concernés.' },
+    { term: 'Modulation des échéances', def: 'Possibilité, prévue au contrat, d’augmenter ou de baisser vos mensualités dans certaines limites, si vos revenus changent. C’est une souplesse précieuse sur un prêt de 20 ou 25 ans.' },
+    { term: 'Notaire', def: 'Officier public chargé de rédiger et de sécuriser les actes de vente. Il vérifie la situation du bien, conserve les fonds jusqu’à la signature et vous conseille. Chaque partie peut avoir le sien, sans surcoût pour l’acheteur.' },
+    { term: 'Notice descriptive', def: 'Document annexé au contrat de réservation qui liste les matériaux, les équipements et les finitions du logement neuf. Ce qui y figure est dû : vérifiez-le pièce par pièce le jour de la livraison.' },
+    { term: 'Offre d’achat', def: 'Proposition écrite d’acheter un logement à un prix précis. Acceptée par le vendeur, elle vous engage tous les deux sur le prix. Aucun versement ne peut être exigé avec elle : un engagement d’acheter accompagné d’un versement est nul.' },
+    { term: 'Offre de prêt', def: 'Contrat de crédit envoyé par la banque, avec toutes les conditions définitives. La banque doit la maintenir au moins 30 jours ; vous ne pouvez l’accepter qu’à partir du 11e jour après sa réception, et elle peut tomber si la vente n’est pas signée dans les 4 mois qui suivent son acceptation.' },
+    { term: 'Organisme de foncier solidaire (OFS)', def: 'Organisme agréé par l’État qui achète et garde des terrains sur le long terme pour y proposer des logements en bail réel solidaire, à prix encadré. C’est lui qui vous facture la redevance du bail réel solidaire et qui encadre la revente.' },
+    { term: 'ORIAS', def: 'Registre officiel des intermédiaires en assurance, banque et finance. Un courtier en crédit doit y être inscrit dans la bonne catégorie ; la vérification est gratuite sur le site orias.fr.' },
+    { term: 'Plan de financement', def: 'Tableau qui montre d’où vient l’argent de l’achat (apport, prêt principal, PTZ, prêt Action Logement) et à quoi il sert (prix, frais de notaire, garantie, frais de dossier). Les deux colonnes doivent avoir le même total.' },
+    { term: 'Prêt Action Logement', def: 'Prêt à taux réduit accordé par Action Logement à des salariés d’entreprises du secteur privé, sous conditions, pour l’achat de leur résidence principale. Il s’ajoute au prêt bancaire et en remplace la partie la plus chère.' },
+    { term: 'Primo-accédant', def: 'Personne qui n’a pas été propriétaire de sa résidence principale au cours des deux dernières années. C’est une condition de plusieurs aides, dont le prêt à taux zéro.' },
+    { term: 'Promesse unilatérale de vente', def: 'Avant-contrat par lequel le vendeur s’engage à vous vendre pendant un délai, tandis que vous gardez le choix d’acheter ou non (on dit « lever l’option »). Une indemnité d’immobilisation, souvent fixée autour de 10 % du prix, est alors prévue.' },
+    { term: 'PTZ', def: 'Prêt à taux zéro : prêt sans intérêts, aidé par l’État, réservé aux primo-accédants sous plafonds de ressources, pour l’achat de leur résidence principale. Il est distribué par les banques qui ont signé une convention avec l’État, et son montant dépend du prix, de la zone, du foyer et des revenus.' },
+    { term: 'Quotité', def: 'Part du prêt couverte par l’assurance emprunteur pour chaque emprunteur. Sans co-emprunteur, elle est de 100 % ; à deux, elle se répartit, par exemple 50 % chacun, ou 100 % chacun pour une protection maximale.' },
+    { term: 'Réserves', def: 'Défauts notés par écrit sur le procès-verbal le jour de la livraison d’un logement neuf. Chaque réserve oblige le promoteur à réparer. Vous avez encore un mois après la livraison pour signaler par lettre recommandée les défauts apparents oubliés.' },
+    { term: 'Reste à vivre', def: 'Ce qu’il vous reste chaque mois une fois payées toutes les charges fixes (mensualité, impôt, autres crédits). Ce n’est pas une règle légale, mais chaque banque vérifie qu’il est suffisant pour la taille de votre foyer.' },
+    { term: 'Revenu fiscal de référence (RFR)', def: 'Montant calculé par l’administration fiscale à partir des revenus d’une année, et indiqué sur votre avis d’imposition. Il sert à vérifier les plafonds de ressources des aides : pour le PTZ, on retient celui de l’année N-2 par rapport à l’offre de prêt.' },
+    { term: 'Séquestre', def: 'Garde d’une somme d’argent par un tiers neutre, souvent le notaire, jusqu’à ce que la vente soit signée ou annulée. C’est ainsi qu’est conservé le dépôt de garantie dans l’ancien.' },
+    { term: 'Tableau d’amortissement', def: 'Tableau joint à l’offre de prêt qui détaille, mensualité par mensualité, la part d’intérêts, la part de capital remboursé, l’assurance et le capital restant dû.' },
+    { term: 'TAEG', def: 'Taux annuel effectif global : pourcentage qui rassemble presque tous les coûts du crédit (intérêts, assurance exigée, garantie, frais de dossier, honoraires de courtier…). C’est le bon chiffre pour comparer deux offres, et il doit rester sous le taux d’usure.' },
+    { term: 'Tantièmes', def: 'Part de chaque copropriétaire dans l’immeuble, exprimée en millièmes ou en dix-millièmes. Elle détermine sa part des charges et des travaux, et son poids lors des votes en assemblée générale.' },
+    { term: 'Taux d’endettement', def: 'Part de vos revenus consacrée au remboursement de vos crédits, assurance comprise. La règle du HCSF la limite à 35 % des revenus avant impôt, sauf dérogations accordées par les banques dans une limite fixée par le HCSF.' },
+    { term: 'Taux d’usure', def: 'Taux maximal (TAEG) qu’une banque a le droit de pratiquer, fixé chaque trimestre par la Banque de France. Si le TAEG de votre prêt le dépasse, la banque ne peut pas légalement vous prêter à ces conditions.' },
+    { term: 'Taux nominal', def: 'Taux d’intérêt du prêt seul, sans l’assurance ni les frais. C’est le taux le plus mis en avant, mais il ne dit pas tout du coût du crédit : comparez plutôt le TAEG et le coût total en euros.' },
+    { term: 'TVA à 5,5 %', def: 'Taux réduit de TVA possible pour l’achat d’un logement neuf dans certains quartiers prioritaires de la politique de la ville ou à proximité, ou en bail réel solidaire, si l’acheteur respecte des plafonds de ressources et en fait sa résidence principale. Il réduit nettement le prix par rapport à la TVA à 20 %.' },
+    { term: 'VEFA', def: 'Vente en l’état futur d’achèvement, ou « achat sur plan » : vous achetez un logement avant ou pendant sa construction, vous le payez par étapes (appels de fonds), et vous le recevez à la livraison.' },
+  ].sort((a, b) => a.term.localeCompare(b.term, 'fr', { sensitivity: 'base' }));
+
+  /** Guide de lecture, affiché en tête de la feuille de route : comment s'en servir quand on débute. */
+  const READING_GUIDE = [
+    { lead: 'Ce que c’est.', text: 'Votre achat est découpé en chapitres, dans l’ordre où les choses se passent vraiment, de la préparation de votre budget jusqu’à la première année dans votre logement. Chaque chapitre a une période (les dates à droite de son titre) et un encadré « Ce chapitre en clair » qui en explique l’idée avec des mots simples.' },
+    { lead: 'Les étapes.', text: 'Cliquez sur le titre d’une étape pour l’ouvrir. Vous y trouverez d’abord « En clair », l’explication pour débuter, puis la raison de l’étape, « Pour comprendre » (les règles précises), la liste numérotée de ce qu’il faut faire, la preuve que c’est fait et le piège à éviter. Cochez la case à gauche du titre quand l’étape est faite : l’avancement se met à jour.' },
+    { lead: 'Les étiquettes.', text: '« Indispensable » : l’étape conditionne la suite. « Audacieux » : un levier facultatif qui peut vous faire gagner beaucoup. « À vérifier » : un contrôle rapide. « Si vous changez » : ne concerne que le changement de banque. La pastille de date indique l’échéance conseillée ; elle se colore en orange quand l’échéance approche, et en rouge quand elle est dépassée.' },
+    { lead: 'Les courriers et les réponses.', text: 'Certaines étapes contiennent un courrier déjà rédigé avec vos chiffres : complétez les passages entre [crochets], relisez, puis copiez-le dans votre e-mail. Quand la réponse arrive, notez ce qu’elle vous apprend dans « Informations reçues » : l’application remplace alors ses estimations par les vrais chiffres.' },
+    { lead: 'Les chiffres.', text: 'Les montants viennent de votre profil (onglet Crédit & Dossier LBP) et des barèmes officiels. Ce sont des estimations prudentes tant que la banque, le notaire ou le vendeur ne vous ont rien écrit : seuls leurs documents font foi.' },
+    { lead: 'Les mots inconnus.', text: 'Le lexique, en bas de la page, explique simplement les mots du crédit et de l’immobilier. Personne ne les connaît tous au départ : banquiers, notaires et courtiers ont l’habitude des questions, et leur rôle est d’y répondre. N’hésitez jamais à demander qu’on vous réexplique, ni à demander une réponse écrite.' },
+    { lead: 'Le rythme.', text: 'Vous n’avez pas à tout lire d’un coup. Commencez par la « Prochaine action », en haut de la page : c’est la seule chose à faire maintenant. Le reste viendra en son temps, une étape après l’autre.' },
+    { lead: 'Une limite à connaître.', text: 'Cette feuille de route vous guide et s’appuie sur les textes officiels, mais elle ne remplace pas un professionnel : en cas de doute sur un contrat, c’est votre notaire qui vous conseille, et c’est l’offre de prêt écrite qui fait foi pour votre crédit.' },
+  ];
+
   /* ------------------------------------------------------------------ rendu HTML */
 
   /**
    * Texte affiché : échappé, avec une espace insécable dans les milliers (« 2 500 ») et entre un nombre et son
-   * unité (« 3 % », « 22 jours »), pour qu'une ligne ne se coupe jamais au milieu d'un montant.
+   * unité (« 3 % », « 22 jours »), pour qu'une ligne ne se coupe jamais au milieu d'un montant ; et, comme le veut
+   * la typographie française, à l'intérieur des guillemets et avant « : ; ? ! », pour qu'un guillemet ou un
+   * deux-points ne se retrouve jamais seul en début ou en fin de ligne.
    */
   function nbsp(raw) {
     return String(raw ?? '')
       .replace(/\u202f/g, '\u00a0')
       .replace(/(\d) (?=\d{3}(?!\d))/g, '$1\u00a0')
-      .replace(/(\d) (?=(?:€|%|m²|mois|ans|jours|j)(?![\p{L}\d]))/gu, '$1\u00a0');
+      .replace(/(\d) (?=(?:€|%|m²|mois|ans|jours|j)(?![\p{L}\d]))/gu, '$1\u00a0')
+      .replace(/« /g, '«\u00a0')
+      .replace(/ (?=[»:;?!])/g, '\u00a0');
   }
 
   function txt(raw) {
@@ -3416,7 +3897,7 @@ ${esc(l.body)}</textarea>
     });
     return `
       <div class="rm-letters">
-        <p class="rm-letters-intro"><strong>Demande${letters.length > 1 ? 's' : ''} écrite${letters.length > 1 ? 's' : ''} à faire.</strong> Le texte est un exemple préparé avec vos chiffres : complétez les passages entre [crochets], relisez, puis copiez-le dans votre e-mail ou votre courrier. Vos modifications sont enregistrées avec la feuille de route ; « Revenir à l’exemple » les efface.</p>
+        <p class="rm-letters-intro"><strong>Demande${letters.length > 1 ? 's' : ''} écrite${letters.length > 1 ? 's' : ''} à faire.</strong> Le texte ci-dessous est un exemple déjà rédigé pour vous, avec vos propres chiffres. Remplacez chaque passage entre [crochets] par la bonne information (une date, un nom, une adresse…), relisez tranquillement l’ensemble, puis copiez-le dans votre e-mail ou votre courrier. La signature reprend votre nom, votre téléphone et votre adresse e-mail saisis dans l’onglet Crédit & Dossier LBP, rubrique « 1. Informations de base » : remplissez-les une fois là-bas, et ils apparaîtront dans tous les courriers. Ce que vous modifiez ici est enregistré avec la feuille de route ; le bouton « Revenir à l’exemple » efface vos changements et remet le texte d’origine.</p>
         ${blocks.join('')}
       </div>`;
   }
@@ -3466,6 +3947,8 @@ ${esc(l.body)}</textarea>
   /** Effet d'une information encore vide, quand il dépend d'une autre réponse. */
   const FACT_HINTS = {
     'loan-offer-rate': 'Si l’offre vient de votre banque de référence, remplacera dans l’onglet Crédit : Taux nominal LBP.',
+    'bank-accord-guarantee-fees': 'Tous les prêts garantis compris (prêt principal et PTZ) : commission de caution et participation au fonds mutuel de garantie pour Crédit Logement, ou frais d’hypothèque. Remplacera l’estimation des barèmes dans tous vos calculs (jusqu’à l’offre de prêt de votre banque de référence).',
+    'loan-offer-guarantee-fees': 'Le total des frais de garantie écrit dans l’offre, payé à la signature. Si l’offre vient de votre banque de référence, remplacera l’estimation des barèmes dans tous vos calculs.',
     'bank-aligned-rate': 'Remplacera dans l’onglet Crédit : Taux nominal LBP (jusqu’à l’offre de prêt de votre banque de référence).',
     'delegation-rate': 'Remplacera dans l’onglet Crédit : Délégation Loi Lemoine ; et Assurance groupe CNP, une fois la délégation acceptée par écrit.',
     'al-granted-amount': 'Remplacera dans vos budgets neuf et BRS l’estimation du prêt Action Logement.',
@@ -3582,6 +4065,9 @@ ${esc(l.body)}</textarea>
     const details = step.details && step.details.length
       ? `<div class="rm-details"><strong>Pour comprendre</strong>${step.details.map((p) => `<p>${txt(p)}</p>`).join('')}</div>`
       : '';
+    const plainHtml = step.plain && step.plain.length
+      ? `<div class="rm-plain"><strong class="rm-plain-title">En clair</strong>${step.plain.map((p) => `<p>${txt(p)}</p>`).join('')}</div>`
+      : '';
     return `
       <article class="rm-step ${step.done ? 'is-done' : ''} ${step.overdue ? 'is-late' : ''} ${step.optional ? 'is-optional' : ''}" data-rm-step="${txt(step.id)}">
         <div class="rm-step-head">
@@ -3595,6 +4081,7 @@ ${esc(l.body)}</textarea>
           ${dueChip(step, today)}
         </div>
         <div class="rm-step-body" ${open ? '' : 'hidden'}>
+          ${plainHtml}
           <p class="rm-why">${txt(step.why)}</p>
           ${details}
           ${step.actions && step.actions.length ? `<ol class="rm-list rm-actions">${step.actions.map((a) => `<li>${txt(a)}</li>`).join('')}</ol>` : ''}
@@ -3609,6 +4096,29 @@ ${esc(step.note)}</textarea>
           </label>
         </div>
       </article>`;
+  }
+
+  /** Encadré repliable (guide de lecture, lexique) : reste ouvert d'un rendu à l'autre s'il a été ouvert. */
+  function panelOpen(opts, name) {
+    return opts.openPanels && opts.openPanels.has(name) ? ' open' : '';
+  }
+
+  function renderGuideHtml(opts) {
+    return `
+      <details class="rm-guide panel" data-rm-panel="guide"${panelOpen(opts, 'guide')}>
+        <summary><span class="rm-panel-title">Comment lire cette feuille de route</span><span class="rm-panel-sub">À lire en premier si vous débutez · 2 minutes</span></summary>
+        <div class="rm-guide-body">${READING_GUIDE.map((g) => `<p><strong>${txt(g.lead)}</strong> ${txt(g.text)}</p>`).join('')}</div>
+      </details>`;
+  }
+
+  function renderGlossaryHtml(opts) {
+    const items = GLOSSARY.map((e) => `<div class="rm-glossary-item"><dt class="rm-glossary-term">${txt(e.term)}</dt><dd>${txt(e.def)}</dd></div>`).join('');
+    return `
+      <details class="rm-glossary panel" data-rm-panel="glossary"${panelOpen(opts, 'glossary')}>
+        <summary><span class="rm-panel-title">Lexique : les mots du crédit et de l’achat, expliqués simplement</span><span class="rm-panel-sub">${GLOSSARY.length} mots, par ordre alphabétique</span></summary>
+        <p class="rm-glossary-intro">Un mot vous arrête dans une étape, un courrier ou un rendez-vous ? Il est sans doute ici. Ces définitions sont volontairement simples : pour le détail d’une règle, ouvrez l’étape concernée, rubrique « Pour comprendre », et, en cas de doute sur un contrat, demandez à votre notaire ou à votre banque de vous l’expliquer.</p>
+        <dl class="rm-glossary-list">${items}</dl>
+      </details>`;
   }
 
   function renderRoadmapHtml(model, opts = {}) {
@@ -3650,6 +4160,9 @@ ${esc(step.note)}</textarea>
         const done = counted.filter((s) => s.done).length;
         const optionalLeft = ph.steps.length - counted.length;
         const intro = ph.intro && ph.intro.length ? `<div class="rm-phase-intro">${ph.intro.map((p) => `<p>${txt(p)}</p>`).join('')}</div>` : '';
+        const phasePlain = ph.plain && ph.plain.length
+          ? `<div class="rm-phase-plain"><strong class="rm-plain-title">Ce chapitre en clair</strong>${ph.plain.map((p) => `<p>${txt(p)}</p>`).join('')}</div>`
+          : '';
         return `<section class="rm-phase" data-rm-phase="${txt(ph.id)}">
           <header class="rm-phase-head">
             <div>
@@ -3661,6 +4174,7 @@ ${esc(step.note)}</textarea>
               <span class="rm-phase-count">${done}/${counted.length}${optionalLeft ? ` <small>+ ${optionalLeft} facultative${optionalLeft > 1 ? 's' : ''}</small>` : ''}</span>
             </div>
           </header>
+          ${phasePlain}
           ${intro}
           ${ph.steps.map((s) => renderStep(s, model.today, openIds)).join('')}
         </section>`;
@@ -3678,6 +4192,7 @@ ${esc(step.note)}</textarea>
       .join('');
 
     return `
+      ${renderGuideHtml(opts)}
       <div class="rm-top">
         <div class="rm-progress panel">
           <div class="rm-progress-figure">
@@ -3707,6 +4222,7 @@ ${esc(step.note)}</textarea>
             next
               ? `<h3>${txt(next.title)}</h3>
                  <p class="rm-muted">${txt(next.phaseTitle)} · ${next.due ? `à faire avant le ${txt(fmtDate(next.due))}` : txt(next.dueLabel || '')}</p>
+                 ${next.plain && next.plain.length ? `<p class="rm-next-plain">${txt(next.plain[0])}</p>` : ''}
                  <p>${txt(next.why)}</p>
                  <button type="button" class="btn btn-primary btn-sm" data-rm-jump="${txt(next.id)}">Ouvrir l’étape</button>`
               : '<h3>Tout est fait.</h3><p>Félicitations, et bienvenue chez vous.</p>'
@@ -3765,7 +4281,8 @@ ${esc(step.note)}</textarea>
         <h2>Coups audacieux</h2>
         <p class="panel-sub">Des leviers que peu d’acheteurs utilisent. Chacun a un risque, écrit noir sur blanc.</p>
         <div class="rm-bold-grid">${bold}</div>
-      </section>`;
+      </section>
+      ${renderGlossaryHtml(opts)}`;
   }
 
   const api = {
@@ -3777,6 +4294,9 @@ ${esc(step.note)}</textarea>
     cleanUserText,
     renderCollectedPanelHtml,
     facts: { FACTS, FACT_GROUPS, LOCKED_FIELD_LABELS, parseFact, formatFact, factNotes, collectedLocks, knownFacts },
+    resourceCapRows,
+    glossary: GLOSSARY,
+    readingGuide: READING_GUIDE,
     constants: { PTZ_OFFER_DEADLINE, ECO_PTZ_OFFER_DEADLINE, M15_SUD_OPENING, DEFAULT_LEAD_DAYS, MIN_LEAD_DAYS, SCHEDULE, PRE_SEARCH_DUE, BROKER_DUE, IDF_FIRST_BUYER_OFFERS_END, TARIFFS_2027, STEP_TABS },
     utils: { addDays, addMonths, daysBetween, parseIso, isoDate, totalInterest, nextQuarterStart, median, fmtEur, minIso, frenchHolidays, subtractWorkingDays, extendToWorkingDay },
   };

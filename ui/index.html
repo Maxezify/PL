@@ -473,12 +473,25 @@
               <button type="submit" class="btn btn-primary" id="btn-save-profile">Enregistrer &amp; Recalculer</button>
             </div>
 
-            <div class="form-section-title">1. Informations de base (6 champs essentiels)</div>
-            <div class="form-grid-2">
+            <div class="form-section-title">1. Informations de base</div>
+            <p class="panel-sub contact-intro">Vos nom, téléphone et adresse e-mail signent automatiquement chaque courrier type de la feuille de route : vous n'avez plus à les recopier. Le téléphone et l'e-mail sont facultatifs ; tant qu'ils sont vides, le courrier garde un repère entre crochets à compléter. Ils restent sur votre PC et ne sont envoyés à personne : c'est vous qui copiez le courrier dans votre messagerie.</p>
+            <div class="form-grid-3 contact-grid">
               <label class="field">
                 <span>Prénom / Nom sur le dossier</span>
-                <input type="text" name="display_name" required />
+                <input type="text" name="display_name" required autocomplete="name" maxlength="200" />
               </label>
+              <label class="field">
+                <span>Téléphone (facultatif)</span>
+                <input type="tel" name="contact_phone" autocomplete="tel" inputmode="tel" maxlength="30" aria-describedby="contact-phone-hint" />
+                <small id="contact-phone-hint">Exemple : 06 12 34 56 78, ou +33 6 12 34 56 78. L'écriture est mise au propre à l'enregistrement.</small>
+              </label>
+              <label class="field">
+                <span>Adresse e-mail (facultatif)</span>
+                <input type="email" name="contact_email" autocomplete="email" maxlength="254" spellcheck="false" aria-describedby="contact-email-hint" />
+                <small id="contact-email-hint">Celle où la banque, le notaire ou l'agence vous répondront. Exemple : prenom.nom@exemple.fr</small>
+              </label>
+            </div>
+            <div class="form-grid-2">
               <div class="field">
                 <label class="field">
                   <span>Revenu mensuel net avant impôt (€)</span>
@@ -618,17 +631,18 @@
               <label class="field">
                 <span>Revenu Fiscal de Référence N-2 (€)</span>
                 <input type="number" step="0.01" min="0" name="rfr_n_minus_2" placeholder="Ex : 34000" />
-                <small>1re page de votre dernier avis d'imposition (Zone A : PTZ ≤ 49 k€, BRS ≤ 38 844 €)</small>
+                <small>Ligne « Revenu fiscal de référence » en 1re page de votre avis d'imposition de l'an dernier (revenus d'il y a deux ans). Les plafonds de votre foyer s'affichent juste en dessous.</small>
               </label>
               <label class="field checkbox-field">
                 <input type="checkbox" name="private_sector_action_logement" />
-                <span><strong>Salarié privé (entreprise ≥ 10 salariés)</strong><br><small>Éligible au Prêt Accession Action Logement (jusqu'à 30 000 € à 1 % dans le neuf)</small></span>
+                <span><strong>Salarié privé (entreprise ≥ 10 salariés)</strong><br><small id="al-loan-hint">Éligible au Prêt Accession Action Logement (jusqu'à 30 000 € à 1 % dans le neuf)</small></span>
               </label>
               <label class="field checkbox-field">
                 <input type="checkbox" name="is_first_time_buyer" />
-                <span><strong>Primo-accédant (1er achat résidence principale)</strong><br><small>Exonération hausse DMTO ancien (5,81 %) + accès PTZ neuf</small></span>
+                <span><strong>Primo-accédant (1er achat résidence principale)</strong><br><small id="primo-hint">Exonération hausse DMTO ancien (5,81 %) + accès PTZ neuf</small></span>
               </label>
             </div>
+            <section class="resource-caps" id="resource-caps" aria-labelledby="resource-caps-title" aria-live="polite"></section>
 
             <div class="form-section-title">4. Paramètres du crédit La Banque Postale &amp; critères recherche</div>
             <p class="panel-sub profile-split-intro">Durée et critères de recherche : vos choix. Taux, assurances, frais de dossier et garantie : des hypothèses, jusqu’à ce que l’accord de principe, l’offre de prêt ou l’assurance déléguée soient notés dans la feuille de route.</p>
@@ -656,7 +670,7 @@
               <label class="field">
                 <span>Frais de dossier LBP négociés (€)</span>
                 <input type="number" step="0.01" min="0" max="20000" name="lbp_dossier_fees" required />
-                <small>Utilisé seulement si la case ci-dessous est cochée</small>
+                <small>Utilisé seulement si la case « J'ai un montant écrit de frais de dossier » est cochée</small>
               </label>
               <label class="field checkbox-field">
                 <input type="checkbox" name="lbp_dossier_fees_negotiated" />
@@ -670,6 +684,15 @@
                   <option value="credit_logement_classic">Crédit Logement Classic</option>
                   <option value="hypotheque_ppd">Hypothèque / PPD</option>
                 </select>
+              </label>
+              <label class="field">
+                <span>Frais de garantie écrits (€)</span>
+                <input type="number" step="0.01" min="0" max="20000" name="guarantee_fees_eur" />
+                <small>Total payé à la signature pour la garantie, tous prêts garantis compris (prêt principal et PTZ). Utilisé seulement si la case « J'ai le montant écrit de la garantie » est cochée</small>
+              </label>
+              <label class="field checkbox-field">
+                <input type="checkbox" name="guarantee_fees_negotiated" />
+                <span><strong>J'ai le montant écrit de la garantie</strong><br><small>Sinon, estimation de l'onglet Barèmes. Le plus simple : notez-le dans la feuille de route (accord de principe, puis offre de prêt), il sera repris ici automatiquement</small></span>
               </label>
               <label class="field">
                 <span>Marche max (minutes)</span>
@@ -899,6 +922,7 @@
               </div>
             </div>
             <div id="baremes-sync-status" class="baremes-sync-banner hidden"></div>
+            <p class="panel-sub baremes-intro">Cet onglet contient les règles générales, les mêmes pour tout le monde : taux fixés par la loi ou la Banque de France, plafonds de ressources, tarifs publics. Ce qui vous concerne personnellement (le montant que votre banque, Action Logement ou votre courtier vous écrit) ne se règle pas ici : notez-le dans la feuille de route, à l'étape où vous le recevez. Il remplace alors l'estimation tirée de ces barèmes dans tous vos calculs, sans les modifier, et s'affiche en lecture seule dans l'onglet Crédit &amp; Dossier LBP.</p>
             <div class="form-grid-2">
               <label class="field">
                 <span>DMTO Ancien primo-accédant (%)</span>
@@ -911,6 +935,7 @@
               <label class="field">
                 <span>Taux d'usure ≥ 20 ans (%)</span>
                 <input type="number" step="0.01" name="usury_20y_plus_pct" required />
+                <small>Taux maximal légal, TAEG compris, publié chaque trimestre par la Banque de France. Le TAEG que vous notez dans la feuille de route (accord de principe, offre de prêt) y est comparé automatiquement.</small>
               </label>
               <label class="field">
                 <span>Taux d'usure 10 à &lt; 20 ans (%)</span>
@@ -923,10 +948,12 @@
               <label class="field">
                 <span>Plafond RFR BRS 2 pers. (€)</span>
                 <input type="number" step="0.01" name="brs_rfr_cap_2p" required />
+                <small>Plafonds de ressources de toutes les tailles de foyer : ceux du vôtre, comparés à votre revenu, s'affichent dans l'onglet Crédit, rubrique 3, et dans la feuille de route.</small>
               </label>
               <label class="field">
                 <span>Action Logement max (€)</span>
                 <input type="number" step="0.01" name="action_logement_max_eur" required />
+                <small>Plafond général du prêt. Le montant qu'Action Logement vous accorde par écrit se note dans la feuille de route (étape de la demande) et remplace ce plafond dans vos budgets.</small>
               </label>
               <label class="field">
                 <span>Reste à vivre min. 1 pers. IDF (€)</span>
@@ -934,7 +961,7 @@
               </label>
             </div>
             <div class="form-section-title">Garantie Crédit Logement — estimations à ajuster avec votre offre LBP</div>
-            <p class="panel-sub" style="margin:-4px 0 10px;">Crédit Logement ne publie pas de grille officielle : valeurs par défaut calées sur l'exemple public le plus cité (Classic, 200 000 € → commission 650 € + FMG 2 010 €). Remplacez-les par les montants de votre offre de prêt.</p>
+            <p class="panel-sub" style="margin:-4px 0 10px;">Crédit Logement ne publie pas de grille officielle : valeurs par défaut calées sur l'exemple public le plus cité (Classic, 200 000 € → commission 650 € + FMG 2 010 €). Elles servent d'estimation générale tant que votre banque ne vous a pas donné de montant écrit. Quand vous l'avez (accord de principe, puis offre de prêt), notez-le dans la feuille de route ou dans l'onglet Crédit, rubrique 4 (« Frais de garantie écrits ») : il remplace cette estimation dans tous les calculs, sans qu'il faille retoucher les taux ci-dessous. Ne les modifiez que pour corriger l'estimation générale.</p>
             <div class="form-grid-2">
               <label class="field">
                 <span>Participation FMG (% du capital)</span>
@@ -969,7 +996,7 @@
               </label>
             </div>
             <div class="form-section-title">Frais de dossier La Banque Postale — grille officielle</div>
-            <p class="panel-sub" style="margin:-4px 0 10px;">Tarifs particuliers 2026 et 2027 : prêt immobilier amortissable 1 % du montant, minimum 500 € ; PTZ et Éco-PTZ gratuits. Appliqués au prêt principal, sauf si vous avez saisi un montant négocié dans votre profil.</p>
+            <p class="panel-sub" style="margin:-4px 0 10px;">Tarifs particuliers 2026 et 2027 : prêt immobilier amortissable 1 % du montant, minimum 500 € ; PTZ et Éco-PTZ gratuits. Appliqués au prêt principal, sauf si votre banque vous écrit un autre montant : notez-le dans la feuille de route (accord de principe) ou dans l'onglet Crédit, rubrique 4.</p>
             <div class="form-grid-2">
               <label class="field">
                 <span>Frais de dossier (% du prêt principal)</span>
@@ -981,7 +1008,7 @@
               </label>
             </div>
             <div class="form-section-title">Honoraires de courtier — estimation (mode courtier)</div>
-            <p class="panel-sub" style="margin:-4px 0 10px;">Repères publics, pas un tarif réglementé : les honoraires sont libres et se négocient (« autour de 1 % du montant emprunté », forfait chez certains courtiers, selon la Caisse d’Épargne). Appliqués au montant total emprunté (PTZ et Action Logement compris, par prudence), seulement en mode courtier et tant que vous n’avez pas saisi le montant de votre mandat dans le profil.</p>
+            <p class="panel-sub" style="margin:-4px 0 10px;">Repères publics, pas un tarif réglementé : les honoraires sont libres et se négocient (« autour de 1 % du montant emprunté », forfait chez certains courtiers, selon la Caisse d’Épargne). Appliqués au montant total emprunté (PTZ et Action Logement compris, par prudence), seulement en mode courtier et tant que le montant écrit dans votre mandat n’est pas noté (feuille de route, étape de la signature du mandat, ou onglet Crédit, rubrique 5).</p>
             <div class="form-grid-3">
               <label class="field">
                 <span>Honoraires (% du montant emprunté)</span>

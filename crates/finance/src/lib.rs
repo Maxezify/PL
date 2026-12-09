@@ -216,7 +216,7 @@ pub fn compute_notary_fees_for_kind(
     b
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuaranteeBreakdown {
     pub upfront: Decimal,
     pub estimated_refund: Decimal,
@@ -403,6 +403,49 @@ pub fn compute_guarantee_bundle(
             (total_g, p_up)
         }
     }
+}
+
+/// Frais de garantie écrits par la banque de référence (accord de principe ou offre de prêt, notés dans la feuille
+/// de route ou saisis dans l'onglet Crédit) : ils remplacent l'estimation des barèmes pour l'ensemble des prêts
+/// garantis (prêt principal et PTZ). La restitution reste une estimation (part du fonds mutuel rendue en fin de
+/// prêt, selon les barèmes), jamais supérieure au montant payé ; la part du prêt principal, qui entre dans son TAEG
+/// et le contrôle d'usure, garde la proportion estimée. Rien sans prêt garanti.
+pub fn apply_written_guarantee(
+    estimate: (GuaranteeBreakdown, Decimal),
+    principal_loan: Decimal,
+    ptz_amount: Decimal,
+    profile: &BorrowerProfile,
+) -> (GuaranteeBreakdown, Decimal) {
+    let (est, est_principal_upfront) = estimate;
+    let principal = principal_loan.max(Decimal::ZERO);
+    let guaranteed = principal + ptz_amount.max(Decimal::ZERO);
+    if !profile.guarantee_fees_negotiated || guaranteed <= Decimal::ZERO {
+        return (est, est_principal_upfront);
+    }
+    let written = round2(profile.guarantee_fees_eur.max(Decimal::ZERO));
+    let refund = est.estimated_refund.max(Decimal::ZERO).min(written);
+    let principal_upfront = if principal <= Decimal::ZERO {
+        Decimal::ZERO
+    } else if est.upfront > Decimal::ZERO {
+        round2(written * est_principal_upfront.max(Decimal::ZERO) / est.upfront).min(written)
+    } else {
+        written
+    };
+    let base = est.label.replace(" · estimation", "");
+    let label = if refund > Decimal::ZERO {
+        format!("{base} · montant écrit (restitution estimée)")
+    } else {
+        format!("{base} · montant écrit")
+    };
+    (
+        GuaranteeBreakdown {
+            upfront: written,
+            estimated_refund: refund,
+            net_cost: round2(written - refund),
+            label,
+        },
+        principal_upfront,
+    )
 }
 
 /// Plafond de ressources PLI 2026 (Zone A / A bis) applicable au Prêt Accession Action Logement.
@@ -1335,13 +1378,18 @@ fn allocate(
         principal = borrowed - ptz_amount - al_amount;
         let next_dossier = lbp_dossier_fees(profile, ctx.baremes, principal);
         let next_broker = broker_fees(profile, ctx.baremes, borrowed);
-        let (next_guarantee, next_principal_upfront) = compute_guarantee_bundle(
+        let (next_guarantee, next_principal_upfront) = apply_written_guarantee(
+            compute_guarantee_bundle(
+                principal,
+                ptz_amount,
+                profile.age_bracket,
+                profile.guarantee_type,
+                ctx.is_neuf,
+                ctx.baremes,
+            ),
             principal,
             ptz_amount,
-            profile.age_bracket,
-            profile.guarantee_type,
-            ctx.is_neuf,
-            ctx.baremes,
+            profile,
         );
         let stable = next_guarantee.upfront == guarantee.upfront
             && next_dossier == dossier_fees
@@ -1751,6 +1799,42 @@ pub fn rfr_cap_for_envelope(
         ),
     };
     Some(cap)
+}
+
+/// Plafonds de ressources (revenu fiscal de référence N-2, zone A / A bis) des aides à l'accession, pour la
+/// composition du foyer décrite dans le profil : ceux que le moteur applique, réunis pour les afficher à côté de
+/// votre revenu (onglet Crédit, feuille de route).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ResourceCaps {
+    /// Nombre d'occupants du logement (coefficient familial du PTZ).
+    pub household_size: u8,
+    /// Catégorie de ménage PSLA / BRS / TVA 5,5 % (voir [`psla_household_category`]).
+    pub psla_category: u8,
+    /// Catégorie de ménage du logement intermédiaire, pour le prêt Action Logement.
+    pub intermediate_category: u8,
+    /// PTZ : 49 000 € × coefficient familial ; le revenu comparé est le plus élevé entre le RFR et le prix ÷ 9.
+    pub ptz_cap: Decimal,
+    /// Bail réel solidaire (et PSLA).
+    pub brs_cap: Decimal,
+    /// TVA à 5,5 % en quartier prioritaire (ANRU).
+    pub tva55_cap: Decimal,
+    /// Prêt Accession Action Logement (plafonds du logement intermédiaire, zone A).
+    pub action_logement_cap: Decimal,
+}
+
+/// Plafonds de ressources du foyer décrit dans le profil (mêmes règles que les enveloppes).
+pub fn resource_caps(profile: &BorrowerProfile, baremes: &Baremes2026) -> ResourceCaps {
+    let psla = psla_household_category(profile);
+    let intermediate = intermediate_housing_household_category(profile);
+    ResourceCaps {
+        household_size: profile.household_size.max(1),
+        psla_category: psla,
+        intermediate_category: intermediate,
+        ptz_cap: dec!(49000) * family_coeff(profile.household_size),
+        brs_cap: rfr_cap_for_envelope(EnvelopeKind::NeufBrs, psla, baremes).unwrap_or_default(),
+        tva55_cap: rfr_cap_for_envelope(EnvelopeKind::NeufTva55, psla, baremes).unwrap_or_default(),
+        action_logement_cap: action_logement_rfr_cap(intermediate, baremes),
+    }
 }
 
 /// Calcule une enveloppe d'achat complète (Ancien, Neuf VEFA, Neuf TVA 5,5%, BRS).
@@ -3990,6 +4074,134 @@ mod tests {
             .remove("lbp_dossier_fees_negotiated");
         let old: BorrowerProfile = serde_json::from_value(v).unwrap();
         assert!(!old.lbp_dossier_fees_negotiated);
+    }
+
+    /// Montant de garantie écrit par la banque : il remplace l'estimation des barèmes partout (coût du projet,
+    /// besoin de financement), la restitution reste estimée et plafonnée au montant payé.
+    #[test]
+    fn written_guarantee_fees_replace_the_estimate() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        p.age_bracket = AgeBracket::Over36;
+        p.guarantee_type = GuaranteeType::CreditLogementClassic;
+        // Exemple public Classic : 200 000 € → commission 650 € + participation FMG 2 010 €
+        let est = compute_guarantee_bundle(
+            dec!(200000),
+            Decimal::ZERO,
+            p.age_bracket,
+            p.guarantee_type,
+            false,
+            &baremes,
+        );
+        assert_eq!(est.0.upfront, dec!(2660));
+        assert_eq!(est.0.estimated_refund, dec!(1306.50));
+        // Sans montant écrit : l'estimation, inchangée
+        let same = apply_written_guarantee(est.clone(), dec!(200000), Decimal::ZERO, &p);
+        assert_eq!(same.0, est.0);
+        p.guarantee_fees_negotiated = true;
+        p.guarantee_fees_eur = dec!(2702.40);
+        let (g, main) = apply_written_guarantee(est.clone(), dec!(200000), Decimal::ZERO, &p);
+        assert_eq!(g.upfront, dec!(2702.40));
+        assert_eq!(g.estimated_refund, dec!(1306.50));
+        assert_eq!(g.net_cost, dec!(1395.90));
+        assert_eq!(main, dec!(2702.40));
+        assert!(g.label.contains("montant écrit"), "{}", g.label);
+        assert!(!g.label.contains("estimation"), "{}", g.label);
+        // Restitution jamais supérieure à ce qui est payé
+        p.guarantee_fees_eur = dec!(1000);
+        let (g, _) = apply_written_guarantee(est.clone(), dec!(200000), Decimal::ZERO, &p);
+        assert_eq!(g.estimated_refund, dec!(1000));
+        assert_eq!(g.net_cost, Decimal::ZERO);
+        // Garantie gratuite écrite
+        p.guarantee_fees_eur = Decimal::ZERO;
+        let (g, main) = apply_written_guarantee(est, dec!(200000), Decimal::ZERO, &p);
+        assert_eq!(
+            (g.upfront, g.estimated_refund, main),
+            (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO)
+        );
+        // Avec un PTZ : la part du prêt principal garde la proportion estimée (2 660 € sur 3 170 €)
+        p.guarantee_fees_eur = dec!(3200);
+        let est = compute_guarantee_bundle(
+            dec!(200000),
+            dec!(50000),
+            p.age_bracket,
+            p.guarantee_type,
+            false,
+            &baremes,
+        );
+        assert_eq!((est.0.upfront, est.1), (dec!(3170), dec!(2660)));
+        let (g, main) = apply_written_guarantee(est, dec!(200000), dec!(50000), &p);
+        assert_eq!(g.upfront, dec!(3200));
+        assert_eq!(main, dec!(2685.17));
+        // Rien à garantir : aucun frais, même écrit
+        let none = compute_guarantee_bundle(
+            Decimal::ZERO,
+            Decimal::ZERO,
+            p.age_bracket,
+            p.guarantee_type,
+            false,
+            &baremes,
+        );
+        let (g, main) = apply_written_guarantee(none, Decimal::ZERO, Decimal::ZERO, &p);
+        assert_eq!((g.upfront, main), (Decimal::ZERO, Decimal::ZERO));
+        // Toutes les enveloppes prennent le montant écrit
+        p.guarantee_fees_eur = dec!(2702.40);
+        for env in compute_all_envelopes(&p, &baremes) {
+            if env.total_borrowed > Decimal::ZERO {
+                assert_eq!(env.guarantee_upfront, dec!(2702.40), "{:?}", env.kind);
+                assert!(
+                    env.guarantee_estimated_refund <= dec!(2702.40),
+                    "{:?}",
+                    env.kind
+                );
+            }
+        }
+        // Profil enregistré avant la v0.11 (champs absents) : estimation des barèmes
+        let mut v = serde_json::to_value(BorrowerProfile::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("guarantee_fees_eur");
+        o.remove("guarantee_fees_negotiated");
+        let old: BorrowerProfile = serde_json::from_value(v).unwrap();
+        assert!(!old.guarantee_fees_negotiated);
+        assert_eq!(old.guarantee_fees_eur, Decimal::ZERO);
+    }
+
+    /// Plafonds affichés à côté du revenu : exactement ceux que le moteur applique, selon la composition du foyer.
+    #[test]
+    fn resource_caps_follow_the_household() {
+        let baremes = Baremes2026::default();
+        let p = BorrowerProfile::default();
+        let c = resource_caps(&p, &baremes);
+        assert_eq!(
+            (c.household_size, c.psla_category, c.intermediate_category),
+            (1, 1, 1)
+        );
+        assert_eq!(c.ptz_cap, dec!(49000));
+        assert_eq!(c.brs_cap, dec!(38844));
+        assert_eq!(c.tva55_cap, dec!(38844));
+        assert_eq!(c.action_logement_cap, dec!(44344));
+        // Parent isolé avec un enfant : une catégorie au-dessus (3) pour PSLA / BRS et le logement intermédiaire
+        let mut sp = p.clone();
+        sp.household_size = 2;
+        sp.household_composition = HouseholdComposition::SingleParent;
+        let c = resource_caps(&sp, &baremes);
+        assert_eq!((c.psla_category, c.intermediate_category), (3, 3));
+        assert_eq!(c.ptz_cap, dec!(73500));
+        assert_eq!(c.brs_cap, dec!(76105));
+        assert_eq!(c.action_logement_cap, dec!(79666));
+        // Jeune ménage : catégorie 3 en PSLA / BRS, ligne « couple » pour Action Logement
+        let mut yc = p.clone();
+        yc.household_size = 2;
+        yc.household_composition = HouseholdComposition::YoungCouple;
+        let c = resource_caps(&yc, &baremes);
+        assert_eq!((c.psla_category, c.intermediate_category), (3, 2));
+        assert_eq!(c.brs_cap, dec!(76105));
+        assert_eq!(c.action_logement_cap, dec!(66276));
+        // Mêmes plafonds que ceux des enveloppes
+        for kind in [EnvelopeKind::NeufBrs, EnvelopeKind::NeufTva55] {
+            let cap = rfr_cap_for_envelope(kind, psla_household_category(&yc), &baremes).unwrap();
+            assert!(cap == c.brs_cap || cap == c.tva55_cap);
+        }
     }
 
     #[test]
