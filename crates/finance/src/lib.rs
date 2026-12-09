@@ -509,7 +509,7 @@ pub fn compute_action_logement_max(
     if !profile.is_first_time_buyer {
         return (
             Decimal::ZERO,
-            Some("Prêt Action Logement non retenu : Action Logement peut le réserver aux primo-accédants (non-propriétaires de leur résidence principale). À vérifier sur actionlogement.fr.".to_string()),
+            Some("Prêt Action Logement non retenu : il est réservé à un premier achat de résidence principale, ou aux personnes qui n'ont pas été propriétaires de leur résidence principale au cours des 10 dernières années (actionlogement.fr).".to_string()),
         );
     }
     let pli_cap =
@@ -519,7 +519,7 @@ pub fn compute_action_logement_max(
             return (
                 Decimal::ZERO,
                 Some(format!(
-                    "Prêt Action Logement non retenu : RFR N-2 ({} €) supérieur au plafond PLI (logement intermédiaire) zone A 2026 ({} €). Action Logement peut accorder jusqu'à 20 % de ses prêts au-dessus de ce plafond : faites quand même la demande.",
+                    "Prêt Action Logement non retenu : RFR N-2 ({} €) supérieur au plafond PLI (logement intermédiaire) zone A 2026 ({} €). Action Logement peut prêter au-dessus de ce plafond, dans la limite de 20 % de ses bénéficiaires (ANIL) : faites quand même la demande.",
                     fmt_amount(rfr),
                     fmt_amount(pli_cap)
                 )),
@@ -1292,8 +1292,8 @@ struct Montage {
     principal_taeg_pct: Decimal,
     usury_cap_pct: Decimal,
     usury_ok: bool,
-    /// Usure dépassée même sans aucune aide (taux + assurance + frais) : seule une délégation d'assurance
-    /// ou un meilleur taux peut régulariser ; le montage reste présenté avec une alerte.
+    /// Usure dépassée même sans aucune aide (taux + assurance + frais) : il faut un meilleur taux, une assurance
+    /// moins chère, des frais plus bas ou une autre durée ; le montage reste présenté avec une alerte.
     usury_structural: bool,
     /// Mensualité lissée ≤ plafond demandé (toujours vrai sans plafond).
     within_cap: bool,
@@ -1345,14 +1345,28 @@ pub fn broker_fees(profile: &BorrowerProfile, baremes: &Baremes2026, borrowed: D
     round2(borrowed * baremes.broker_fee_pct.max(Decimal::ZERO) / dec!(100)).clamp(min, max)
 }
 
+/// Part maximale du PTZ dans le total emprunté (service-public F10871, « caractéristiques des autres prêts ») :
+/// en tranches 2 à 4, le PTZ ne dépasse pas les autres prêts de plus de 2 ans (PTZ ≤ autres ⇔ PTZ ≤ total / 2) ;
+/// en tranche 1, il peut les dépasser de 25 % au plus (PTZ ≤ 1,25 × autres ⇔ PTZ ≤ total × 5 / 9).
+fn ptz_max_of_borrowed(borrowed: Decimal, ptz_tranche: Option<u8>) -> Decimal {
+    let borrowed = borrowed.max(Decimal::ZERO);
+    if ptz_tranche == Some(1) {
+        floor2(borrowed * dec!(5) / dec!(9))
+    } else {
+        floor2(borrowed / dec!(2))
+    }
+}
+
 /// Répartit le besoin (prix + notaire + garantie + dossier + courtier − apport) entre PTZ, Action Logement et prêt principal,
-/// dans la limite des plafonds d'aides donnés. Le PTZ ne dépasse jamais les autres prêts (principal + AL).
+/// dans la limite des plafonds d'aides donnés. Le PTZ ne dépasse pas les autres prêts de plus de 2 ans (principal + AL),
+/// de 25 % au plus en tranche 1 (service-public F10871) : voir `ptz_max_of_borrowed`.
 /// Le couplage garantie ↔ capital emprunté est itéré jusqu'à stabilité au centime.
 fn allocate(
     ctx: &MontageContext,
     price: Decimal,
     notary_total: Decimal,
     ptz_limit: Decimal,
+    ptz_tranche: Option<u8>,
     al_limit: Decimal,
 ) -> Allocation {
     let profile = ctx.profile;
@@ -1373,7 +1387,9 @@ fn allocate(
     for _ in 0..12 {
         let project_cost = round2(price + notary_total + guarantee.upfront + dossier_fees + broker);
         let borrowed = (project_cost - ctx.down_payment).max(Decimal::ZERO);
-        ptz_amount = ptz_limit.max(Decimal::ZERO).min(floor2(borrowed / dec!(2)));
+        ptz_amount = ptz_limit
+            .max(Decimal::ZERO)
+            .min(ptz_max_of_borrowed(borrowed, ptz_tranche));
         al_amount = al_limit.max(Decimal::ZERO).min(borrowed - ptz_amount);
         principal = borrowed - ptz_amount - al_amount;
         let next_dossier = lbp_dossier_fees(profile, ctx.baremes, principal);
@@ -1503,7 +1519,7 @@ fn build_montage(ctx: &MontageContext, price: Decimal, cap: Option<Decimal>) -> 
         Decimal::ZERO
     };
 
-    let mut alloc = allocate(ctx, price, notary.total, ptz_max, al_raw);
+    let mut alloc = allocate(ctx, price, notary.total, ptz_max, ptz.tranche, al_raw);
     let greedy_ptz = alloc.ptz_amount;
     let greedy_al = alloc.al_amount;
 
@@ -1517,7 +1533,7 @@ fn build_montage(ctx: &MontageContext, price: Decimal, cap: Option<Decimal>) -> 
             let mut feasible_at = None;
             for fraction in [dec!(0.75), dec!(0.50), dec!(0.25), Decimal::ZERO] {
                 let candidate = floor2(top * fraction);
-                let a = allocate(ctx, price, notary.total, candidate, al_raw);
+                let a = allocate(ctx, price, notary.total, candidate, ptz.tranche, al_raw);
                 if allocation_fits_cap(ctx, &ptz, &a, c) {
                     feasible_at = Some(to_cents(candidate));
                     break;
@@ -1526,10 +1542,24 @@ fn build_montage(ctx: &MontageContext, price: Decimal, cap: Option<Decimal>) -> 
             }
             if let Some(lo) = feasible_at {
                 let best = bisect_max_feasible_cents(lo, infeasible_above, |cents| {
-                    let a = allocate(ctx, price, notary.total, from_cents(cents), al_raw);
+                    let a = allocate(
+                        ctx,
+                        price,
+                        notary.total,
+                        from_cents(cents),
+                        ptz.tranche,
+                        al_raw,
+                    );
                     allocation_fits_cap(ctx, &ptz, &a, c)
                 });
-                alloc = allocate(ctx, price, notary.total, from_cents(best), al_raw);
+                alloc = allocate(
+                    ctx,
+                    price,
+                    notary.total,
+                    from_cents(best),
+                    ptz.tranche,
+                    al_raw,
+                );
             }
         }
     }
@@ -1541,10 +1571,10 @@ fn build_montage(ctx: &MontageContext, price: Decimal, cap: Option<Decimal>) -> 
     // 2. Usure (Art. L314-6) appréciée prêt par prêt : si le prêt principal dépasse le seuil, on transfère
     //    le minimum d'aides vers lui (Action Logement d'abord, puis PTZ) pour diluer ses frais fixes.
     if alloc.principal > Decimal::ZERO && principal_taeg_pct > usury_cap_pct {
-        let no_aid = allocate(ctx, price, notary.total, Decimal::ZERO, Decimal::ZERO);
+        let no_aid = allocate(ctx, price, notary.total, Decimal::ZERO, None, Decimal::ZERO);
         let (_, _, no_aid_principal_taeg) = evaluate_allocation(ctx, &ptz, &no_aid);
         // Seuil visé : l'usure, ou, si même sans aide taux + assurance + frais la dépassent (dépassement structurel,
-        // qui ne se corrige que par une délégation d'assurance ou un meilleur taux), le meilleur TAEG atteignable
+        // qui ne se corrige que par un meilleur taux, une assurance ou des frais moins chers, ou une autre durée), le meilleur TAEG atteignable
         // + 1 point : les aides sont conservées, mais jamais au prix d'un prêt principal artificiellement minuscule.
         let threshold = if no_aid_principal_taeg > usury_cap_pct {
             usury_structural = true;
@@ -1559,7 +1589,7 @@ fn build_montage(ctx: &MontageContext, price: Decimal, cap: Option<Decimal>) -> 
                 let r = from_cents(cents);
                 let al_limit = (base_al - r).max(Decimal::ZERO);
                 let ptz_limit = (base_ptz - (r - base_al).max(Decimal::ZERO)).max(Decimal::ZERO);
-                allocate(ctx, price, notary.total, ptz_limit, al_limit)
+                allocate(ctx, price, notary.total, ptz_limit, ptz.tranche, al_limit)
             };
             let total_cents = to_cents(base_ptz + base_al);
             let r = bisect_min_feasible_cents(0, total_cents, |cents| {
@@ -1753,7 +1783,7 @@ fn montage_notes(m: &Montage) -> Vec<String> {
     }
     if m.usury_structural {
         notes.push(format!(
-            "Usure structurelle : même sans PTZ ni Action Logement, le TAEG du Prêt Principal dépasse le seuil de {} % — seule une délégation d'assurance (Loi Lemoine) ou un meilleur taux nominal rend l'offre légale.",
+            "Usure structurelle : même sans PTZ ni Action Logement, le TAEG du Prêt Principal dépasse le seuil de {} % — pour revenir sous le seuil, il faut un meilleur taux nominal, une assurance moins chère (délégation d'assurance), des frais de dossier ou de garantie plus bas, ou une autre durée.",
             fmt_pct(m.usury_cap_pct, 2)
         ));
     }
@@ -1858,13 +1888,13 @@ pub fn compute_envelope(
             true,
         ),
         EnvelopeKind::NeufTva55 => (
-            "Neuf TVA 5,5 % (ANRU / GPE)".to_string(),
-            "Secteurs en renouvellement urbain autour du GPE Est (~12 % de remise TTC)".to_string(),
+            "Neuf TVA 5,5 % (quartier prioritaire)".to_string(),
+            "Dans un quartier prioritaire ou à moins de 300 m (500 m pour certains quartiers en rénovation urbaine) · environ 12 % de moins qu'à 20 %".to_string(),
             true,
         ),
         EnvelopeKind::NeufBrs => (
             "Bail Réel Solidaire (BRS)".to_string(),
-            "Murs seuls (-25 à -40 %) + TVA 5,5 % + PTZ · redevance foncière intégrée".to_string(),
+            "Murs seuls, 30 à 50 % sous le prix du marché (ANIL) + TVA 5,5 % + PTZ · redevance foncière intégrée".to_string(),
             true,
         ),
     };
@@ -2136,7 +2166,7 @@ fn compute_envelope_inner(
             )
         } else {
             format!(
-                "Prêt non accordable : TAEG du prêt principal {} % au-delà du taux d'usure ({} %). Pistes : délégation d'assurance (loi Lemoine), meilleur taux nominal ou frais de dossier réduits.",
+                "Prêt non accordable : TAEG du prêt principal {} % au-delà du taux d'usure ({} %). Pistes : meilleur taux nominal, assurance moins chère (délégation d'assurance), frais de dossier ou de garantie plus bas, ou une autre durée.",
                 fmt_pct(principal_taeg_pct, 2),
                 fmt_pct(usury_cap, 2)
             )
@@ -2179,7 +2209,7 @@ fn compute_envelope_inner(
     );
     let saut_de_charge = round2(total_monthly_owner_cost - current_tenant_cost);
 
-    // Économie exacte en délégation d'assurance (Loi Lemoine) calculée ligne par ligne sur les durées réelles
+    // Économie exacte en délégation d'assurance calculée ligne par ligne sur les durées réelles
     let delegation_total_savings = sched.delegation_total_savings;
 
     let mut advisor_notes = montage_notes(&montage);
@@ -2213,7 +2243,7 @@ fn compute_envelope_inner(
     }
     if principal_taeg_pct > usury_cap {
         advisor_notes.push(format!(
-            "Alerte usure (Art. L314-6) : le TAEG du Prêt Principal LBP seul ({} %) dépasse le seuil Banque de France ({} %), même si le PTZ abaisse le TAEG global ({} %) — passez en délégation d'assurance Loi Lemoine.",
+            "Alerte usure (Art. L314-6) : le TAEG du Prêt Principal LBP seul ({} %) dépasse le seuil Banque de France ({} %), même si le PTZ abaisse le TAEG global ({} %). Pour revenir sous le seuil : meilleur taux nominal, assurance moins chère (délégation d'assurance), frais de dossier ou de garantie plus bas, ou une autre durée.",
             fmt_pct(principal_taeg_pct, 2),
             fmt_pct(usury_cap, 2),
             fmt_pct(taeg_pct, 2)
@@ -2255,7 +2285,7 @@ fn compute_envelope_inner(
     }
     if delegation_total_savings > dec!(2000) {
         advisor_notes.push(format!(
-            "Délégation d'assurance (Loi Lemoine à {} %) : jusqu'à {} € d'économie réelle sur les durées effectives des prêts.",
+            "Délégation d'assurance (à {} %) : jusqu'à {} € d'économie réelle sur les durées effectives des prêts.",
             fmt_pct(profile.delegation_insurance_rate_pct, 2),
             fmt_amount(delegation_total_savings)
         ));
@@ -2523,7 +2553,7 @@ fn compute_property_plan_with_schedule(
                 let label = if kind == EnvelopeKind::NeufBrs {
                     "BRS"
                 } else {
-                    "TVA 5,5 % (ANRU)"
+                    "TVA 5,5 % (quartier prioritaire)"
                 };
                 warnings.push(format!(
                     "Non éligible {} : votre RFR N-2 ({} €) dépasse le plafond réglementaire Zone A 2026 ({} €).",
@@ -3548,7 +3578,7 @@ mod tests {
         let naive_flat_25y = round2(env.total_borrowed * dec!(0.0022) * dec!(25));
         assert!(
             env.delegation_total_savings < naive_flat_25y - dec!(500),
-            "L'économie Loi Lemoine ({}) doit refléter la durée réelle 10 ans du PTZ T4 (et non le naïf 25 ans = {})",
+            "L'économie en délégation d'assurance ({}) doit refléter la durée réelle 10 ans du PTZ T4 (et non le naïf 25 ans = {})",
             env.delegation_total_savings,
             naive_flat_25y
         );
@@ -4289,9 +4319,15 @@ mod tests {
                                     "usure ({} %) : {ctx}",
                                     env.principal_taeg_pct
                                 );
-                                // Le PTZ ne finance jamais plus que les autres prêts réunis
+                                // Le PTZ ne dépasse pas les autres prêts réunis (de 25 % au plus en tranche 1)
+                                let others = env.total_borrowed - env.ptz_amount;
+                                let ratio = if env.ptz_tranche == Some(1) {
+                                    dec!(1.25)
+                                } else {
+                                    Decimal::ONE
+                                };
                                 assert!(
-                                    env.ptz_amount <= env.total_borrowed - env.ptz_amount,
+                                    env.ptz_amount <= others * ratio,
                                     "PTZ > autres prêts : {ctx}"
                                 );
                             }
@@ -4463,6 +4499,98 @@ mod tests {
         assert!(ok.financeable, "{:?}", ok.warnings);
     }
 
+    /// Passe totale v0.11.3 : chaque texte affiché par le moteur dit exactement la règle officielle.
+    #[test]
+    fn engine_texts_state_official_rules_exactly() {
+        let baremes = Baremes2026::default();
+        let p = BorrowerProfile::default();
+
+        // TVA 5,5 % : la règle tient au quartier prioritaire (300 m, 500 m en renouvellement urbain), pas au GPE
+        let tva = compute_envelope(&p, &baremes, EnvelopeKind::NeufTva55);
+        let tva_text = format!("{} {}", tva.title, tva.subtitle);
+        assert!(!tva_text.contains("GPE"), "{tva_text}");
+        assert!(tva_text.contains("quartier prioritaire"), "{tva_text}");
+        assert!(
+            tva_text.contains("300 m") && tva_text.contains("500 m"),
+            "{tva_text}"
+        );
+
+        // BRS : 30 à 50 % sous le prix du marché (ANIL)
+        let brs = compute_envelope(&p, &baremes, EnvelopeKind::NeufBrs);
+        assert!(brs.subtitle.contains("30 à 50 %"), "{}", brs.subtitle);
+        assert!(!brs.subtitle.contains("-25 à -40 %"), "{}", brs.subtitle);
+
+        // Action Logement : condition des 10 ans, et 20 % des bénéficiaires (pas « 20 % de ses prêts »)
+        let mut owner = p.clone();
+        owner.is_first_time_buyer = false;
+        let (_, note) =
+            compute_action_logement_max(&owner, &baremes, dec!(250000), EnvelopeKind::NeufVefa);
+        let note = note.expect("note Action Logement");
+        assert!(note.contains("10 dernières années"), "{note}");
+        assert!(!note.contains("peut le réserver"), "{note}");
+        let mut rich = p.clone();
+        rich.rfr_n_minus_2 = Some(dec!(90000));
+        let (_, note) =
+            compute_action_logement_max(&rich, &baremes, dec!(250000), EnvelopeKind::NeufVefa);
+        let note = note.expect("note Action Logement");
+        assert!(note.contains("20 % de ses bénéficiaires"), "{note}");
+        assert!(!note.contains("20 % de ses prêts"), "{note}");
+
+        // Usure structurelle : plusieurs leviers, pas « seule une délégation »
+        let mut dear = p.clone();
+        dear.lbp_nominal_rate_pct = dec!(5.35);
+        dear.insurance_rate_pct = dec!(0.60);
+        dear.delegation_insurance_rate_pct = dec!(0.60);
+        let listing = test_listing(dec!(200000), 45.0, PropertyType::Ancien);
+        let plan = compute_property_plan(&dear, &baremes, &listing);
+        let notes = plan.warnings.join(" ");
+        assert!(notes.contains("Usure structurelle"), "{notes}");
+        assert!(!notes.contains("seule une délégation"), "{notes}");
+        assert!(
+            notes.contains("frais de dossier") && notes.contains("garantie"),
+            "{notes}"
+        );
+    }
+
+    /// service-public F10871 : en tranche 1, le PTZ peut dépasser de 25 % au plus les autres prêts de plus de 2 ans ;
+    /// en tranches 2 à 4, il ne les dépasse pas. Avec un gros apport, la règle de la tranche 1 laisse plus de PTZ.
+    #[test]
+    fn ptz_tranche_1_may_exceed_other_loans_by_25_pct_but_not_more() {
+        let baremes = Baremes2026::default();
+        let mut p = BorrowerProfile::default();
+        p.household_size = 1;
+        p.rfr_n_minus_2 = Some(dec!(18000));
+        p.private_sector_action_logement = false;
+        p.total_savings = dec!(126000);
+        p.safety_cushion = dec!(6000);
+        let listing = test_listing(dec!(200000), 45.0, PropertyType::NeufVefa);
+        let plan = compute_property_plan(&p, &baremes, &listing);
+        let tranche =
+            |p: &BorrowerProfile| compute_ptz_2026(p, dec!(200000), EnvelopeKind::NeufVefa).tranche;
+        assert_eq!(tranche(&p), Some(1));
+        let others = plan.total_borrowed - plan.ptz_amount;
+        assert!(
+            plan.ptz_amount > others,
+            "tranche 1 : le PTZ ({}) doit pouvoir dépasser les autres prêts ({others})",
+            plan.ptz_amount
+        );
+        assert!(
+            plan.ptz_amount <= others * dec!(1.25),
+            "tranche 1 : PTZ ({}) > 125 % des autres prêts ({others})",
+            plan.ptz_amount
+        );
+        assert_eq!(
+            plan.ptz_amount,
+            floor2(plan.total_borrowed * dec!(5) / dec!(9))
+        );
+
+        // Tranche 2 : le PTZ reste au plus égal aux autres prêts
+        p.rfr_n_minus_2 = Some(dec!(28000));
+        let plan2 = compute_property_plan(&p, &baremes, &listing);
+        assert_eq!(tranche(&p), Some(2));
+        assert!(plan2.ptz_amount <= plan2.total_borrowed - plan2.ptz_amount);
+    }
+
     #[test]
     fn guarantee_bundle_includes_ptz_fmg_without_inflating_principal_taeg() {
         let baremes = Baremes2026::default();
@@ -4490,8 +4618,8 @@ mod tests {
         assert!(g_with_ptz.label.contains("estimation"));
     }
 
-    /// Calage des estimations Crédit Logement sur l'exemple public le plus cité (Classic, 200 000 €) :
-    /// commission 650 € + FMG 2 010 € = 2 660 €.
+    /// Estimations par défaut de l'application pour Crédit Logement (Classic, 200 000 €), non publiées par
+    /// Crédit Logement (pas de grille de tarifs, simulateur sur creditlogement.fr) : commission 650 € + FMG 2 010 € = 2 660 €.
     #[test]
     fn credit_logement_classic_estimate_matches_public_200k_example() {
         let baremes = Baremes2026::default();

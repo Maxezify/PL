@@ -121,7 +121,7 @@
     },
     neuf: {
       label: 'Neuf + PTZ',
-      long: 'Neuf VEFA + PTZ (TVA 5,5 % près d’un QPV)',
+      long: 'Neuf VEFA + PTZ (ou TVA 5,5 % près d’un quartier prioritaire)',
       envelope: 'neuf_vefa',
       access: 'accessible_neuf',
       m2: 'buyable_m2_neuf',
@@ -273,7 +273,7 @@
   const LOCKED_FIELD_LABELS = {
     lbp_nominal_rate_pct: 'Taux nominal LBP',
     insurance_rate_pct: 'Assurance groupe CNP',
-    delegation_insurance_rate_pct: 'Délégation Loi Lemoine',
+    delegation_insurance_rate_pct: 'Délégation d’assurance',
     lbp_dossier_fees: 'Frais de dossier LBP',
     lbp_dossier_fees_negotiated: 'J’ai un montant écrit de frais de dossier',
     guarantee_type: 'Garantie',
@@ -939,7 +939,7 @@
       },
       {
         id: 'tva55',
-        label: 'TVA à 5,5 % dans un quartier prioritaire (ANRU)',
+        label: 'TVA à 5,5 % dans ou près d’un quartier prioritaire',
         cap: num(caps.tva55_cap),
         note: `Mêmes catégories de foyer que le bail réel solidaire (catégorie ${num(caps.psla_category)}).`,
       },
@@ -947,7 +947,7 @@
         id: 'al',
         label: 'Prêt Accession Action Logement',
         cap: num(caps.action_logement_cap),
-        note: `Plafond du logement intermédiaire en zone A, catégorie ${num(caps.intermediate_category)}.${num(caps.intermediate_category) > persons ? ' Une personne seule avec au moins une personne à charge passe dans la catégorie au-dessus de son nombre de personnes.' : ''} Réservé aux salariés d’une entreprise privée de 10 salariés ou plus ; au-dessus du plafond, Action Logement peut encore accorder une partie de ses prêts (jusqu’à 20 % d’entre eux), la demande vaut donc la peine d’être faite.`,
+        note: `Plafond du logement intermédiaire en zone A, catégorie ${num(caps.intermediate_category)}.${num(caps.intermediate_category) > persons ? ' Une personne seule avec au moins une personne à charge passe dans la catégorie au-dessus de son nombre de personnes.' : ''} ${num(caps.intermediate_category) >= 3 ? ' En zone A bis, ce plafond est plus élevé à partir de 3 personnes (vérifiez la zone de votre commune) ; l’application retient celui de la zone A, plus prudent.' : ''} Réservé aux salariés d’une entreprise du secteur privé non agricole de 10 salariés ou plus, pour un premier achat de résidence principale ou si vous n’en avez pas été propriétaire au cours des 10 dernières années. Au-dessus du plafond, Action Logement peut encore prêter, dans la limite de 20 % de ses bénéficiaires : la demande vaut donc la peine d’être faite.`,
       },
     ];
     return rows.map((r) => {
@@ -1389,7 +1389,7 @@
       'Pas de changement d’emploi, de démission ni de période d’essai avant la signature de l’acte. La banque prête sur la stabilité de vos revenus : une période d’essai, même pour un meilleur poste, peut suffire à suspendre l’étude de votre dossier.',
       `Le matelas de sécurité (${fmtEur(c.cushion)}) ne sert pas à l’achat. Jamais. C’est votre réserve pour les imprévus de la première année ; si le budget ne tient qu’en y touchant, c’est le prix visé qu’il faut revoir, pas le matelas.`,
       'Aucune offre au-dessus de votre prix plafond, même après un coup de cœur : vous l’avez calculé à froid. Le jour de la visite, l’envie pousse à monter « juste un peu » ; c’est précisément pour ce moment-là que le plafond a été fixé.',
-      'Ne versez jamais d’argent au vendeur ni à l’agence : le dépôt de garantie va chez le notaire (séquestre) ou, dans le neuf, sur un compte spécial à votre nom. Une offre d’achat accompagnée d’un versement est nulle. Si quelqu’un vous le demande, refusez et parlez-en au notaire.',
+      'Ne versez jamais d’argent directement au vendeur : le dépôt de garantie est confié à un tiers, le plus souvent le notaire (séquestre), ou, dans le neuf, versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire). Une agence ne peut le recevoir que si elle dispose d’une garantie financière pour détenir des fonds. Une offre d’achat accompagnée d’un versement est nulle. Si quelqu’un vous demande de l’argent à ce stade, refusez et parlez-en au notaire.',
       'Rien à payer à un courtier avant le versement effectif des fonds prêtés : c’est la loi (article L519-6 du Code monétaire et financier). Un courtier qui réclame un acompte ou des « frais d’ouverture de dossier » avant cette date l’enfreint : refusez, quel que soit le motif avancé.',
       ...(c.useBroker
         ? ['Mode courtier : aucun mandat sans honoraires chiffrés, moment du paiement, durée et exclusivité écrits ; gardez le droit de solliciter vous-même votre banque, et exigez chaque proposition des banques par écrit. Ce qui n’est pas écrit dans le mandat se discute trop tard, une fois le travail fait.']
@@ -1432,7 +1432,7 @@
       id: 'bold-passoire',
       title: 'La passoire thermique décotée + Éco-PTZ',
       pitch: `Un T2 classé F ou G se vend en général moins cher qu’un logement mieux classé, parce que le louer devient interdit : depuis le 1er janvier 2025, un logement classé G ne peut plus faire l’objet d’un nouveau bail, ni d’un renouvellement ou d’une reconduction du bail en cours ; ce sera le cas des logements classés F à partir du 1er janvier 2028. Ces règles ne visent que la location : vous pouvez y habiter. Achetez-le moins cher, puis financez l’isolation, les fenêtres ou le chauffage avec un Éco-PTZ à 0 % (7 000 € pour les seules fenêtres, 15 000 € pour un autre type de travaux, 25 000 € pour deux, 30 000 € pour trois ou plus, jusqu’à 50 000 € pour une rénovation globale ; offres jusqu’au ${fmtDate(ECO_PTZ_OFFER_DEADLINE)}) et, selon vos revenus, les aides MaPrimeRénov’. En zone A, le PTZ ne finance pas l’ancien du marché libre : l’Éco-PTZ est alors le seul prêt à 0 % possible.`,
-      risk: 'Ce calendrier peut changer : fin 2026, un projet de loi sur le logement, encore en discussion au Parlement, prévoit d’assouplir ou de supprimer ces interdictions de louer, ce qui réduirait la décote. Le calcul du DPE a été revu au 1er janvier 2026 et l’est de nouveau au 1er janvier 2027, en faveur du chauffage électrique : un logement chauffé à l’électricité peut gagner une classe, et une étiquette recalculée s’obtient gratuitement sur l’Observatoire DPE de l’Ademe avec le numéro du DPE. Travaux confiés à des artisans RGE et terminés dans les 3 ans ; demandé avec le prêt d’achat, l’Éco-PTZ peut être accordé sur un descriptif des travaux, les devis détaillés étant remis au plus tard au versement. Façade, toiture ou isolation des murs : vote de la copropriété. Bien compter le reste à charge.',
+      risk: 'Ce calendrier peut changer : un projet de loi sur le logement, qui traite aussi de ces règles de location, est toujours en discussion au Parlement (nouvelle lecture prévue à l’Assemblée nationale le 15 décembre 2026, puis au Sénat en janvier 2027 ; situation au 9 décembre 2026). Son contenu final n’est pas connu et rien n’est voté : seules les règles en vigueur comptent pour estimer la décote. Le calcul du DPE a été revu au 1er janvier 2026 et l’est de nouveau au 1er janvier 2027, en faveur du chauffage électrique : un logement chauffé à l’électricité peut gagner une classe, et une étiquette recalculée s’obtient gratuitement sur l’Observatoire DPE de l’Ademe avec le numéro du DPE. Travaux confiés à des artisans RGE et terminés dans les 3 ans ; demandé avec le prêt d’achat, l’Éco-PTZ peut être accordé sur un descriptif des travaux, les devis détaillés étant remis au plus tard au versement. Façade, toiture ou isolation des murs : vote de la copropriété. Bien compter le reste à charge.',
     });
     moves.push({
       id: 'bold-dossier',
@@ -2587,7 +2587,7 @@
             title: 'Rassembler les pièces du dossier bancaire',
             kind: 'must',
             due: addDays(c.start, 7),
-            why: 'Un dossier complet le jour du rendez-vous fait gagner 2 à 3 semaines.',
+            why: 'Un dossier complet le jour du rendez-vous évite des allers-retours qui coûtent souvent plusieurs semaines.',
             details: [
               'Pièces habituelles : pièce d’identité, justificatif de domicile, 2 derniers avis d’imposition, 3 derniers bulletins de salaire (et celui de décembre pour le cumul annuel), contrat de travail ou attestation employeur, 3 derniers relevés de tous vos comptes, relevés d’épargne, tableaux d’amortissement des crédits en cours, puis l’avant-contrat une fois le bien trouvé.',
               'Préparez un seul jeu de pièces : il servira d’abord à l’accord de principe de La Banque Postale, puis, avec l’avant-contrat, aux demandes de prêt chez La Banque Postale, les banques concurrentes et le courtier, et à la demande Action Logement. Envoyer alors le même dossier la même semaine à tous permet de comparer des propositions faites au même moment, sur les mêmes chiffres.',
@@ -2633,7 +2633,7 @@
             ],
             actions: alEligible
               ? [
-                  'Faire le test d’éligibilité sur votre espace Action Logement : employeur, ressources, type de projet (neuf, PSLA et BRS sont couverts, l’ancien a des conditions propres).',
+                  'Faire le test d’éligibilité sur votre espace Action Logement : employeur, ressources, type de projet. Sont financés le neuf (achat ou construction), la location-accession (PSLA), le bail réel solidaire (BRS, neuf ou ancien) et l’achat d’un logement HLM ancien vendu par un bailleur social (vente HLM, DPE de A à E) ; l’ancien acheté à un particulier n’est pas financé.',
                   'Si le test est négatif, décocher « Salarié privé (entreprise ≥ 10 salariés) » dans le profil : vos budgets seront recalculés sans ce prêt.',
                   'Ne pas déposer de demande maintenant : sans avant-contrat, elle ne peut pas être complète.',
                 ]
@@ -2734,7 +2734,7 @@
             title: 'Alertes quotidiennes sur tous les portails',
             kind: 'must',
             due: addDays(c.start, 14),
-            why: 'Les annonces au juste prix partent en 48 heures. Être le premier à appeler vaut une négociation.',
+            why: 'Les annonces au juste prix partent souvent en quelques jours : être parmi les premiers à appeler et à visiter donne plus de chances.',
             details: [
               'Une alerte ne sert que si elle est lue : fixez une heure chaque matin, traitez les nouvelles annonces avant toute autre chose et appelez pour celles qui passent vos critères. Un agent rappelle d’abord l’acheteur qui a déjà son attestation de financement.',
             ],
@@ -2778,7 +2778,7 @@
             due: addDays(c.start, 30),
             why: 'Les meilleurs lots partent avant même la publication en ligne, auprès des inscrits.',
             details: [
-              'TVA à 5,5 % : réservée à la résidence principale d’un ménage sous plafonds de ressources, pour un logement situé dans un quartier prioritaire de la politique de la ville ou dans le périmètre prévu autour, ou vendu en BRS. Le promoteur connaît la situation de son programme : exigez qu’il l’écrive.',
+              'TVA à 5,5 % : réservée à la résidence principale d’un ménage sous plafonds de ressources, pour un logement situé dans un quartier prioritaire de la politique de la ville ou à moins de 300 m de sa limite (500 m pour certains quartiers en rénovation urbaine), ou vendu en BRS. Le promoteur connaît la situation de son programme : exigez qu’il l’écrive.',
               'BRS : vous achetez les droits sur le logement à un prix encadré, l’organisme de foncier solidaire garde le terrain et vous facture une redevance mensuelle. Les ressources sont plafonnées et la revente se fait à un prix encadré, à un ménage lui aussi sous plafonds.',
               ...capsDetails(c.caps, ['brs', 'tva55']),
             ],
@@ -3316,7 +3316,7 @@
             why: 'Une fois acceptée, l’offre fixe vos conditions pour 20 ou 25 ans.',
             details: [
               'Toute différence avec la proposition écrite que vous avez retenue se signale avant l’acceptation : après, il faudra un avenant, souvent payant (La Banque Postale, tarifs 2027 : 1 % du capital restant dû, entre 250 et 500 €).',
-              'Indemnités de remboursement anticipé : la loi les plafonne à 6 mois d’intérêts et à 3 % du capital restant dû (le plus faible des deux s’applique). Elles ne sont pas dues si vous vendez à la suite d’un changement de lieu de travail, d’une cessation forcée d’activité ou d’un décès, de vous ou de votre conjoint. Le contrat peut refuser un remboursement partiel inférieur à 10 % du montant initial, sauf s’il solde le prêt.',
+              'Indemnités de remboursement anticipé : la loi les plafonne à 6 mois d’intérêts sur la somme remboursée, au taux moyen du prêt, et à 3 % du capital restant dû avant le remboursement (le plus faible des deux s’applique). Elles ne sont pas dues si vous vendez à la suite d’un changement de lieu de travail, d’une cessation forcée d’activité ou d’un décès, de vous ou de votre conjoint. Le contrat peut exiger qu’un remboursement partiel dépasse 10 % du montant initial du prêt, sauf s’il solde le prêt.',
             ],
             actions: [
               'TAEG inférieur au taux d’usure du trimestre en cours.',
@@ -3421,7 +3421,7 @@
             routes: ['neuf', 'brs'],
             due: null,
             dueLabel: 'Dans les 90 jours suivant l’achèvement',
-            why: 'Les logements neufs peuvent être exonérés 2 ans (taux fixé par la commune), à condition de déclarer à temps.',
+            why: 'Les logements neufs sont exonérés pendant 2 ans, à condition de déclarer à temps ; la commune peut limiter cette exonération (à 40 % de la base imposable au minimum) et l’intercommunalité peut supprimer celle de sa part.',
             details: [
               'L’exonération de deux ans des constructions neuves dépend de la décision de la commune, qui peut la limiter : renseignez-vous en mairie pour connaître le taux appliqué et budgéter la taxe foncière des années suivantes.',
             ],
@@ -3635,7 +3635,7 @@
       ],
       'contrat-reservation': [
         'Le « contrat de réservation » est l’avant-contrat du neuf et du bail réel solidaire. Le vendeur (promoteur ou organisme) vous réserve un logement précis, et vous vous engagez à l’acheter à la fin des démarches. Le contrat décrit le logement (plans et « notice descriptive », qui liste les matériaux et équipements), le prix, la date de livraison prévue et le montant du dépôt de garantie.',
-        'La loi prévoit plusieurs protections. Le dépôt de garantie est limité (au plus 5 % du prix si la vente définitive est signée dans l’année) et versé sur un compte spécial à votre nom, jamais au promoteur. Il vous est rendu notamment si vous n’obtenez pas les prêts prévus, si le prix augmente trop ou si le logement perd de sa valeur par rapport à ce qui était prévu, dans les conditions détaillées ci-dessous. Et comme dans l’ancien, vous avez 10 jours pour vous rétracter.',
+        'La loi prévoit plusieurs protections. Le dépôt de garantie est limité (au plus 5 % du prix si la vente définitive est signée dans l’année) et versé sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire), jamais au promoteur. Il vous est rendu notamment si vous n’obtenez pas les prêts prévus, si le prix augmente trop ou si le logement perd de sa valeur par rapport à ce qui était prévu, dans les conditions détaillées ci-dessous. Et comme dans l’ancien, vous avez 10 jours pour vous rétracter.',
         'Comprenez bien la façon de payer dans le neuf : vous ne versez pas tout d’un coup, mais par étapes, au fil du chantier (ce sont les « appels de fonds »), dans des limites fixées par la loi. Pendant ce temps, vous payez des « intérêts intercalaires » sur l’argent déjà versé par la banque au promoteur, en plus de votre loyer si vous êtes locataire. Le simulateur « Achat sur plan » vous montre ces montants mois par mois.',
         'Vérifiez enfin que la « garantie financière d’achèvement » est prévue, et demandez quel organisme la délivre : elle assure que l’immeuble sera terminé même si le promoteur rencontre des difficultés financières.',
       ],
@@ -3688,7 +3688,7 @@
         'Si vous découvrez un défaut apparent après la livraison, vous avez encore un mois pour le signaler par lettre recommandée avec avis de réception. Ensuite, des garanties légales prennent le relais : la garantie de parfait achèvement pendant un an, la garantie de bon fonctionnement des équipements pendant deux ans, et la garantie décennale pendant dix ans pour les défauts graves, qui touchent la solidité du bâtiment ou le rendent impropre à l’habitation.',
       ],
       'taxe-fonciere-h1': [
-        'La « taxe foncière » est un impôt local que paie chaque année le propriétaire d’un logement. Pour les constructions neuves, une exonération, totale ou partielle selon la décision de la commune, peut s’appliquer pendant les deux années qui suivent l’achèvement.',
+        'La « taxe foncière » est un impôt local que paie chaque année le propriétaire d’un logement. Pour les constructions neuves, une exonération s’applique pendant les deux années qui suivent l’achèvement, si le logement est déclaré à temps. Elle est totale, sauf si la commune l’a limitée (à 40 % de la base imposable au minimum) ou si l’intercommunalité a supprimé celle de sa part.',
         'Cette exonération n’est pas automatique : il faut déclarer le logement aux impôts dans les 90 jours qui suivent son achèvement. La déclaration se fait en ligne, sur votre espace particulier du site impots.gouv.fr, rubrique « Biens immobiliers ». Pour un appartement acheté sur plan, c’est à vous, en tant que propriétaire, de la faire.',
         'Si vous dépassez le délai, vous perdez tout ou partie de l’exonération. Notez donc la date d’achèvement dès que vous la connaissez, et faites la déclaration sans attendre. Renseignez-vous aussi en mairie sur le taux appliqué, pour prévoir le montant de la taxe des années suivantes dans votre budget.',
       ],
@@ -3789,7 +3789,7 @@
     { term: 'Délai de réflexion', def: 'Les 10 jours qui suivent la réception de l’offre de prêt, pendant lesquels vous ne pouvez pas l’accepter. Vous pouvez la signer au plus tôt le 11e jour : ce délai vous laisse le temps de tout vérifier, et il ne peut pas être raccourci.' },
     { term: 'Délai de rétractation', def: 'Les 10 jours qui suivent la notification de l’avant-contrat, pendant lesquels vous pouvez renoncer à l’achat sans donner de raison et sans pénalité. Ils commencent le lendemain de la première présentation de la lettre recommandée qui vous le notifie, ou de sa remise en main propre.' },
     { term: 'Délégation d’assurance', def: 'Choix d’une assurance emprunteur auprès d’un autre assureur que celui de la banque, souvent moins cher. La banque doit l’accepter si les garanties sont équivalentes à celles qu’elle exige, sans changer le taux du prêt, et motiver tout refus par écrit.' },
-    { term: 'Dépôt de garantie', def: 'Somme versée à la signature de l’avant-contrat pour montrer votre engagement, déduite ensuite du prix. Elle n’est jamais remise au vendeur : elle est confiée à un tiers, le plus souvent le notaire (parfois l’agence immobilière, si elle dispose d’une garantie financière), ou, pour un achat sur plan, versée sur un compte spécial à votre nom. Elle vous est rendue si vous vous rétractez dans les 10 jours ou si une condition suspensive n’est pas remplie.' },
+    { term: 'Dépôt de garantie', def: 'Somme versée à la signature de l’avant-contrat pour montrer votre engagement, déduite ensuite du prix. Elle n’est jamais remise au vendeur : elle est confiée à un tiers, le plus souvent le notaire (parfois l’agence immobilière, si elle dispose d’une garantie financière), ou, pour un achat sur plan, versée sur un compte spécial ouvert à votre nom (à la banque ou chez le notaire). Elle vous est rendue si vous vous rétractez dans les 10 jours ou si une condition suspensive n’est pas remplie.' },
     { term: 'Domiciliation des revenus', def: 'Engagement de faire verser votre salaire sur un compte de la banque qui vous prête. Elle ne peut vous être demandée qu’en échange d’un avantage individualisé écrit dans l’offre, et pour 10 ans au plus.' },
     { term: 'DPE', def: 'Diagnostic de performance énergétique : il classe un logement de A (très économe) à G (très gourmand en énergie) selon sa consommation et ses émissions de gaz à effet de serre. Il donne une idée des factures, pèse sur le prix et conditionne le droit de louer le logement.' },
     { term: 'DVF', def: '« Demandes de valeurs foncières » : base de données publiée par l’État qui recense les prix réellement payés lors des ventes immobilières. Elle permet de comparer un prix affiché à ce qui s’est vraiment vendu à proximité.' },
@@ -3801,7 +3801,7 @@
     { term: 'Garantie financière d’achèvement', def: 'Dans un achat sur plan, garantie donnée par une banque ou un assureur au profit des acheteurs : si le promoteur ne peut plus terminer l’immeuble, elle finance la fin des travaux. L’acte de vente doit la mentionner ; demandez dès la réservation quel organisme la délivre.' },
     { term: 'HCSF', def: 'Haut Conseil de stabilité financière : autorité qui fixe les règles de prudence des banques pour le crédit immobilier, notamment un taux d’endettement de 35 % au plus, assurance comprise, et une durée de 25 ans au plus (jusqu’à 27 ans dans certains cas, notamment pour le neuf).' },
     { term: 'Hypothèque', def: 'Garantie qui donne à la banque un droit sur le logement : si le prêt n’est plus remboursé, elle peut le faire vendre pour se rembourser. Elle est prise par acte notarié, et sa levée avant la fin du prêt, par exemple lors d’une revente, a un coût.' },
-    { term: 'Indemnités de remboursement anticipé', def: 'Somme que la banque peut vous demander si vous remboursez votre prêt plus tôt que prévu, par exemple en revendant. La loi les plafonne à 6 mois d’intérêts et à 3 % du capital restant dû (le plus faible des deux s’applique), et leur suppression en cas de revente peut se négocier.' },
+    { term: 'Indemnités de remboursement anticipé', def: 'Somme que la banque peut vous demander si vous remboursez votre prêt plus tôt que prévu, par exemple en revendant. La loi les plafonne à 6 mois d’intérêts sur la somme remboursée et à 3 % du capital restant dû (le plus faible des deux s’applique), et leur suppression en cas de revente peut se négocier.' },
     { term: 'Intérêts intercalaires', def: 'Dans un achat sur plan, intérêts payés pendant le chantier sur les sommes déjà versées par la banque au promoteur, avant le début du remboursement. Ils s’ajoutent à votre loyer tant que vous êtes locataire.' },
     { term: 'Loi Carrez', def: 'Règle qui impose d’indiquer la surface privative d’un lot de copropriété dans l’avant-contrat et l’acte. Si la surface réelle est inférieure de plus de 5 % à celle indiquée, l’acheteur peut obtenir une baisse de prix proportionnelle, en agissant dans l’année qui suit l’acte.' },
     { term: 'Loi Lemoine', def: 'Loi de 2022 qui permet de changer d’assurance emprunteur à tout moment, et qui supprime le questionnaire de santé quand votre part assurée ne dépasse pas 200 000 € et que le prêt se termine avant vos 60 ans.' },
@@ -3819,7 +3819,7 @@
     { term: 'Plan de financement', def: 'Tableau qui montre d’où vient l’argent de l’achat (apport, prêt principal, PTZ, prêt Action Logement) et à quoi il sert (prix, frais de notaire, garantie, frais de dossier). Les deux colonnes doivent avoir le même total.' },
     { term: 'Prêt Action Logement', def: 'Prêt à taux réduit accordé par Action Logement à des salariés d’entreprises du secteur privé, sous conditions, pour l’achat de leur résidence principale. Il s’ajoute au prêt bancaire et en remplace la partie la plus chère.' },
     { term: 'Primo-accédant', def: 'Personne qui n’a pas été propriétaire de sa résidence principale au cours des deux dernières années. C’est une condition de plusieurs aides, dont le prêt à taux zéro.' },
-    { term: 'Promesse unilatérale de vente', def: 'Avant-contrat par lequel le vendeur s’engage à vous vendre pendant un délai, tandis que vous gardez le choix d’acheter ou non (on dit « lever l’option »). Une indemnité d’immobilisation, souvent fixée autour de 10 % du prix, est alors prévue.' },
+    { term: 'Promesse unilatérale de vente', def: 'Avant-contrat par lequel le vendeur s’engage à vous vendre pendant un délai, tandis que vous gardez le choix d’acheter ou non (on dit « lever l’option »). Une indemnité d’immobilisation est souvent prévue, en pratique entre 5 et 10 % du prix, versée au notaire (séquestre) et non au vendeur ; elle est obligatoire, d’au moins 5 % du prix, si la promesse dure plus de 18 mois.' },
     { term: 'PTZ', def: 'Prêt à taux zéro : prêt sans intérêts, aidé par l’État, réservé aux primo-accédants sous plafonds de ressources, pour l’achat de leur résidence principale. Il est distribué par les banques qui ont signé une convention avec l’État, et son montant dépend du prix, de la zone, du foyer et des revenus.' },
     { term: 'Quotité', def: 'Part du prêt couverte par l’assurance emprunteur pour chaque emprunteur. Sans co-emprunteur, elle est de 100 % ; à deux, elle se répartit, par exemple 50 % chacun, ou 100 % chacun pour une protection maximale.' },
     { term: 'Réserves', def: 'Défauts notés par écrit sur le procès-verbal le jour de la livraison d’un logement neuf. Chaque réserve oblige le promoteur à réparer. Vous avez encore un mois après la livraison pour signaler par lettre recommandée les défauts apparents oubliés.' },
@@ -3984,7 +3984,7 @@ ${esc(l.body)}</textarea>
     'bank-accord-guarantee-fees': 'Tous les prêts garantis compris (prêt principal et PTZ) : commission de caution et participation au fonds mutuel de garantie pour Crédit Logement, ou frais d’hypothèque. Remplacera l’estimation des barèmes dans tous vos calculs (jusqu’à l’offre de prêt de votre banque de référence).',
     'loan-offer-guarantee-fees': 'Le total des frais de garantie écrit dans l’offre, payé à la signature. Si l’offre vient de votre banque de référence, remplacera l’estimation des barèmes dans tous vos calculs.',
     'bank-aligned-rate': 'Remplacera dans l’onglet Crédit : Taux nominal LBP (jusqu’à l’offre de prêt de votre banque de référence).',
-    'delegation-rate': 'Remplacera dans l’onglet Crédit : Délégation Loi Lemoine ; et Assurance groupe CNP, une fois la délégation acceptée par écrit.',
+    'delegation-rate': 'Remplacera dans l’onglet Crédit : Délégation d’assurance ; et Assurance groupe CNP, une fois la délégation acceptée par écrit.',
     'al-granted-amount': 'Remplacera dans vos budgets neuf et BRS l’estimation du prêt Action Logement.',
   };
 

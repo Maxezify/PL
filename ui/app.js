@@ -1013,6 +1013,7 @@
     const scrollY = window.scrollY;
     rootEl.innerHTML = window.MaxenceBanks.renderBanksHtml(state.banks, {
       envelopes: state.data ? state.data.envelopes : [],
+      baremes: state.data ? state.data.baremes : null,
       detailsState: state.banksDetails,
       brokerGuideHtml: brokerGuideHtml('banks'),
       ...brokerTemplateOpts(),
@@ -1349,16 +1350,18 @@
         const reasonLine = reason ? `<div class="env-bank-note env-reason">${esc(reason)}</div>` : '';
         const ptzTxt = Number(env.ptz_amount) > 0
           ? `${fmtEur(env.ptz_amount)} (T${env.ptz_tranche})`
-          : '0 €';
+          : fmtEur(0);
+        // Une valeur ne se coupe jamais en deux : la ligne ne peut passer qu'entre deux valeurs
+        const mv = (html) => `<span class="metric-value">${html}</span>`;
         const creditMonthly = Number(env.monthly_loan_payment) + Number(env.estimated_brs_fee || 0);
         const ownerCharges = Number(env.estimated_owner_charges_monthly || 0);
         const totalMonthly = Number(env.total_monthly_owner_cost || (creditMonthly + ownerCharges));
         const saut = Number(env.saut_de_charge || 0);
-        const sautStr = `${saut >= 0 ? '+' : ''}${Math.round(saut)} €/m vs loc.`;
+        const sautStr = `${saut >= 0 ? '+' : ''}${fmtEur(saut)}/mois par rapport à votre loyer`;
         const bankMax = Number(env.bank_max_purchase_price || env.max_purchase_price);
         const bankNote = bankMax > Number(env.max_purchase_price) + 1000
-          ? `<div class="env-bank-note">Plafond banque HCSF brut : ${fmtEur(bankMax)} · ajusté après ${fmtEur(ownerCharges)}/m de charges proprio</div>`
-          : `<div class="env-bank-note">Dont ${fmtEur(ownerCharges)}/m de charges proprio · ${esc(sautStr)}</div>`;
+          ? `<div class="env-bank-note">Plafond banque HCSF brut : ${fmtEur(bankMax)} · ajusté après ${fmtEur(ownerCharges)}/mois de charges de propriétaire</div>`
+          : `<div class="env-bank-note">Dont ${fmtEur(ownerCharges)}/mois de charges de propriétaire · ${esc(sautStr)}</div>`;
         const brokerNote = Number(env.broker_fees) > 0
           ? `<div class="env-bank-note env-broker-note">Mode courtier : ${fmtEur(env.broker_fees)} d’honoraires${d.profile.broker_fees_negotiated ? ' (mandat)' : ' (estimation)'} inclus dans le budget et le TAEG</div>`
           : '';
@@ -1376,10 +1379,10 @@
             ${bankNote}
             ${brokerNote}
             <div class="env-metrics">
-              <div class="env-metric"><span>Crédit / Total proprio</span><strong>${fmtEur(creditMonthly)} · ${fmtEur(totalMonthly)}/m</strong></div>
-              <div class="env-metric"><span>HCSF / Effort réel</span><strong>${fmtPct(env.debt_ratio_pct)} · ${fmtPct(env.total_effort_ratio_pct)}</strong></div>
-              <div class="env-metric"><span>Reste à vivre réel</span><strong>${fmtEur(env.reste_a_vivre)}/m</strong></div>
-              <div class="env-metric"><span>Notaire / PTZ</span><strong>${fmtEur(env.notary_fees)} · ${ptzTxt}</strong></div>
+              <div class="env-metric"><span>Crédit / Total proprio</span><strong>${mv(fmtEur(creditMonthly))} · ${mv(`${fmtEur(totalMonthly)}/mois`)}</strong></div>
+              <div class="env-metric"><span>HCSF / Effort réel</span><strong>${mv(fmtPct(env.debt_ratio_pct))} · ${mv(fmtPct(env.total_effort_ratio_pct))}</strong></div>
+              <div class="env-metric"><span>Reste à vivre réel</span><strong>${mv(`${fmtEur(env.reste_a_vivre)}/mois`)}</strong></div>
+              <div class="env-metric"><span>Notaire / PTZ</span><strong>${mv(fmtEur(env.notary_fees))} · ${mv(ptzTxt)}</strong></div>
             </div>
           </article>
         `;
@@ -1441,7 +1444,7 @@
             ? `${l.geo.walk_minutes.toFixed(0)} min → ${l.geo.nearest_station_name || 'Gare'}`
             : 'Adresse à confirmer';
           const monthly = l.financing
-            ? `${fmtEur(Number(l.financing.monthly_credit_with_insurance) + Number(l.financing.monthly_brs_fee || 0))}/m`
+            ? `${fmtEur(Number(l.financing.monthly_credit_with_insurance) + Number(l.financing.monthly_brs_fee || 0))}/mois`
             : '—';
           return `
             <div class="ranked-row" data-open-listing="${esc(l.id)}" role="button" tabindex="0">
@@ -2315,7 +2318,7 @@
     if (affordable.length >= 6) return affordable.slice(0, 6);
     const seen = new Set(affordable.map((o) => o.station.id));
     const rest = allOps.filter((o) => !seen.has(o.station.id));
-    // TVA 5,5 % et BRS : compléter d'abord avec les gares où ces programmes sont repérés (secteurs ANRU / QPV)
+    // TVA 5,5 % et BRS : compléter d’abord avec les gares où ces programmes sont repérés (quartiers prioritaires)
     if (state.searchMode === 'neuf_tva55' || state.searchMode === 'neuf_brs') {
       rest.sort((a, b) => Number(b.station.has_anru_tva55_or_brs) - Number(a.station.has_anru_tva55_or_brs));
     }
@@ -3477,8 +3480,8 @@
       <div class="stat-grid-4">
         <div class="stat-box"><span>Accès transport</span><strong>${esc(walkText)}</strong></div>
         <div class="stat-box"><span>Positionnement DVF</span><strong>${esc(dvfText)}</strong></div>
-        <div class="stat-box"><span>Mensualité crédit LBP${Number(plan?.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${plan ? fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0)) + '/m' : '—'}</strong></div>
-        <div class="stat-box"><span>Coût mensuel global</span><strong>${plan ? fmtEur(plan.total_monthly_housing_cost) + '/m' : '—'}</strong></div>
+        <div class="stat-box"><span>Mensualité crédit LBP${Number(plan?.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${plan ? fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0)) + '/mois' : '—'}</strong></div>
+        <div class="stat-box"><span>Coût mensuel global</span><strong>${plan ? fmtEur(plan.total_monthly_housing_cost) + '/mois' : '—'}</strong></div>
       </div>
 
       <div class="score-bars">
@@ -3504,14 +3507,14 @@
           ? `<div class="detail-section">
                <h3>Plan de financement La Banque Postale &amp; Budget propriétaire réel</h3>
                <div class="stat-grid-4">
-                 <div class="stat-box"><span>Crédit + assurance${Number(plan.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0))}/m</strong></div>
-                 <div class="stat-box"><span>Charges propriétaire</span><strong>${fmtEur(plan.total_owner_charges_monthly)}/m</strong></div>
-                 <div class="stat-box"><span>Total logement réel</span><strong>${fmtEur(plan.total_monthly_housing_cost)}/m</strong></div>
+                 <div class="stat-box"><span>Crédit + assurance${Number(plan.monthly_brs_fee) > 0 ? ' + BRS' : ''}</span><strong>${fmtEur(Number(plan.monthly_credit_with_insurance) + Number(plan.monthly_brs_fee || 0))}/mois</strong></div>
+                 <div class="stat-box"><span>Charges propriétaire</span><strong>${fmtEur(plan.total_owner_charges_monthly)}/mois</strong></div>
+                 <div class="stat-box"><span>Total logement réel</span><strong>${fmtEur(plan.total_monthly_housing_cost)}/mois</strong></div>
                  <div class="stat-box"><span>HCSF / Effort réel</span><strong>${fmtPct(plan.debt_ratio_pct)} / ${fmtPct(plan.total_effort_ratio_pct)} ${plan.financeable ? '✓' : '⚠'}</strong></div>
                  <div class="stat-box"><span>Frais notaire</span><strong>${fmtEur(plan.notary_fees)}</strong></div>
                  <div class="stat-box"><span>Total emprunté</span><strong>${fmtEur(plan.total_borrowed)}</strong></div>
-                 <div class="stat-box"><span>Reste à vivre réel</span><strong>${fmtEur(plan.reste_a_vivre)}/m</strong></div>
-                 <div class="stat-box"><span>Saut réel vs locataire</span><strong>${Number(plan.saut_de_charge) >= 0 ? '+' : ''}${fmtEur(plan.saut_de_charge)}/m</strong></div>
+                 <div class="stat-box"><span>Reste à vivre réel</span><strong>${fmtEur(plan.reste_a_vivre)}/mois</strong></div>
+                 <div class="stat-box"><span>Saut réel vs locataire</span><strong>${Number(plan.saut_de_charge) >= 0 ? '+' : ''}${fmtEur(plan.saut_de_charge)}/mois</strong></div>
                </div>
                <p style="font-size:12px;color:var(--ink-secondary);margin:6px 0 0;">
                  Détail charges proprio/mois : ${
@@ -3540,7 +3543,7 @@
                    Number(plan.principal_taeg_pct) > 0 && Math.abs(Number(plan.principal_taeg_pct) - Number(plan.taeg_pct)) >= 0.05
                      ? ` (Prêt LBP seul : <strong>${fmtPct(plan.principal_taeg_pct, 2)}</strong>)`
                      : ''
-                 } · Économie délégation Loi Lemoine : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
+                 } · Économie en délégation d’assurance : <strong>${fmtEur(plan.delegation_total_savings)}</strong> (${fmtEur(plan.delegation_monthly_savings)}/mois).
                </p>
                ${
                  plan.warnings && plan.warnings.length
@@ -3579,7 +3582,7 @@
             <select name="property_type">
               <option value="ancien" ${l.property_type === 'ancien' ? 'selected' : ''}>Ancien (DMTO primo 5,81 %)</option>
               <option value="neuf_vefa" ${l.property_type === 'neuf_vefa' ? 'selected' : ''}>Neuf VEFA (+ PTZ 0 %)</option>
-              <option value="neuf_tva55" ${l.property_type === 'neuf_tva55' ? 'selected' : ''}>Neuf TVA 5,5 % (ANRU/GPE)</option>
+              <option value="neuf_tva55" ${l.property_type === 'neuf_tva55' ? 'selected' : ''}>Neuf TVA 5,5 % (quartier prioritaire)</option>
               <option value="neuf_brs" ${l.property_type === 'neuf_brs' ? 'selected' : ''}>Bail Réel Solidaire (BRS)</option>
             </select>
           </label>
@@ -3839,13 +3842,13 @@
         Coût locataire actuel : <strong>${fmtEur(tenantTotal)}/mois</strong>.
       </div>
       <div style="margin-top:3px;color:var(--ink-secondary);">
-        Plafond bancaire HCSF (${fmtPct(hcsfRatio * 100, 0)}${existingDebt > 0 ? ` hors ${fmtEur(existingDebt)}/m crédits` : ''}) : <strong>${fmtEur(hcsfNet)}/m</strong> →
+        Plafond bancaire HCSF (${fmtPct(hcsfRatio * 100, 0)}${existingDebt > 0 ? ` hors ${fmtEur(existingDebt)}/mois de crédits` : ''}) : <strong>${fmtEur(hcsfNet)}/mois</strong> →
         ${
           customBudget > 0
-            ? `Avec votre plafond tout compris de <strong>${fmtEur(customBudget)}/m</strong>, votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong>.`
+            ? `Avec votre plafond tout compris de <strong>${fmtEur(customBudget)}/mois</strong>, votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/mois</strong>.`
             : includeCap
-              ? `En mode prudent (${fmtPct(hcsfRatio * 100, 0)} tout compris), votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/m</strong> afin d'absorber vos ${fmtEur(ancienCharges)}/m de charges propriétaire.`
-              : `Mode bancaire HCSF pur : crédit jusqu'à <strong>${fmtEur(hcsfNet)}/m</strong>, soit <strong>${fmtEur(hcsfNet + ancienCharges)}/m</strong> tout compris en Ancien.`
+              ? `En mode prudent (${fmtPct(hcsfRatio * 100, 0)} tout compris), votre mensualité crédit max en Ancien est calibrée à <strong>${fmtEur(maxCreditAncien)}/mois</strong> afin d'absorber vos ${fmtEur(ancienCharges)}/mois de charges propriétaire.`
+              : `Mode bancaire HCSF pur : crédit jusqu'à <strong>${fmtEur(hcsfNet)}/mois</strong>, soit <strong>${fmtEur(hcsfNet + ancienCharges)}/mois</strong> tout compris en Ancien.`
         }
       </div>
     `;
@@ -4232,11 +4235,11 @@
     const b = d.baremes || {};
     const alHint = $('#al-loan-hint');
     if (alHint && b.action_logement_max_eur != null) {
-      alHint.textContent = `Ouvre le droit au Prêt Accession Action Logement : jusqu'à ${fmtEur(b.action_logement_max_eur)} à ${fmtNum(b.action_logement_rate_pct, 2)}\u00a0% (hors assurance) dans le neuf, sous plafond de ressources (tableau ci-dessous)`;
+      alHint.textContent = `Ouvre le droit au Prêt Accession Action Logement : jusqu'à ${fmtEur(b.action_logement_max_eur)} à ${fmtNum(b.action_logement_rate_pct, 2)}\u00a0% (hors assurance) pour le neuf, un PSLA, un BRS ou une vente HLM, sous plafond de ressources (tableau ci-dessous)`;
     }
     const primoHint = $('#primo-hint');
     if (primoHint && b.dmto_ancien_primo_pct != null && b.dmto_ancien_standard_pct != null) {
-      primoHint.textContent = `Dans l'ancien, droits de mutation à ${fmtPct(b.dmto_ancien_primo_pct, 2)} au lieu de ${fmtPct(b.dmto_ancien_standard_pct, 2)} ; ouvre aussi l'accès au PTZ dans le neuf`;
+      primoHint.textContent = `Dans l'ancien, droits de mutation à ${fmtPct(b.dmto_ancien_primo_pct, 2)} au lieu de ${fmtPct(b.dmto_ancien_standard_pct, 2)} ; ouvre aussi l'accès au PTZ dans le neuf. Action Logement demande plus : un premier achat de résidence principale, ou aucune propriété au cours des 10 dernières années`;
     }
   }
 

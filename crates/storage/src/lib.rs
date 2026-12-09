@@ -346,6 +346,16 @@ impl Storage {
         self.set_kv("baremes_last_sync_at", &iso_ts.to_string())
     }
 
+    /// Version de l'application qui a calculé pour la dernière fois les annonces enregistrées
+    /// (plan de financement, score, notes des gares). `None` : jamais recalculées depuis la v0.11.3.
+    pub fn get_listings_evaluated_version(&self) -> Result<Option<String>> {
+        self.get_kv("listings_evaluated_version")
+    }
+
+    pub fn set_listings_evaluated_version(&self, version: &str) -> Result<()> {
+        self.set_kv("listings_evaluated_version", &version.to_string())
+    }
+
     pub fn get_weights(&self) -> Result<ScoringWeights> {
         Ok(self.get_kv("weights")?.unwrap_or_default())
     }
@@ -575,11 +585,15 @@ impl Storage {
         let mut stmt =
             conn.prepare_cached("SELECT payload_json FROM checklist ORDER BY sort_order ASC")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let defaults = default_lbp_checklist();
         let mut out = Vec::new();
         for r in rows {
             let s = r?;
             match serde_json::from_str::<ChecklistItem>(&s) {
-                Ok(item) => out.push(item),
+                Ok(mut item) => {
+                    upgrade_superseded_checklist_text(&mut item, &defaults);
+                    out.push(item)
+                }
                 Err(err) => eprintln!("[storage] Élément checklist JSON invalide ignoré : {}", err),
             }
         }
@@ -810,6 +824,59 @@ impl Storage {
     }
 }
 
+const CHECKLIST_PRIMO_PROOF_DETAILS: &str = "Bail d'habitation et quittances de loyer, ou attestation d'hébergement : demandés pour le PTZ. Les droits de mutation sans la hausse de 2025 (environ 5,81 % au total dans l'ancien) supposent la même condition : ne pas avoir été propriétaire de sa résidence principale au cours des 2 dernières années.";
+const CHECKLIST_COMPROMIS_DETAILS: &str = "Vérifiez le délai de la condition suspensive de prêt : 1 mois au minimum légal, 60 jours conseillés pour avoir le temps d'obtenir l'offre. Pour un achat sur plan, le dépôt de réservation vous est rendu si le prêt n'est pas obtenu (art. R261-31 du Code de la construction).";
+const CHECKLIST_DPE_DETAILS: &str = "Dans l'ancien, le dossier de diagnostic technique (DPE compris) est annexé au compromis. L'application recoupe l'annonce avec la base publique des DPE de l'Ademe quand elle le peut : vérifiez le numéro du DPE sur l'Observatoire DPE de l'Ademe.";
+
+/// Textes de la liste des pièces livrés jusqu'à la v0.11.2 puis corrigés : (id, champ, ancien texte). Un élément
+/// enregistré qui porte encore l'ancien texte prend le nouveau ; un texte modifié par l'utilisateur ne bouge pas.
+const SUPERSEDED_CHECKLIST_TEXTS: &[(&str, ChecklistField, &str)] = &[
+    (
+        "primo-proof",
+        ChecklistField::Details,
+        "Bail d'habitation + quittances de loyer (ou attestation d'hébergement) requis pour le PTZ et les DMTO primo 5,81 %.",
+    ),
+    (
+        "compromis",
+        ChecklistField::Details,
+        "Vérifiez que la clause suspensive de prêt prévoit bien 45 à 60 jours.",
+    ),
+    (
+        "dpe-doc",
+        ChecklistField::Details,
+        "Requis par LBP (et vérifié automatiquement dans Maxence-Immo via l'ADEME).",
+    ),
+    (
+        "insurance-quote",
+        ChecklistField::Label,
+        "Devis de délégation d'assurance emprunteur (Loi Lemoine)",
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum ChecklistField {
+    Label,
+    Details,
+}
+
+/// Remplace dans `item` un texte livré puis corrigé (voir `SUPERSEDED_CHECKLIST_TEXTS`) par le texte actuel.
+/// Coche et note sont conservées.
+fn upgrade_superseded_checklist_text(item: &mut ChecklistItem, defaults: &[ChecklistItem]) {
+    for (id, field, old) in SUPERSEDED_CHECKLIST_TEXTS {
+        if item.id != *id {
+            continue;
+        }
+        let Some(fresh) = defaults.iter().find(|d| d.id == *id) else {
+            continue;
+        };
+        match field {
+            ChecklistField::Label if item.label == *old => item.label = fresh.label.clone(),
+            ChecklistField::Details if item.details == *old => item.details = fresh.details.clone(),
+            _ => {}
+        }
+    }
+}
+
 pub fn default_lbp_checklist() -> Vec<ChecklistItem> {
     vec![
         ChecklistItem {
@@ -879,7 +946,7 @@ pub fn default_lbp_checklist() -> Vec<ChecklistItem> {
             id: "primo-proof".into(),
             category: "Primo-accédant".into(),
             label: "Justificatifs de non-propriété sur les 2 dernières années".into(),
-            details: "Bail d'habitation + quittances de loyer (ou attestation d'hébergement) requis pour le PTZ et les DMTO primo 5,81 %.".into(),
+            details: CHECKLIST_PRIMO_PROOF_DETAILS.into(),
             stage: "Dès compromis".into(),
             completed: false,
             note: String::new(),
@@ -888,7 +955,7 @@ pub fn default_lbp_checklist() -> Vec<ChecklistItem> {
             id: "compromis".into(),
             category: "Bien".into(),
             label: "Compromis de vente ou contrat de réservation VEFA signé".into(),
-            details: "Vérifiez que la clause suspensive de prêt prévoit bien 45 à 60 jours.".into(),
+            details: CHECKLIST_COMPROMIS_DETAILS.into(),
             stage: "Dès compromis".into(),
             completed: false,
             note: String::new(),
@@ -897,7 +964,7 @@ pub fn default_lbp_checklist() -> Vec<ChecklistItem> {
             id: "dpe-doc".into(),
             category: "Bien".into(),
             label: "Diagnostic DPE officiel & diagnostics techniques".into(),
-            details: "Requis par LBP (et vérifié automatiquement dans Maxence-Immo via l'ADEME).".into(),
+            details: CHECKLIST_DPE_DETAILS.into(),
             stage: "Dès compromis".into(),
             completed: false,
             note: String::new(),
@@ -905,7 +972,7 @@ pub fn default_lbp_checklist() -> Vec<ChecklistItem> {
         ChecklistItem {
             id: "insurance-quote".into(),
             category: "Optimisation".into(),
-            label: "Devis de délégation d'assurance emprunteur (Loi Lemoine)".into(),
+            label: "Devis de délégation d'assurance emprunteur".into(),
             details: "Comparez le contrat groupe CNP Assurances avec 1–2 devis externes à garanties équivalentes.".into(),
             stage: "Dès compromis".into(),
             completed: false,
@@ -995,6 +1062,68 @@ mod tests {
         assert_eq!(restored_profile.monthly_net_before_tax, dec!(3850));
         let cl = store2.list_checklist().unwrap();
         assert!(cl.iter().find(|i| i.id == "payslips").unwrap().completed);
+    }
+
+    /// Liste des pièces : les textes livrés jusqu'à la v0.11.2 et corrigés depuis sont remplacés à la lecture,
+    /// sans toucher aux cases cochées ni aux notes ; un texte modifié par l'utilisateur ne bouge pas.
+    #[test]
+    fn superseded_checklist_texts_are_replaced_but_ticks_notes_and_custom_texts_kept() {
+        let store = Storage::open_in_memory().unwrap();
+        let defaults = default_lbp_checklist();
+        let old = [
+            ("primo-proof", "details", "Bail d'habitation + quittances de loyer (ou attestation d'hébergement) requis pour le PTZ et les DMTO primo 5,81 %."),
+            ("compromis", "details", "Vérifiez que la clause suspensive de prêt prévoit bien 45 à 60 jours."),
+            ("dpe-doc", "details", "Requis par LBP (et vérifié automatiquement dans Maxence-Immo via l'ADEME)."),
+            ("insurance-quote", "label", "Devis de délégation d'assurance emprunteur (Loi Lemoine)"),
+        ];
+        for (idx, item) in defaults.iter().enumerate() {
+            let mut stored = item.clone();
+            for (id, field, text) in old {
+                if stored.id == id {
+                    match field {
+                        "label" => stored.label = text.to_string(),
+                        _ => stored.details = text.to_string(),
+                    }
+                    stored.completed = true;
+                    stored.note = format!("note {id}");
+                }
+            }
+            store.upsert_checklist_item(&stored, idx as i64).unwrap();
+        }
+        let listed = store.list_checklist().unwrap();
+        for (id, _, text) in old {
+            let item = listed.iter().find(|i| i.id == id).unwrap();
+            let fresh = defaults.iter().find(|i| i.id == id).unwrap();
+            assert_ne!(item.label, text, "{id}");
+            assert_ne!(item.details, text, "{id}");
+            assert_eq!(item.label, fresh.label, "{id}");
+            assert_eq!(item.details, fresh.details, "{id}");
+            assert!(item.completed, "{id} : case cochée conservée");
+            assert_eq!(item.note, format!("note {id}"), "{id} : note conservée");
+        }
+        let all = format!("{:?}", listed);
+        for banned in [
+            "requis pour le PTZ et les DMTO",
+            "Requis par LBP",
+            "vérifié automatiquement",
+            "Loi Lemoine",
+        ] {
+            assert!(!all.contains(banned), "{banned}");
+        }
+
+        // Un texte réécrit par l'utilisateur reste le sien
+        let mut custom = defaults
+            .iter()
+            .find(|i| i.id == "compromis")
+            .unwrap()
+            .clone();
+        custom.details = "Mon notaire demande 50 jours.".into();
+        store.upsert_checklist_item(&custom, 8).unwrap();
+        let listed = store.list_checklist().unwrap();
+        assert_eq!(
+            listed.iter().find(|i| i.id == "compromis").unwrap().details,
+            "Mon notaire demande 50 jours."
+        );
     }
 
     #[test]

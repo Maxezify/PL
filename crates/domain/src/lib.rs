@@ -138,7 +138,7 @@ pub struct BorrowerProfile {
     pub lbp_nominal_rate_pct: Decimal,
     /// Taux annuel d'assurance emprunteur (groupe CNP LBP par défaut ~0.34%, ou délégation ~0.12%).
     pub insurance_rate_pct: Decimal,
-    /// Taux annuel de délégation d'assurance pour la comparaison Loi Lemoine.
+    /// Taux annuel d'une assurance déléguée (autre assureur que celui de la banque, art. L313-30 du Code de la consommation).
     pub delegation_insurance_rate_pct: Decimal,
     /// Frais de dossier La Banque Postale négociés ou écrits dans l'offre (€), utilisés seulement si
     /// `lbp_dossier_fees_negotiated` ; sinon la grille officielle s'applique (barèmes : 1 %, 500 € minimum).
@@ -654,6 +654,24 @@ impl Baremes2026 {
             current.action_logement_rfr_cap_extra,
             &[dec!(14039)],
         );
+        // v0.11.3 : taux de marché d'octobre 2026 remplacés par ceux de novembre (Observatoire Crédit Logement/CSA).
+        // Les trois champs ne bougent qu'ensemble, et seulement s'ils sont tous restés ceux livrés jusqu'à la v0.11.2.
+        const OCTOBER_2026_SOURCE: &str =
+            "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)";
+        if self.market_rate_20y_pct == dec!(3.54)
+            && self.market_rate_25y_pct == dec!(3.57)
+            && self.market_rate_source == OCTOBER_2026_SOURCE
+            && self.market_rate_source != current.market_rate_source
+        {
+            self.market_rate_20y_pct = current.market_rate_20y_pct;
+            self.market_rate_25y_pct = current.market_rate_25y_pct;
+            self.market_rate_source = current.market_rate_source.clone();
+            upgraded.extend([
+                "market_rate_20y_pct",
+                "market_rate_25y_pct",
+                "market_rate_source",
+            ]);
+        }
         upgraded
     }
 
@@ -1051,10 +1069,10 @@ impl Default for Baremes2026 {
             hypotheque_fixed_eur: dec!(450),
             hypotheque_ancien_rate_pct: dec!(0.95),
             hypotheque_neuf_rate_pct: dec!(1.55),
-            market_rate_20y_pct: dec!(3.54),
-            market_rate_25y_pct: dec!(3.57),
+            market_rate_20y_pct: dec!(3.69),
+            market_rate_25y_pct: dec!(3.72),
             market_rate_source:
-                "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)"
+                "Observatoire Crédit Logement/CSA, novembre 2026 (prêts accordés, hors assurance)"
                     .to_string(),
             lbp_dossier_fee_pct: dec!(1.00),
             lbp_dossier_fee_min_eur: dec!(500),
@@ -1196,7 +1214,7 @@ pub struct FinancingEnvelope {
     pub usury_ok: bool,
     /// Coût total du crédit (intérêts + assurance + frais).
     pub total_credit_cost: Decimal,
-    /// Économie estimée en passant en délégation d'assurance (Loi Lemoine).
+    /// Économie estimée en passant en délégation d'assurance (art. L313-30 du Code de la consommation).
     pub delegation_total_savings: Decimal,
     pub loan_lines: Vec<LoanLineSummary>,
     pub steps: Vec<PaymentStep>,
@@ -3085,6 +3103,60 @@ mod tests {
         assert!(Baremes2026::default()
             .upgrade_superseded_defaults()
             .is_empty());
+    }
+
+    /// Taux de marché : la valeur d'octobre 2026 livrée jusqu'à la v0.11.2 est remplacée par celle de novembre,
+    /// mais seulement si les trois champs (20 ans, 25 ans, source) sont restés ceux d'origine : un taux saisi à la
+    /// main garde sa source, et une source réécrite à la main garde ses taux.
+    #[test]
+    fn market_rates_of_october_are_upgraded_to_november_only_when_untouched() {
+        let current = Baremes2026::default();
+        assert_eq!(current.market_rate_20y_pct, dec!(3.69));
+        assert_eq!(current.market_rate_25y_pct, dec!(3.72));
+        // L'Observatoire mesure les prêts bancaires accordés (pas les prêts signés), hors assurance
+        assert_eq!(
+            current.market_rate_source,
+            "Observatoire Crédit Logement/CSA, novembre 2026 (prêts accordés, hors assurance)"
+        );
+
+        let october = |b: &mut Baremes2026| {
+            b.market_rate_20y_pct = dec!(3.54);
+            b.market_rate_25y_pct = dec!(3.57);
+            b.market_rate_source =
+                "Observatoire Crédit Logement/CSA, octobre 2026 (prêts signés, hors assurance)"
+                    .into();
+        };
+        let mut stored = Baremes2026::default();
+        october(&mut stored);
+        let upgraded = stored.upgrade_superseded_defaults();
+        assert_eq!(
+            upgraded,
+            vec![
+                "market_rate_20y_pct",
+                "market_rate_25y_pct",
+                "market_rate_source"
+            ]
+        );
+        assert_eq!(stored.market_rate_20y_pct, current.market_rate_20y_pct);
+        assert_eq!(stored.market_rate_25y_pct, current.market_rate_25y_pct);
+        assert_eq!(stored.market_rate_source, current.market_rate_source);
+        assert!(stored.upgrade_superseded_defaults().is_empty());
+
+        // Un taux saisi à la main : rien ne bouge, pas même la source
+        let mut manual = Baremes2026::default();
+        october(&mut manual);
+        manual.market_rate_25y_pct = dec!(3.60);
+        assert!(manual.upgrade_superseded_defaults().is_empty());
+        assert_eq!(manual.market_rate_20y_pct, dec!(3.54));
+        assert_eq!(manual.market_rate_25y_pct, dec!(3.60));
+        assert!(manual.market_rate_source.contains("octobre 2026"));
+
+        // Une source réécrite à la main : les taux non plus
+        let mut sourced = Baremes2026::default();
+        october(&mut sourced);
+        sourced.market_rate_source = "Mon courtier, décembre 2026".into();
+        assert!(sourced.upgrade_superseded_defaults().is_empty());
+        assert_eq!(sourced.market_rate_20y_pct, dec!(3.54));
     }
 
     #[test]

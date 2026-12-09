@@ -322,6 +322,19 @@ impl AppState {
         self.invalidate_calc_cache();
         Ok(())
     }
+
+    /// Au premier démarrage d'une nouvelle version, recalcule une fois toutes les annonces enregistrées (plan de
+    /// financement, avertissements, score) : une règle ou un texte corrigés dans le moteur s'appliquent aussi aux
+    /// annonces déjà notées, sans attendre que l'utilisateur modifie son profil. Renvoie `true` si le calcul a eu lieu.
+    pub fn recalculate_listings_after_upgrade(&self) -> Result<bool> {
+        let current = env!("CARGO_PKG_VERSION");
+        if self.storage.get_listings_evaluated_version()?.as_deref() == Some(current) {
+            return Ok(false);
+        }
+        self.recalculate_all_listings()?;
+        self.storage.set_listings_evaluated_version(current)?;
+        Ok(true)
+    }
 }
 
 /// Origines de l'interface locale : uniquement le port exact de CE serveur (la fenêtre Tauri charge
@@ -536,6 +549,15 @@ pub async fn start_server(
         isochrone_sync_running: Arc::new(AtomicBool::new(false)),
         update_in_progress: Arc::new(AtomicBool::new(false)),
     };
+
+    match state.recalculate_listings_after_upgrade() {
+        Ok(true) => info!(
+            "Annonces enregistrées recalculées pour la version {}",
+            env!("CARGO_PKG_VERSION")
+        ),
+        Ok(false) => {}
+        Err(e) => warn!("Recalcul des annonces après mise à jour impossible : {e}"),
+    }
 
     let auto_sync_state = state.clone();
     let router = build_router(state);
@@ -9482,6 +9504,56 @@ mod tests {
             source_portal: portal.map(String::from),
             financing: None,
         }
+    }
+
+    /// Au premier démarrage d'une nouvelle version, les annonces déjà enregistrées sont recalculées une fois
+    /// (plan de financement, avertissements, score) : une règle ou un texte corrigés dans le moteur s'appliquent
+    /// aussi aux annonces notées avant la mise à jour, sans attendre un enregistrement du profil.
+    #[test]
+    fn stored_listings_are_recalculated_once_after_an_upgrade() {
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let mut stale = merge_fixture(
+            "l1",
+            "SeLoger",
+            maxence_immo_domain::PropertyType::Ancien,
+            "200000",
+            42.0,
+            "T2 lumineux",
+            "https://www.seloger.com/annonces/achat/appartement/exemple/1.htm",
+            3,
+        );
+        stale.financing = None;
+        storage.upsert_listing(&stale).unwrap();
+        let token = storage.get_local_token().unwrap();
+        let (events_tx, _) = broadcast::channel::<String>(8);
+        let state = AppState {
+            storage: storage.clone(),
+            http: build_http_client(),
+            events_tx,
+            port: 8787,
+            data_dir: std::env::temp_dir(),
+            local_token: token,
+            installed_ext_version: Arc::new(StdRwLock::new("test".to_string())),
+            stations_cache: Arc::new(StdRwLock::new(None)),
+            bootstrap_cache: Arc::new(StdRwLock::new(None)),
+            crawl_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            tax_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            isochrone_sync_running: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(state.recalculate_listings_after_upgrade().unwrap());
+        let after = storage.get_listing("l1").unwrap().unwrap();
+        assert!(after.financing.is_some(), "plan de financement recalculé");
+        assert_eq!(
+            storage.get_listings_evaluated_version().unwrap().as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        // Une seule fois par version : le démarrage suivant ne touche à rien
+        assert!(!state.recalculate_listings_after_upgrade().unwrap());
+        assert_eq!(
+            storage.get_listing("l1").unwrap().unwrap().updated_at,
+            after.updated_at
+        );
     }
 
     #[allow(clippy::too_many_arguments)]

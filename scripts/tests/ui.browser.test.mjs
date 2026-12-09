@@ -1020,3 +1020,51 @@ test('coordonnées : mises au propre, elles signent les courriers et la signatur
     await ctx.close();
   }
 });
+
+test('mise en page : aucun champ ne sort de son libellé ni de l’écran, dans les neuf onglets (1080, 1366 et 1920 px)', { skip: SKIP, timeout: 120000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  const tabs = ['overview', 'roadmap', 'map', 'search', 'listings', 'finance', 'banks', 'extension', 'backup'];
+  for (const width of [1080, 1366, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const tab of tabs) {
+      await page.click(`#nav-${tab}`);
+      await page.waitForTimeout(250);
+      const bad = await page.evaluate(() => {
+        const cw = document.documentElement.clientWidth;
+        const shown = (el) => el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden';
+        return [...document.querySelectorAll('.view.active input, .view.active select, .view.active textarea')]
+          .filter(shown)
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            const label = el.closest('label');
+            const lr = label ? label.getBoundingClientRect() : null;
+            return r.right > cw + 1 || (lr && lr.width > 0 && r.right > lr.right + 1);
+          })
+          .map((el) => el.name || el.id || el.type);
+      });
+      assert.deepEqual(bad, [], `${tab} à ${width} px : champs hors de leur libellé ou de l’écran`);
+    }
+  }
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('vue d’ensemble : chaque valeur des cartes reste sur une ligne, « par mois » écrit en toutes lettres (1080, 1366, 1920 px)', { skip: SKIP, timeout: 90000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await page.locator('.envelope-card .env-metric strong').first().waitFor();
+  for (const width of [1080, 1366, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(200);
+    const r = await page.evaluate(() => {
+      const values = [...document.querySelectorAll('.envelope-card .env-metric strong .metric-value')];
+      const broken = values.filter((v) => v.getClientRects().length > 1).map((v) => v.textContent);
+      const metrics = [...document.querySelectorAll('.envelope-card .env-metric strong, .envelope-card .env-bank-note')].map((e) => e.textContent);
+      return { count: values.length, broken, metrics };
+    });
+    assert.ok(r.count >= 4 * 6, `valeurs balisées attendues, trouvé ${r.count}`);
+    assert.deepEqual(r.broken, [], `${width} px : valeur coupée sur deux lignes`);
+    for (const t of r.metrics) assert.doesNotMatch(t, /\/m(?![²a-z])/, `abréviation « /m » ambiguë : ${t}`);
+  }
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});

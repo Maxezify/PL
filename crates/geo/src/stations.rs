@@ -713,12 +713,12 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             lat: 48.763787,
             lon: 2.411387,
             lines: &["RER C"],
-            existing_conn: &["RER C", "TVM", "T9 (400 m)"],
+            existing_conn: &["RER C", "TVM", "T9 (~400 m)"],
             horizon: StationHorizon::EnService,
-            horizon_label: "En service (RER C + TVM ; tram T9 à 400 m)",
+            horizon_label: "En service (RER C + TVM ; tram T9 à environ 400 m à vol d'oiseau)",
             min_paris: 17,
             flood: FloodRiskLevel::Modere,
-            flood_note: "Gare hors zone d'inondation potentielle, mais les bords de Seine à moins de 200 m sont inondables, y compris pour les crues les plus fréquentes cartographiées par Vigicrues : vérifier l'adresse exacte sur Géorisques.",
+            flood_note: "Gare hors zone d'inondation potentielle. Les zones inondables les plus proches (à moins de 100 m) n'apparaissent dans les cartes Vigicrues qu'à partir d'une crue de 3,68 m à Alfortville ; pour les crues plus faibles cartographiées (jusqu'à 3,01 m), elles sont à plus de 1,5 km. Vérifier l'adresse exacte sur Géorisques.",
             anru_brs: false,
         },
         RawStation {
@@ -735,7 +735,7 @@ pub fn default_east_paris_stations() -> Vec<Station> {
             horizon_label: "En service (RER D + TVM)",
             min_paris: 17,
             flood: FloodRiskLevel::Modere,
-            flood_note: "Gare hors zone d'inondation potentielle, mais des zones inondables de la Seine (Vigicrues) commencent à moins de 100 m : vérifier l'adresse exacte sur Géorisques.",
+            flood_note: "Gare hors zone d'inondation potentielle, mais la zone inondée par une forte crue de la Seine (4,99 m à Alfortville dans les cartes Vigicrues, soit 90 % du débit de la crue de référence) passe à moins de 10 m de la gare : vérifier l'adresse exacte sur Géorisques.",
             anru_brs: false,
         },
 
@@ -1204,10 +1204,10 @@ fn vigilance_note_for_station(station_id: &str) -> &'static str {
         "marne-la-vallee-chessy" => "Quasiment pas de logements à moins de 1 km (parcs Disneyland) : prix calculé sur un rayon élargi (Chessy / Serris).",
         // RER C / RER D : fréquences mesurées sur le GTFS IDFM (mardi, départs vers Paris de 7 h à 9 h) ;
         // quartiers prioritaires : périmètres 2015 de la Géoplateforme (les périmètres 2024 n'y sont pas publiés).
-        "ivry-sur-seine" => "RER C : 7 à 8 trains par heure vers Paris à la pointe du matin (un toutes les 8 min en médiane, jusqu'à 11 min d'attente), contre 12 à Choisy-le-Roi. Métro 7 (Mairie d'Ivry) à 650 m. TVA 5,5 % possible : quartiers prioritaires Gagarine à 160 m et Ivry Port à 200 m (périmètres 2015) ; vérifier le périmètre 2024 et l'éligibilité du programme avant de compter dessus.",
-        "vitry-sur-seine" => "RER C : 7 à 8 trains par heure vers Paris à la pointe du matin (un toutes les 8 min en médiane, jusqu'à 11 min d'attente). Aucun quartier prioritaire à moins de 1 km : pas de TVA à 5,5 % retenue autour de la gare.",
-        "choisy-le-roi" => "Aucun quartier prioritaire à moins de 1 km : pas de TVA à 5,5 % retenue autour de la gare.",
-        "creteil-pompadour" => "RER D : environ 14 trains par heure vers Paris à la pointe du matin, dont une partie s'arrête à Gare de Lyon (12 min) au lieu de continuer jusqu'à Châtelet – Les Halles (17 min). Aucun quartier prioritaire à moins de 1 km : pas de TVA à 5,5 % retenue autour de la gare.",
+        "ivry-sur-seine" => "RER C : 7 à 8 trains par heure vers Paris à la pointe du matin (un toutes les 8 min en médiane, jusqu'à 11 min d'attente), contre 12 à Choisy-le-Roi (horaires IDFM relevés le 3 décembre 2026, à revérifier après le changement de service de décembre). Métro 7 (Mairie d'Ivry) à environ 650 m à vol d'oiseau. TVA 5,5 % possible : quartiers prioritaires Gagarine à 160 m et Ivry Port à 200 m (périmètres 2015) ; vérifier le périmètre 2024 et l'éligibilité du programme avant de compter dessus.",
+        "vitry-sur-seine" => "RER C : 7 à 8 trains par heure vers Paris à la pointe du matin (un toutes les 8 min en médiane, jusqu'à 11 min d'attente ; horaires IDFM relevés le 3 décembre 2026, à revérifier après le changement de service de décembre). Quartier prioritaire le plus proche à environ 1 km (périmètres 2015 ; vérifier le périmètre 2024) : pas de TVA à 5,5 % retenue autour de la gare.",
+        "choisy-le-roi" => "Quartier prioritaire le plus proche (Quartier Sud) à environ 980 m (périmètres 2015 ; vérifier le périmètre 2024) : pas de TVA à 5,5 % retenue autour de la gare.",
+        "creteil-pompadour" => "RER D : environ 14 trains par heure vers Paris à la pointe du matin, dont une partie s'arrête à Gare de Lyon (12 min) au lieu de continuer jusqu'à Châtelet – Les Halles (17 min) (horaires IDFM relevés le 3 décembre 2026, à revérifier après le changement de service de décembre). Quartier prioritaire le plus proche à environ 1,4 km (périmètres 2015 ; vérifier le périmètre 2024) : pas de TVA à 5,5 % retenue autour de la gare.",
         _ => "",
     }
 }
@@ -1378,6 +1378,90 @@ fn portal_meta_for_station(station_id: &str) -> (&'static str, &'static [&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Passe totale 0.11.3 : notes des gares RER C / RER D conformes aux mesures (Vigicrues via la Géoplateforme,
+    /// quartiers prioritaires 2015, horaires IDFM relevés le 3/12/2026), sans formule trop absolue.
+    #[test]
+    fn rer_c_and_d_notes_state_the_measured_facts_exactly() {
+        let stations = default_east_paris_stations();
+        let find = |id: &str| {
+            stations
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("gare {id} absente"))
+        };
+        let choisy = find("choisy-le-roi");
+        // Les crues les plus fréquentes cartographiées n'atteignent pas les abords de la gare
+        assert!(
+            !choisy
+                .flood_note
+                .contains("y compris pour les crues les plus fréquentes"),
+            "{}",
+            choisy.flood_note
+        );
+        assert!(
+            choisy.flood_note.contains("3,68 m"),
+            "{}",
+            choisy.flood_note
+        );
+        assert!(
+            choisy.flood_note.contains("1,5 km"),
+            "{}",
+            choisy.flood_note
+        );
+        assert!(
+            choisy.horizon_label.contains("vol d'oiseau"),
+            "{}",
+            choisy.horizon_label
+        );
+        // Quartier Sud à environ 980 m : « aucun à moins de 1 km » était faux
+        assert!(
+            !choisy
+                .vigilance_note
+                .contains("Aucun quartier prioritaire à moins de 1 km"),
+            "{}",
+            choisy.vigilance_note
+        );
+        assert!(
+            choisy.vigilance_note.contains("980 m"),
+            "{}",
+            choisy.vigilance_note
+        );
+        let creteil = find("creteil-pompadour");
+        assert!(
+            creteil.flood_note.contains("10 m"),
+            "{}",
+            creteil.flood_note
+        );
+        let ivry = find("ivry-sur-seine");
+        assert!(
+            ivry.vigilance_note.contains("650 m à vol d'oiseau"),
+            "{}",
+            ivry.vigilance_note
+        );
+        for s in [ivry, find("vitry-sur-seine"), choisy, creteil] {
+            assert!(
+                s.vigilance_note.contains("périmètres 2015"),
+                "{} : {}",
+                s.id,
+                s.vigilance_note
+            );
+            assert!(
+                s.vigilance_note.contains("périmètre 2024"),
+                "{} : {}",
+                s.id,
+                s.vigilance_note
+            );
+            if s.vigilance_note.contains("trains par heure") {
+                assert!(
+                    s.vigilance_note.contains("3 décembre 2026"),
+                    "{} : {}",
+                    s.id,
+                    s.vigilance_note
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_east_paris_station_has_verified_portal_metadata() {

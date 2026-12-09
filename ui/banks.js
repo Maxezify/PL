@@ -14,7 +14,7 @@
 (function (root) {
   'use strict';
 
-  const CHECKED_ON = '02/12/2026';
+  const CHECKED_ON = '09/12/2026';
 
   const DECISION = {
     incomplete: { cls: 'bk-verdict-neutral', label: 'À compléter' },
@@ -144,7 +144,7 @@
     },
     orias: { label: 'ORIAS — registre des intermédiaires', url: 'https://www.orias.fr/' },
     lemoine: { label: 'Code de la consommation, art. L313-30 et L313-31 (loi Lemoine)', url: null },
-    observatoire: { label: 'Observatoire Crédit Logement/CSA, octobre 2026', url: null },
+    observatoire: { label: 'Observatoire Crédit Logement/CSA (taux des prêts accordés)', url: null },
   };
 
   /* ------------------------------------------------------------------ utilitaires */
@@ -294,7 +294,7 @@
       role: 'PTZ+X : un second prêt à 0 % pour les moins de 36 ans',
       confidence: 'partial',
       facts: [
-        ['Offre jeunes', 'PTZ+X : double le montant de votre PTZ, jusqu’à 25 000 € à 0 %, pour les moins de 36 ans, sur 25 ans au plus, sans frais de dossier sur ce prêt. Aucune date de fin publiée (le PTZ lui-même est ouvert aux offres émises jusqu’au 31/12/2027).'],
+        ['Offre jeunes', 'PTZ+X, dans les Banques Populaires qui participent à l’offre : double le montant de votre PTZ, jusqu’à 25 000 € à 0 %, pour les moins de 36 ans, sur 25 ans au plus, sans frais de dossier sur ce prêt. Aucune date de fin publiée (le PTZ lui-même est ouvert aux offres émises jusqu’au 31/12/2027).'],
         ['Fonction publique', 'Agents de moins de 36 ans : PTZ+X cumulable avec le prêt Starden Immobilier de la CASDEN (taux fixe, sans frais de garantie, jusqu’à 25 ans). La CASDEN ne demande pas de garantie dans la plupart des cas.'],
         ['Non publié', 'Frais de dossier du prêt principal, caution et frais de compte : à demander. La Banque Populaire ne figure pas parmi les partenaires de Crédit Logement : le modèle ne compte aucune restitution de garantie.'],
       ],
@@ -388,7 +388,7 @@
       facts: [
         ['Statut', 'Intermédiaire en opérations de banque immatriculé à l’ORIAS, contrôlé par l’ACPR ; il agit en vertu d’un mandat. Ses frais et sa rémunération sont convenus par écrit avant tout travail sur votre dossier, et il doit dire s’il est payé par la banque, et combien (art. R519-26 du Code monétaire et financier).'],
         ['Paiement', 'Aucune somme ne peut être exigée avant le versement effectif des fonds prêtés. Ses honoraires entrent dans le TAEG et dans le coût du projet.'],
-        ['Montant', 'Libre et fixé par le mandat : autour de 1 % du montant emprunté, ou un forfait chez certains (Caisse d’Épargne). Il se négocie avant la signature.'],
+        ['Montant', 'Libre et fixé par le mandat : autour de 1 % du montant emprunté, ou un forfait (repère publié par la Caisse d’Épargne). Il se négocie avant la signature.'],
         ['Condition suspensive', 'Une demande de prêt déposée par un courtier vaut demande de prêt (Cour de cassation, 12/02/2014) : gardez la preuve de la date de dépôt.'],
       ],
       ask: ['Quelles banques consultez-vous, et lesquelles acceptent la VEFA ou le BRS ?', 'Vos honoraires sont-ils dus si je signe une offre que j’ai obtenue seul ?', 'Percevez-vous une rémunération des banques, et laquelle ?'],
@@ -403,7 +403,7 @@
   const KNOWLEDGE = [
     {
       title: 'Les prêts « jeunes » à 0 % : l’argument le plus fort pour changer',
-      text: 'Caisse d’Épargne Île-de-France : Prêt Primo Jeunes, jusqu’à 20 000 € à 0 % (10 % des financements totaux au plus, moins de 36 ans éligibles au PTZ, 20 ans au plus), offre valable jusqu’au 31/12/2026. Banque Populaire : PTZ+X, double votre PTZ jusqu’à 25 000 € à 0 % (moins de 36 ans, 25 ans au plus), sans date de fin publiée. Ces prêts remplacent une partie du prêt principal : à taux principal égal, ils font baisser le coût total. Comparez-les toujours avec la caution et les frais de chaque banque.',
+      text: 'Caisse d’Épargne Île-de-France : Prêt Primo Jeunes, jusqu’à 20 000 € à 0 % (10 % des financements totaux au plus, moins de 36 ans éligibles au PTZ, 20 ans au plus), offre valable jusqu’au 31/12/2026. Banque Populaire : PTZ+X, dans les Banques Populaires qui participent à l’offre, double votre PTZ jusqu’à 25 000 € à 0 % (moins de 36 ans, 25 ans au plus), sans date de fin publiée. Ces prêts remplacent une partie du prêt principal : à taux principal égal, ils font baisser le coût total. Comparez-les toujours avec la caution et les frais de chaque banque.',
       sources: [SRC.ceIdf, SRC.bp, SRC.casden],
     },
     {
@@ -413,7 +413,7 @@
     },
     {
       title: 'L’offre écrite : délais à connaître',
-      text: 'La banque maintient son offre au moins 30 jours. Vous disposez de 10 jours calendaires de réflexion, sans réduction possible : l’acceptation se fait au plus tôt le 11e jour (offre reçue le 1er février : acceptation le 12). Si la vente n’est pas conclue dans les 4 mois qui suivent l’acceptation, l’offre peut devenir caduque. Prêts liés : si un prêt représentant au moins 10 % du crédit est refusé, les autres tombent aussi.',
+      text: 'La banque maintient son offre au moins 30 jours. Vous disposez de 10 jours calendaires de réflexion, sans réduction possible : l’acceptation se fait au plus tôt le 11e jour (offre reçue le 1er février : acceptation le 12). Si la vente n’est pas conclue dans les 4 mois qui suivent l’acceptation, l’offre peut devenir caduque. Prêts liés : si l’un des prêts prévus, représentant au moins 10 % du crédit total, vous est refusé, vous êtes dégagé des autres prêts déjà accordés.',
       sources: [SRC.spCredit, SRC.anilContract],
     },
     {
@@ -423,7 +423,7 @@
     },
     {
       title: 'La garantie : comparer le coût net',
-      text: 'Crédit Logement restitue une partie de la somme versée au fonds mutuel de garantie quand le prêt est remboursé, même par anticipation : dernier taux appliqué 70,38 %, variable et sans engagement (l’application retient 65 % par prudence). La formule Initio (18 à 36 ans inclus) reporte la commission en fin de prêt. Les autres cautions (CEGC, CAMCA) n’annoncent pas de restitution : comparez le coût net, pas le montant versé.',
+      text: 'Crédit Logement restitue une partie de la somme versée au fonds mutuel de garantie quand le prêt est remboursé, même par anticipation : dernier taux appliqué 70,38 %, variable et sans engagement (l’application retient 65 % par prudence). La formule Initio (moins de 37 ans) reporte la commission en fin de prêt. Les autres cautions (CEGC, CAMCA) n’annoncent pas de restitution : comparez le coût net, pas le montant versé.',
       sources: [SRC.clRefund, SRC.clInitio, SRC.clPartners],
     },
     {
@@ -447,8 +447,9 @@
       sources: [SRC.spMobility],
     },
     {
+      // Taux et source lus dans les barèmes au moment du rendu (marketKnowledge) : rien d'écrit en dur ici.
       title: 'Les taux du marché',
-      text: 'Taux moyens des prêts signés en octobre 2026, hors assurance : 3,54 % sur 20 ans, 3,57 % sur 25 ans. Ce sont des moyennes : seule une offre écrite permet de décider, et c’est aussi le meilleur levier pour faire baisser le taux de votre banque.',
+      text: 'Taux moyens des prêts accordés, hors assurance : voir l’onglet Barèmes. Ce sont des moyennes : seule une offre écrite permet de décider, et c’est aussi le meilleur levier pour faire baisser le taux de votre banque.',
       sources: [SRC.observatoire],
     },
   ];
@@ -861,6 +862,23 @@
     </section>`;
   }
 
+  /**
+   * Carte « Les taux du marché » : taux à 20 et 25 ans et source lus dans les barèmes (mis à jour avec eux),
+   * jamais écrits en dur. Sans barèmes valides, la carte renvoie à l'onglet Barèmes.
+   */
+  function marketKnowledge(card, baremes) {
+    if (card.title !== 'Les taux du marché' || !baremes) return card;
+    const r20 = Number(baremes.market_rate_20y_pct);
+    const r25 = Number(baremes.market_rate_25y_pct);
+    const source = String(baremes.market_rate_source || '').trim();
+    if (!(r20 > 0) || !(r25 > 0) || !source) return card;
+    return {
+      ...card,
+      text: `Taux moyens des prêts accordés, hors assurance : ${fmtPct(r20)} sur 20 ans, ${fmtPct(r25)} sur 25 ans (onglet Barèmes). Ce sont des moyennes : seule une offre écrite permet de décider, et c’est aussi le meilleur levier pour faire baisser le taux de votre banque.`,
+      sources: [{ label: source, url: null }],
+    };
+  }
+
   function renderBanksHtml(data, opts = {}) {
     const book = (data && data.book) || { offers: [] };
     const cmp = (data && data.comparison) || null;
@@ -980,7 +998,7 @@
       <section class="bk-knowledge">
         <h2>Ce qu’il faut savoir avant de changer de banque</h2>
         <p class="rm-muted rm-small">Règles et chiffres vérifiés le ${esc(CHECKED_ON)} sur les sources officielles indiquées sous chaque carte.</p>
-        <div class="rm-bold-grid">${KNOWLEDGE.map(
+        <div class="rm-bold-grid">${KNOWLEDGE.map((k) => marketKnowledge(k, opts.baremes)).map(
           (k) => `<article class="rm-bold"><h4>${txt(k.title)}</h4><p>${txt(k.text)}</p><div class="bk-sources">${sourceLinks(k.sources)}</div></article>`
         ).join('')}</div>
       </section>`;

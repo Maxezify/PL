@@ -602,22 +602,22 @@
               <label class="field">
                 <span>Taxe foncière lissée (€ / mois)</span>
                 <input type="number" step="0.01" min="0" name="owner_property_tax_monthly" required />
-                <small>Ex : 90 €/m (~1 080 €/an Est parisien). Remplacée par le taux réel DGFiP sur chaque annonce</small>
+                <small>Exemple : 90 €/mois, soit 1 080 €/an. Sur chaque annonce, remplacée par la taxe indiquée ou, à défaut, par une estimation tirée des taux d'imposition de la commune (DGFiP)</small>
               </label>
               <label class="field">
                 <span>Charges de copropriété (€ / mois)</span>
                 <input type="number" step="0.01" min="0" name="owner_copro_charges_monthly" required />
-                <small>Syndic, parties communes, fonds travaux ALUR (-25 % retenu en neuf RE2020 ; réel sur chaque annonce)</small>
+                <small>Syndic, parties communes, fonds travaux ALUR (-25 % en neuf : hypothèse de l’application ; remplacées par les charges de l'annonce quand elles sont indiquées)</small>
               </label>
               <label class="field">
                 <span>Assurance habitation propriétaire MRH (€ / mois)</span>
                 <input type="number" step="0.01" min="0" name="owner_home_insurance_monthly" required />
-                <small>Couvre aussi les murs &amp; recours copropriété (souvent 28–38 €/mois pour un T2 IDF)</small>
+                <small>Couvre aussi les murs &amp; recours copropriété. Le prix varie beaucoup selon l'assureur et le logement : demandez un devis</small>
               </label>
               <label class="field">
                 <span>Provision entretien &amp; travaux (€ / mois)</span>
                 <input type="number" step="0.01" min="0" name="owner_maintenance_monthly" required />
-                <small>Chauffe-eau, électroménager, ravalement, petits travaux (-50 % retenu en neuf sous décennale)</small>
+                <small>Chauffe-eau, électroménager, ravalement, petits travaux (-50 % en neuf, couvert par les garanties de construction : hypothèse de l’application)</small>
               </label>
               <label class="field">
                 <span>Budget logement max TOUT COMPRIS (€ / mois, optionnel)</span>
@@ -639,11 +639,11 @@
               </label>
               <label class="field checkbox-field">
                 <input type="checkbox" name="private_sector_action_logement" />
-                <span><strong>Salarié privé (entreprise ≥ 10 salariés)</strong><br><small id="al-loan-hint">Éligible au Prêt Accession Action Logement (jusqu'à 30 000 € à 1 % dans le neuf)</small></span>
+                <span><strong>Salarié du secteur privé non agricole (entreprise ≥ 10 salariés)</strong><br><small id="al-loan-hint">Peut ouvrir le droit au Prêt Accession Action Logement (jusqu'à 30 000 € à 1 % : neuf, PSLA, BRS ou vente HLM)</small></span>
               </label>
               <label class="field checkbox-field">
                 <input type="checkbox" name="is_first_time_buyer" />
-                <span><strong>Primo-accédant (1er achat résidence principale)</strong><br><small id="primo-hint">Exonération hausse DMTO ancien (5,81 %) + accès PTZ neuf</small></span>
+                <span><strong>Primo-accédant (pas propriétaire de votre résidence principale au cours des 2 dernières années)</strong><br><small id="primo-hint">Droits de mutation sans la hausse de 2025 dans l'ancien et accès au PTZ dans le neuf. Action Logement demande plus : un premier achat de résidence principale, ou aucune propriété au cours des 10 dernières années</small></span>
               </label>
             </div>
             <section class="resource-caps hidden" id="resource-caps" aria-labelledby="resource-caps-title">
@@ -671,7 +671,7 @@
                 <input type="number" step="0.001" min="0.05" max="1.5" name="insurance_rate_pct" required />
               </label>
               <label class="field">
-                <span>Délégation Loi Lemoine (%)</span>
+                <span>Délégation d’assurance (%)</span>
                 <input type="number" step="0.001" min="0.05" max="1.0" name="delegation_insurance_rate_pct" required />
               </label>
               <label class="field">
@@ -859,7 +859,7 @@
             <h2 style="margin-top:20px;">Comment l'extension travaille pour vous</h2>
             <ul class="feature-list">
               <li><strong>Interrupteur ON / OFF instantané :</strong> lorsqu'il est sur OFF, l'extension ne lit strictement aucune page.</li>
-              <li><strong>Détection automatique SPA :</strong> compatible SeLoger, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs &amp; OFS BRS.</li>
+              <li><strong>Détection automatique SPA :</strong> compatible SeLoger, SeLoger Neuf, Logic-Immo, Bien'ici, Leboncoin, PAP, Orpi, Laforêt, Century 21, Notaires, promoteurs neufs &amp; OFS BRS.</li>
               <li><strong>Enrichissement temps réel :</strong> dès que vous ouvrez une annonce, Maxence-Immo tente la résolution d'adresse <strong>ADEME DPE</strong>, calcule le <strong>trajet piéton IGN</strong>, l'écart <strong>DVF</strong> et votre <strong>mensualité LBP</strong>.</li>
               <li><strong>Bandeau discret sur la page :</strong> affiche le score /100 et le verdict directement dans le navigateur tout en ajoutant la fiche en direct dans cette fenêtre Windows.</li>
             </ul>
@@ -968,7 +968,7 @@
               </label>
             </div>
             <div class="form-section-title">Garantie Crédit Logement — estimations à ajuster avec votre offre LBP</div>
-            <p class="section-intro">Crédit Logement ne publie pas de grille officielle : valeurs par défaut calées sur l'exemple public le plus cité (Classic, 200 000 € → commission 650 € + FMG 2 010 €). Elles servent d'estimation générale tant que votre banque ne vous a pas donné de montant écrit. Quand vous l'avez (accord de principe, puis offre de prêt), notez-le dans la feuille de route ou dans l'onglet Crédit, rubrique 4 (« Frais de garantie écrits ») : il remplace cette estimation dans tous les calculs, sans qu'il faille retoucher les taux ci-dessous. Ne les modifiez que pour corriger l'estimation générale.</p>
+            <p class="section-intro">Crédit Logement ne publie pas de grille de tarifs : les valeurs ci-dessous sont des estimations de l'application (Classic, 200 000 € → commission 650 € + FMG 2 010 €), pas des tarifs publiés. Le montant exact dépend de votre dossier (montant, durée, type d'opération, étiquette énergie) et se calcule sur le simulateur de frais de garantie du site creditlogement.fr. Ces valeurs servent d'estimation générale tant que votre banque ne vous a pas donné de montant écrit. Quand vous l'avez (accord de principe, puis offre de prêt), notez-le dans la feuille de route ou dans l'onglet Crédit, rubrique 4 (« Frais de garantie écrits ») : il remplace cette estimation dans tous les calculs, sans qu'il faille retoucher les taux ci-dessous. Ne les modifiez que pour corriger l'estimation générale.</p>
             <div class="form-grid-2">
               <label class="field">
                 <span>Participation FMG (% du capital)</span>
@@ -989,16 +989,16 @@
               </label>
               <label class="field">
                 <span>Commission Classic (part fixe € + % du capital)</span>
-                <span style="display:flex;gap:6px;">
-                  <input type="number" step="any" min="0" name="credit_logement_classic_commission_fixed_eur" required />
-                  <input type="number" step="any" min="0" name="credit_logement_classic_commission_rate_pct" required />
+                <span class="field-pair">
+                  <input type="number" step="any" min="0" name="credit_logement_classic_commission_fixed_eur" aria-label="Commission Classic : part fixe (€)" required />
+                  <input type="number" step="any" min="0" name="credit_logement_classic_commission_rate_pct" aria-label="Commission Classic : pourcentage du capital (%)" required />
                 </span>
               </label>
               <label class="field">
                 <span>Commission Initio différée (part fixe € + % du capital)</span>
-                <span style="display:flex;gap:6px;">
-                  <input type="number" step="any" min="0" name="credit_logement_initio_commission_fixed_eur" required />
-                  <input type="number" step="any" min="0" name="credit_logement_initio_commission_rate_pct" required />
+                <span class="field-pair">
+                  <input type="number" step="any" min="0" name="credit_logement_initio_commission_fixed_eur" aria-label="Commission Initio différée : part fixe (€)" required />
+                  <input type="number" step="any" min="0" name="credit_logement_initio_commission_rate_pct" aria-label="Commission Initio différée : pourcentage du capital (%)" required />
                 </span>
               </label>
             </div>
@@ -1054,7 +1054,7 @@
             <select name="property_type">
               <option value="ancien">Ancien (DMTO primo 5,81 %)</option>
               <option value="neuf_vefa">Neuf VEFA (+ PTZ)</option>
-              <option value="neuf_tva55">Neuf TVA 5,5 % (ANRU/GPE)</option>
+              <option value="neuf_tva55">Neuf TVA 5,5 % (quartier prioritaire)</option>
               <option value="neuf_brs">Bail Réel Solidaire (BRS)</option>
             </select>
           </label>

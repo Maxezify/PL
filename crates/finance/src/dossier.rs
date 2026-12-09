@@ -202,7 +202,7 @@ pub fn render_feasibility_dossier_html(
                     <div class='kpi'><span>HCSF / Effort réel</span><strong>{} % / {} %</strong></div>
                 </div>
                 <p style='font-size:12px;color:#526275;margin:-8px 0 6px;'>Détail charges mensuelles : {}Taxe foncière {} · Copropriété {} · Assurance habitation MRH {} · Provision entretien {} · Reste à vivre réel : <strong>{} / mois</strong> · Vrai saut de charge vs locataire : <strong>{}/mois</strong>{}.</p>
-                <p style='font-size:12px;color:#526275;margin:0 0 12px;'>TAEG global estimé : <strong>{} %</strong>{} ({}) · Économie délégation Loi Lemoine : <strong>{}</strong> ({}/mois).</p>
+                <p style='font-size:12px;color:#526275;margin:0 0 12px;'>TAEG global estimé : <strong>{} %</strong>{} ({}) · Économie en délégation d'assurance : <strong>{}</strong> ({}/mois).</p>
                 {}
                 <table>
                     <thead><tr><th>Ligne de financement</th><th class='num'>Capital</th><th class='num'>Taux</th><th class='num'>Durée</th><th class='num'>Échéance init.</th></tr></thead>
@@ -359,10 +359,10 @@ pub fn render_feasibility_dossier_html(
   <section>
     <h2>3. Points à aborder avec le conseiller La Banque Postale</h2>
     <ul>
-      <li>Confirmer la grille de taux personnalisée (notamment bonification <strong>jeune primo-accédant &lt; 36 ans</strong> si applicable).</li>
-      <li>Demander une <strong>attestation de faisabilité financière</strong> avant le démarrage des visites.</li>
-      <li>Privilégier la caution <strong>Crédit Logement Initio (&lt; 37 ans)</strong> afin d'éviter l'avance de commission au démarrage.</li>
-      <li>Comparer le contrat groupe <strong>CNP Assurances</strong> avec une <strong>délégation Loi Lemoine</strong> (impact direct sur le TAEG et le coût total).</li>
+      <li>Confirmer le taux proposé pour votre dossier et demander s'il existe une offre pour les primo-accédants ou les moins de 36 ans (d'autres banques en ont : Caisse d'Épargne, Banque Populaire, Crédit Agricole).</li>
+      <li>Demander l'<strong>accord de principe</strong> et une <strong>attestation de financement</strong> avant la première offre d'achat (ils n'engagent pas la banque).</li>
+      <li>Moins de 37 ans : demander la caution <strong>Crédit Logement Initio</strong>. La commission est prélevée en fin de prêt sur la somme restituée au lieu d'être payée au départ ; la participation au fonds mutuel de garantie, elle, se paie au départ.</li>
+      <li>Comparer le contrat groupe <strong>CNP Assurances</strong> avec une <strong>délégation d'assurance</strong>, c'est-à-dire le contrat d'un autre assureur (impact direct sur le TAEG et le coût total).</li>
       <li>Négocier les frais de dossier et la suppression des <strong>IRA</strong> (Indemnités de Remboursement Anticipé) hors rachat concurrent.</li>
     </ul>
   </section>
@@ -401,4 +401,25 @@ pub fn render_feasibility_dossier_html(
         env_rows,
         check_rows
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Points à aborder avec le conseiller : rien qui ne soit sourcé (pas de « bonification < 36 ans » prêtée à
+    /// La Banque Postale), le vocabulaire de la feuille de route, et la formule Initio décrite exactement.
+    #[test]
+    fn advisor_talking_points_are_sourced_and_exact() {
+        let html = render_feasibility_dossier_html(&BorrowerProfile::default(), &[], &[], None);
+        assert!(
+            !html.contains("bonification"),
+            "bonification LBP non sourcée"
+        );
+        assert!(!html.contains("faisabilité financière"));
+        assert!(html.contains("attestation de financement"));
+        assert!(html.contains("commission est prélevée en fin de prêt sur la somme restituée"));
+        assert!(!html.contains("Loi Lemoine"));
+        assert!(html.contains("délégation d'assurance"));
+    }
 }

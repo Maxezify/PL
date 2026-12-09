@@ -1163,7 +1163,7 @@ test('plafonds de ressources du foyer : repris des barèmes dans le profil offic
   if (neuf) {
     const t = neuf.details.join('\n');
     assert.match(t, /Bail réel solidaire \(BRS\) et location-accession \(PSLA\) : 76\u00a0105\u00a0€/);
-    assert.match(t, /TVA à 5,5 % dans un quartier prioritaire \(ANRU\) — Sous le plafond/);
+    assert.match(t, /TVA à 5,5 % dans ou près d’un quartier prioritaire — Sous le plafond/);
   }
   // Sans plafonds transmis : aucune ligne, aucune valeur indéfinie
   const bare = R.buildRoadmap(baseInput());

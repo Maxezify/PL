@@ -176,7 +176,6 @@ test('annuaire : chaque fiche est sourcée, datée, ouvrable et reliée à un mo
     assert.ok(templateKeys.has(d.template), `${d.key} → modèle ${d.template}`);
   }
   assert.equal(B.ASK_EVERY_BANK.length, 8);
-  assert.equal(B.CHECKED_ON, '02/12/2026');
   for (const k of B.KNOWLEDGE) assert.ok(k.sources.length >= 1, k.title);
 });
 
@@ -257,7 +256,7 @@ function sampleData(decision = 'switch') {
       best_id: decision === 'switch' ? 'rival' : 'lbp',
       break_even_reference_rate_pct: decision === 'switch' ? 3.1 : null,
       switch_threshold_eur: 1000,
-      market: { market_rate_pct: 3.57, market_duration_years: 25, source: 'Observatoire Crédit Logement/CSA, octobre 2026', reference_rate_pct: 3.6, reference_gap_pts: 0.03 },
+      market: { market_rate_pct: 3.72, market_duration_years: 25, source: 'Observatoire Crédit Logement/CSA, novembre 2026', reference_rate_pct: 3.6, reference_gap_pts: 0.03 },
       recommendation: { decision, title: 'Changer pour Banque « B » & Cie : 4 200 € d’économie sur 10 ans', details: ['Détail <b>non interprété</b>'] },
       results: [result('lbp'), result('rival', { gain_vs_reference_at_horizon: 4200, gain_vs_reference: 9100, issues: ['Durée <script>'] })],
     },
@@ -330,4 +329,43 @@ test('audit courtier v0.9.1 : note du modèle « courtier » fidèle aux barème
   const facts = JSON.stringify(dir.facts);
   assert.match(facts, /R519-26|avant tout travail/);
   for (const s of dir.sources) if (/Code monétaire/.test(s.label)) assert.match(s.url || '', /^https:\/\/www\.legifrance\.gouv\.fr\//);
+});
+
+test('repères : les taux du marché viennent des barèmes, jamais d’une valeur écrite en dur (passe totale v0.11.3)', () => {
+  const card = B.KNOWLEDGE.find((k) => k.title === 'Les taux du marché');
+  assert.ok(card, 'carte des taux du marché');
+  assert.ok(!/\d,\d{2}\s?%|octobre|novembre/.test(`${card.text || ''} ${card.sources.map((s) => s.label).join(' ')}`), 'aucun taux ni mois figé dans le code');
+  const baremes = {
+    market_rate_20y_pct: '3.69',
+    market_rate_25y_pct: '3.72',
+    market_rate_source: 'Observatoire Crédit Logement/CSA, novembre 2026 (prêts signés, hors assurance)',
+  };
+  const html = B.renderBanksHtml(sampleData(), { baremes }).replace(/ /g, ' ');
+  assert.match(html, /3,69 % sur 20 ans, 3,72 % sur 25 ans/);
+  assert.ok(html.includes('Observatoire Crédit Logement/CSA, novembre 2026'));
+  assert.ok(!html.includes('octobre 2026'), 'plus de taux d’octobre');
+  // Sans barèmes chargés : aucun chiffre inventé, renvoi vers l’onglet Barèmes
+  const bare = B.renderBanksHtml(sampleData()).replace(/ /g, ' ');
+  assert.ok(!/3,5[47] %/.test(bare));
+  assert.match(bare, /onglet Barèmes/);
+});
+
+test('repères et annuaire : formulations exactes (passe totale v0.11.3)', () => {
+  const text = [
+    ...B.KNOWLEDGE.map((k) => `${k.title} ${k.text}`),
+    ...B.DIRECTORY.flatMap((d) => [d.name, d.role, ...d.facts.flat(), ...d.ask]),
+  ].join('\n');
+  // Crédit Logement : Initio « pour les moins de 37 ans », sans borne basse inventée
+  assert.ok(!text.includes('18 à 36 ans'));
+  assert.match(text, /Initio \(moins de 37 ans\)/);
+  // Prêts liés : on est dégagé des autres prêts (ANIL), ils ne « tombent » pas d’eux-mêmes
+  assert.ok(!text.includes('les autres tombent aussi'));
+  assert.match(text, /vous êtes dégagé des autres prêts/);
+  // PTZ+X : seulement dans les Banques Populaires qui participent à l’offre
+  for (const m of text.match(/PTZ\+X[^.]*\./g) || []) {
+    if (/double/.test(m)) assert.match(m, /Banques Populaires qui participent à l’offre/, m);
+  }
+  // Courtier : la Caisse d’Épargne publie un repère, ce n’est pas son tarif
+  assert.ok(!text.includes('forfait chez certains (Caisse d’Épargne)'));
+  assert.equal(B.CHECKED_ON, '09/12/2026');
 });

@@ -499,6 +499,7 @@ html, body {
 }
 .env-metric span { display: block; color: var(--ink-muted); font-size: 11px; }
 .env-metric strong { font-family: var(--font-mono); font-size: 12.5px; color: var(--ink-primary); }
+.env-metric .metric-value { white-space: nowrap; }
 
 .tag {
   display: inline-flex;
@@ -891,6 +892,9 @@ html, body {
   font-size: 13px;
 }
 .field input[type="number"] { font-family: var(--font-mono); }
+/* Deux valeurs sur une ligne (part fixe + pourcentage) : chaque champ prend la moitié, sans dépasser la colonne */
+.field-pair { display: flex; gap: 6px; min-width: 0; }
+.field-pair > input { flex: 1 1 0; min-width: 0; width: 100%; }
 .field input:focus, .field select:focus, .field textarea:focus {
   outline: 2px solid var(--focus-ring);
   border-color: var(--accent-primary);

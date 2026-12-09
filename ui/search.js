@@ -21,7 +21,7 @@
   const SEARCH_FORMULAS = {
     ancien_primo: { label: 'Ancien primo-accédant', short: 'Ancien', mode: 'ancien' },
     neuf_vefa: { label: 'Neuf VEFA + PTZ (TVA 20 %)', short: 'VEFA + PTZ', mode: 'neuf_vefa' },
-    neuf_tva55: { label: 'Neuf TVA 5,5 % (ANRU / QPV)', short: 'TVA 5,5 %', mode: 'neuf_tva55' },
+    neuf_tva55: { label: 'Neuf TVA 5,5 % (quartier prioritaire)', short: 'TVA 5,5 %', mode: 'neuf_tva55' },
     neuf_brs: { label: 'Bail réel solidaire (BRS)', short: 'BRS', mode: 'neuf_brs' },
   };
   const FORMULA_KINDS = Object.keys(SEARCH_FORMULAS);

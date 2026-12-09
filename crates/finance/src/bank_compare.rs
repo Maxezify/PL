@@ -707,7 +707,7 @@ fn market_sentence(m: &MarketRateContext, ref_name: &str) -> String {
     let source = if m.source.trim().is_empty() {
         String::new()
     } else {
-        format!(" ({})", m.source.trim())
+        format!(" — source : {}", m.source.trim())
     };
     let base = format!(
         "Taux moyen du marché à {} ans : {}{}. Votre taux {} : {}",
@@ -1102,7 +1102,10 @@ mod tests {
             .find(|d| d.contains("marché"))
             .expect("phrase de marché");
         assert!(
-            market.contains("3,57 %") && market.contains("3,30 %") && !market.contains("()"),
+            market.contains("3,72 %")
+                && market.contains("3,30 %")
+                && !market.contains("()")
+                && !market.contains("))"),
             "{market}"
         );
         assert_eq!(cmp.best_id, None);
