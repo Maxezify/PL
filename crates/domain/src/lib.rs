@@ -371,7 +371,8 @@ fn french_phone_digits(compact: &str) -> Option<&str> {
 
 /// Met en forme un numéro de téléphone saisi : numéro français écrit par paires (« 06 12 34 56 78 »), numéro
 /// français saisi en international écrit « +33 6 12 34 56 78 » ; un autre numéro garde sa saisie, espaces
-/// superflus retirés. Une saisie illisible est rendue telle quelle (la validation la refuse).
+/// superflus retirés, son indicatif « 00 » éventuel écrit « + ». Une saisie illisible est rendue telle quelle
+/// (la validation la refuse).
 pub fn normalize_phone(raw: &str) -> String {
     let trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if trimmed.is_empty() {
@@ -390,6 +391,17 @@ pub fn normalize_phone(raw: &str) -> String {
             format!("+33 {} {}", &d[..1], pairs(&d[1..]))
         }
         Some(d) => format!("0{} {}", &d[..1], pairs(&d[1..])),
+        // Numéro étranger avec l'indicatif écrit « 00 » (« 0041 22… ») : « + » à la place, le reste tel quel
+        None if compact.starts_with("00") && !compact.starts_with("000") => {
+            let after_zeros = trimmed
+                .char_indices()
+                .filter(|(_, c)| c.is_ascii_digit())
+                .nth(1)
+                .map_or(trimmed.len(), |(i, c)| i + c.len_utf8());
+            let rest =
+                trimmed[after_zeros..].trim_start_matches([' ', '.', '-', '\u{a0}', '\u{202f}']);
+            format!("+{rest}")
+        }
         None => trimmed,
     }
 }
@@ -3005,10 +3017,33 @@ mod tests {
             ("+33 (0)6 39 98 06 25", "+33 6 39 98 06 25"),
             ("0033 6 39 98 06 25", "+33 6 39 98 06 25"),
             ("+41 22 000 00 00", "+41 22 000 00 00"),
+            // Indicatif international écrit « 00 » (habitude européenne) : devient « + », la saisie reste lisible
+            ("0041 22 000 00 00", "+41 22 000 00 00"),
+            ("00 41 22 000 00 00", "+41 22 000 00 00"),
+            ("0032-2-000-00-00", "+32-2-000-00-00"),
             ("", ""),
             ("   ", ""),
         ] {
             assert_eq!(normalize_phone(typed), tidy, "« {typed} »");
+        }
+        // Numéro étranger saisi avec « 00 » : accepté une fois mis en forme ; « 000… » reste refusé
+        for (typed, valid) in [
+            ("0041 22 000 00 00", true),
+            ("00 44 20 0000 0000", true),
+            ("000 41 22 000 00 00", false),
+            ("0041", false),
+        ] {
+            let mut p = BorrowerProfile {
+                contact_phone: typed.into(),
+                ..base.clone()
+            };
+            p.normalize_contact();
+            assert_eq!(
+                p.validate().is_ok(),
+                valid,
+                "« {typed} » → « {} »",
+                p.contact_phone
+            );
         }
         let mut p = BorrowerProfile {
             contact_email: "  prenom.nom@example.com ".into(),

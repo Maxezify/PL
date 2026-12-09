@@ -428,17 +428,44 @@
    * sans valeur reste tel quel. Rien d'autre n'est modifié, même dans une version que vous avez réécrite.
    */
   function fillContact(text, profile) {
-    const p = profile || {};
-    const values = {
-      name: String(p.display_name || '').trim(),
-      phone: String(p.contact_phone || '').trim(),
-      email: String(p.contact_email || '').trim(),
-    };
+    const values = contactValues(profile);
     let out = String(text);
     for (const [key, mark] of Object.entries(CONTACT_PLACEHOLDERS)) {
       if (values[key]) out = out.split(mark).join(values[key]);
     }
     return out;
+  }
+
+  function contactValues(profile) {
+    const p = profile || {};
+    return {
+      name: String(p.display_name || '').trim(),
+      phone: String(p.contact_phone || '').trim(),
+      email: String(p.contact_email || '').trim(),
+    };
+  }
+
+  /**
+   * Inverse de `fillContact`, appliqué à la version d'un courrier que vous avez modifiée avant de l'enregistrer :
+   * chaque ligne qui contient seulement votre nom, votre téléphone ou votre adresse e-mail actuels redevient son
+   * repère, pour que la signature suive vos coordonnées si vous les changez ensuite dans l'onglet Crédit. Une
+   * phrase qui les cite, ou un autre numéro, ne change pas. Si les repères (plus longs) faisaient dépasser la
+   * limite du serveur, la version tapée est gardée telle quelle.
+   */
+  function keepSignatureLive(text, profile, max = 8000) {
+    const original = String(text);
+    const values = contactValues(profile);
+    const marks = Object.keys(CONTACT_PLACEHOLDERS).filter((k) => values[k]);
+    if (!marks.length) return original;
+    const out = original
+      .split('\n')
+      .map((line) => {
+        const t = line.trim();
+        const key = t ? marks.find((k) => values[k] === t) : null;
+        return key ? line.replace(t, CONTACT_PLACEHOLDERS[key]) : line;
+      })
+      .join('\n');
+    return Array.from(out).length > max ? original : out;
   }
 
   /** Dimanche de Pâques (calendrier grégorien, algorithme de Meeus) au format « AAAA-MM-JJ ». */
@@ -3476,7 +3503,7 @@
       ],
       p5: [
         'L’avant-contrat est le premier vrai contrat de votre achat. On l’appelle « compromis » ou « promesse de vente » quand le logement existe déjà, et « contrat de réservation » quand il est neuf ou vendu en bail réel solidaire (BRS). Il fixe le prix, la date de la signature définitive et, surtout, les conditions qui vous protègent, comme le droit d’annuler l’achat si aucune banque ne vous accorde le prêt prévu.',
-        'Après l’avoir signé, la loi vous laisse 10 jours pour changer d’avis, sans avoir à vous justifier et sans pénalité. Vous versez en général une somme, le « dépôt de garantie », mais jamais directement au vendeur : elle reste bloquée chez le notaire ou sur un compte spécial à votre nom. Prenez le temps de tout lire et faites-vous expliquer chaque phrase que vous ne comprenez pas : c’est précisément le rôle du notaire.',
+        'Après l’avoir signé, la loi vous laisse 10 jours pour changer d’avis, sans avoir à vous justifier et sans pénalité. Vous versez en général une somme, le « dépôt de garantie », mais jamais directement au vendeur : elle est confiée à un tiers, le plus souvent le notaire (parfois l’agence immobilière qui a mené la vente, si elle dispose d’une garantie financière), ou, pour un achat sur plan, versée sur un compte spécial à votre nom. Prenez le temps de tout lire et faites-vous expliquer chaque phrase que vous ne comprenez pas : c’est précisément le rôle du notaire.',
       ],
       p6: [
         'Maintenant que vous avez un logement et un avant-contrat signé, vous pouvez faire la vraie demande de prêt. Cette fois, la banque étudie votre projet réel (le prix exact, le logement, vos aides) et, si elle accepte, elle vous enverra une « offre de prêt », c’est-à-dire le contrat de crédit lui-même.',
@@ -3597,7 +3624,7 @@
       'conditions-suspensives': [
         'Une « condition suspensive » est une clause de l’avant-contrat qui dit, en substance : « la vente ne se fera que si tel événement se produit ». La plus importante pour vous est la condition d’obtention du prêt : si le prêt décrit dans la clause vous est refusé alors que vous l’avez demandé correctement, la vente est annulée et vous récupérez votre dépôt de garantie.',
         'C’est votre filet de sécurité, et il ne protège bien que s’il est bien rédigé. La clause doit décrire précisément le prêt que vous cherchez : son montant maximal, sa durée et son taux maximal. Ensuite, vous devez demander exactement ce prêt-là, et garder la preuve de vos demandes : si vous demandiez un prêt différent (plus élevé, plus court), un refus ne vous protégerait plus.',
-        'Le « dépôt de garantie » est une somme versée à la signature de l’avant-contrat pour montrer votre engagement (dans l’ancien, l’usage va de 5 à 10 % du prix). Il est bloqué chez le notaire, jamais remis au vendeur, et il est déduit du prix le jour de l’acte. Le notaire relit ces clauses avec vous : demandez-lui de vous expliquer chacune d’elles avant de signer.',
+        'Le « dépôt de garantie » est une somme versée à la signature de l’avant-contrat pour montrer votre engagement (dans l’ancien, l’usage va de 5 à 10 % du prix). Il est confié à un tiers, le plus souvent le notaire (parfois l’agence immobilière, si elle dispose d’une garantie financière), jamais au vendeur, et il est déduit du prix le jour de l’acte. Le notaire relit ces clauses avec vous : demandez-lui de vous expliquer chacune d’elles avant de signer.',
       ],
       'contrat-reservation': [
         'Le « contrat de réservation » est l’avant-contrat du neuf et du bail réel solidaire. Le vendeur (promoteur ou organisme) vous réserve un logement précis, et vous vous engagez à l’acheter à la fin des démarches. Le contrat décrit le logement (plans et « notice descriptive », qui liste les matériaux et équipements), le prix, la date de livraison prévue et le montant du dépôt de garantie.',
@@ -3618,7 +3645,7 @@
       'concurrence-banques': [
         '« Mettre les banques en concurrence », c’est demander à plusieurs banques une proposition écrite pour le même prêt, puis vous servir de la meilleure pour obtenir de meilleures conditions. C’est une pratique normale, que les banques connaissent bien : demander une proposition ne vous engage à rien, et refuser une offre de prêt ne vous coûte rien.',
         'Ne regardez pas seulement le taux d’intérêt. Le vrai prix d’un crédit comprend aussi l’assurance emprunteur, la garantie, les frais de dossier, les éventuels frais de compte et les honoraires de courtier. Le « TAEG » (taux annuel effectif global) rassemble ces coûts en un seul pourcentage, et l’onglet Banques calcule le coût réel de chaque proposition, en euros, sur la durée pendant laquelle vous pensez garder le logement.',
-        `Une petite différence de taux paraît minime, mais sur 20 ou 25 ans elle représente souvent des milliers d’euros : le temps passé à comparer est l’un des plus rentables de tout l’achat. ${broker ? `En mode courtier, c’est le courtier qui sollicite les autres banques ; vous gardez ${ref} comme point de comparaison, et vous lui dites par écrit quelles banques vous sollicitez vous-même, pour qu’aucune ne reçoive votre dossier deux fois.` : `${ref} reste votre point de comparaison : chaque proposition écrite reçue ailleurs vous dira si elle est compétitive.`}`,
+        `Une petite différence de taux paraît minime, mais sur 20 ou 25 ans elle représente souvent des milliers d’euros : le temps passé à comparer est l’un des plus rentables de tout l’achat. ${broker ? `En mode courtier, c’est le courtier qui sollicite les autres banques ; vous gardez ${ref} comme point de comparaison, et vous dites au courtier, par écrit, quelles banques vous sollicitez vous-même, pour qu’aucune ne reçoive votre dossier deux fois.` : `${ref} reste votre point de comparaison : chaque proposition écrite reçue ailleurs vous dira si elle est compétitive.`}`,
         'Relancez poliment chaque banque une semaine après votre demande, et notez chaque réponse écrite dans l’onglet Banques. Méfiez-vous des contreparties floues (ouvrir un compte, y faire verser votre salaire, souscrire d’autres produits) : demandez toujours leur coût en euros avant d’accepter.',
       ],
       'assurance-delegation': [
@@ -3738,7 +3765,7 @@
    */
   const GLOSSARY = [
     { term: 'Accord de principe', def: 'Réponse écrite d’une banque qui indique combien elle serait prête à vous prêter, sur quelle durée et à quelles conditions approximatives, après avoir étudié vos revenus, vos charges et votre épargne. Il n’engage pas la banque : seule l’offre de prêt le fera.' },
-    { term: 'Acte authentique', def: 'Acte de vente définitif, rédigé et signé chez le notaire. C’est lui qui fait de vous le propriétaire. Le notaire le conserve, ce qui lui donne une force juridique particulière, et le fait enregistrer au service de la publicité foncière.' },
+    { term: 'Acte authentique', def: 'Acte de vente définitif, rédigé et signé chez le notaire. C’est lui qui fait de vous le propriétaire. Comme il est établi par un notaire, officier public, ce qu’il constate fait foi, et les engagements qu’il contient (payer le prix, par exemple) peuvent être exécutés sans passer par un juge. Le notaire en garde l’original et le fait publier au service de la publicité foncière : votre achat devient alors opposable à tous.' },
     { term: 'Apport', def: 'Part de votre épargne que vous mettez dans l’achat. Il sert d’abord à payer les frais (notaire, garantie, dossier), que les banques financent rarement ; ce qui reste diminue la somme à emprunter, donc les intérêts.' },
     { term: 'Appels de fonds', def: 'Dans un achat sur plan, paiements échelonnés que le promoteur demande au fil du chantier. La loi plafonne ce qui peut être réclamé à chaque étape : 35 % du prix à l’achèvement des fondations, 70 % à la mise hors d’eau, 95 % à l’achèvement, le solde à la livraison.' },
     { term: 'Assemblée générale', def: 'Réunion, au moins une fois par an, des copropriétaires d’un immeuble. Elle vote le budget, les travaux et les règles de la copropriété. Ses comptes rendus, les procès-verbaux, révèlent les travaux décidés ou à venir.' },
@@ -3755,7 +3782,7 @@
     { term: 'Délai de réflexion', def: 'Les 10 jours qui suivent la réception de l’offre de prêt, pendant lesquels vous ne pouvez pas l’accepter. Vous pouvez la signer au plus tôt le 11e jour : ce délai vous laisse le temps de tout vérifier, et il ne peut pas être raccourci.' },
     { term: 'Délai de rétractation', def: 'Les 10 jours qui suivent la notification de l’avant-contrat, pendant lesquels vous pouvez renoncer à l’achat sans donner de raison et sans pénalité. Ils commencent le lendemain de la première présentation de la lettre recommandée qui vous le notifie, ou de sa remise en main propre.' },
     { term: 'Délégation d’assurance', def: 'Choix d’une assurance emprunteur auprès d’un autre assureur que celui de la banque, souvent moins cher. La banque doit l’accepter si les garanties sont équivalentes à celles qu’elle exige, sans changer le taux du prêt, et motiver tout refus par écrit.' },
-    { term: 'Dépôt de garantie', def: 'Somme versée à la signature de l’avant-contrat pour montrer votre engagement, déduite ensuite du prix. Elle n’est jamais remise au vendeur : elle reste bloquée chez le notaire ou sur un compte spécial à votre nom, et vous est rendue si une condition suspensive n’est pas remplie.' },
+    { term: 'Dépôt de garantie', def: 'Somme versée à la signature de l’avant-contrat pour montrer votre engagement, déduite ensuite du prix. Elle n’est jamais remise au vendeur : elle est confiée à un tiers, le plus souvent le notaire (parfois l’agence immobilière, si elle dispose d’une garantie financière), ou, pour un achat sur plan, versée sur un compte spécial à votre nom. Elle vous est rendue si vous vous rétractez dans les 10 jours ou si une condition suspensive n’est pas remplie.' },
     { term: 'Domiciliation des revenus', def: 'Engagement de faire verser votre salaire sur un compte de la banque qui vous prête. Elle ne peut vous être demandée qu’en échange d’un avantage individualisé écrit dans l’offre, et pour 10 ans au plus.' },
     { term: 'DPE', def: 'Diagnostic de performance énergétique : il classe un logement de A (très économe) à G (très gourmand en énergie) selon sa consommation et ses émissions de gaz à effet de serre. Il donne une idée des factures, pèse sur le prix et conditionne le droit de louer le logement.' },
     { term: 'DVF', def: '« Demandes de valeurs foncières » : base de données publiée par l’État qui recense les prix réellement payés lors des ventes immobilières. Elle permet de comparer un prix affiché à ce qui s’est vraiment vendu à proximité.' },
@@ -3897,7 +3924,7 @@ ${esc(l.body)}</textarea>
     });
     return `
       <div class="rm-letters">
-        <p class="rm-letters-intro"><strong>Demande${letters.length > 1 ? 's' : ''} écrite${letters.length > 1 ? 's' : ''} à faire.</strong> Le texte ci-dessous est un exemple déjà rédigé pour vous, avec vos propres chiffres. Remplacez chaque passage entre [crochets] par la bonne information (une date, un nom, une adresse…), relisez tranquillement l’ensemble, puis copiez-le dans votre e-mail ou votre courrier. La signature reprend votre nom, votre téléphone et votre adresse e-mail saisis dans l’onglet Crédit & Dossier LBP, rubrique « 1. Informations de base » : remplissez-les une fois là-bas, et ils apparaîtront dans tous les courriers. Ce que vous modifiez ici est enregistré avec la feuille de route ; le bouton « Revenir à l’exemple » efface vos changements et remet le texte d’origine.</p>
+        <p class="rm-letters-intro"><strong>Demande${letters.length > 1 ? 's' : ''} écrite${letters.length > 1 ? 's' : ''} à faire.</strong> Le texte ci-dessous est un exemple déjà rédigé pour vous, avec vos propres chiffres. Remplacez chaque passage entre [crochets] par la bonne information (une date, un nom, une adresse…), relisez tranquillement l’ensemble, puis copiez-le dans votre e-mail ou votre courrier. La signature reprend votre nom, votre téléphone et votre adresse e-mail saisis dans l’onglet Crédit & Dossier LBP, rubrique « 1. Informations de base » : remplissez-les une fois là-bas, et ils apparaîtront dans tous les courriers, y compris ceux que vous avez déjà modifiés. Ce que vous modifiez ici est enregistré avec la feuille de route ; le bouton « Revenir à l’exemple » efface vos changements et remet le texte d’origine.</p>
         ${blocks.join('')}
       </div>`;
   }
@@ -4063,10 +4090,10 @@ ${esc(l.body)}</textarea>
       .filter(Boolean)
       .join(' ');
     const details = step.details && step.details.length
-      ? `<div class="rm-details"><strong>Pour comprendre</strong>${step.details.map((p) => `<p>${txt(p)}</p>`).join('')}</div>`
+      ? `<div class="rm-details"><strong>Pour comprendre</strong><div class="rm-prose">${step.details.map((p) => `<p>${txt(p)}</p>`).join('')}</div></div>`
       : '';
     const plainHtml = step.plain && step.plain.length
-      ? `<div class="rm-plain"><strong class="rm-plain-title">En clair</strong>${step.plain.map((p) => `<p>${txt(p)}</p>`).join('')}</div>`
+      ? `<div class="rm-plain"><strong class="rm-plain-title">En clair</strong><div class="rm-prose">${step.plain.map((p) => `<p>${txt(p)}</p>`).join('')}</div></div>`
       : '';
     return `
       <article class="rm-step ${step.done ? 'is-done' : ''} ${step.overdue ? 'is-late' : ''} ${step.optional ? 'is-optional' : ''}" data-rm-step="${txt(step.id)}">
@@ -4107,7 +4134,7 @@ ${esc(step.note)}</textarea>
     return `
       <details class="rm-guide panel" data-rm-panel="guide"${panelOpen(opts, 'guide')}>
         <summary><span class="rm-panel-title">Comment lire cette feuille de route</span><span class="rm-panel-sub">À lire en premier si vous débutez · 2 minutes</span></summary>
-        <div class="rm-guide-body">${READING_GUIDE.map((g) => `<p><strong>${txt(g.lead)}</strong> ${txt(g.text)}</p>`).join('')}</div>
+        <div class="rm-guide-body rm-prose rm-prose-items">${READING_GUIDE.map((g) => `<p><strong>${txt(g.lead)}</strong> ${txt(g.text)}</p>`).join('')}</div>
       </details>`;
   }
 
@@ -4159,9 +4186,9 @@ ${esc(step.note)}</textarea>
         const counted = ph.steps.filter((s) => !s.optional || s.done);
         const done = counted.filter((s) => s.done).length;
         const optionalLeft = ph.steps.length - counted.length;
-        const intro = ph.intro && ph.intro.length ? `<div class="rm-phase-intro">${ph.intro.map((p) => `<p>${txt(p)}</p>`).join('')}</div>` : '';
+        const intro = ph.intro && ph.intro.length ? `<div class="rm-phase-intro"><div class="rm-prose">${ph.intro.map((p) => `<p>${txt(p)}</p>`).join('')}</div></div>` : '';
         const phasePlain = ph.plain && ph.plain.length
-          ? `<div class="rm-phase-plain"><strong class="rm-plain-title">Ce chapitre en clair</strong>${ph.plain.map((p) => `<p>${txt(p)}</p>`).join('')}</div>`
+          ? `<div class="rm-phase-plain"><strong class="rm-plain-title">Ce chapitre en clair</strong><div class="rm-prose">${ph.plain.map((p) => `<p>${txt(p)}</p>`).join('')}</div></div>`
           : '';
         return `<section class="rm-phase" data-rm-phase="${txt(ph.id)}">
           <header class="rm-phase-head">
@@ -4222,8 +4249,7 @@ ${esc(step.note)}</textarea>
             next
               ? `<h3>${txt(next.title)}</h3>
                  <p class="rm-muted">${txt(next.phaseTitle)} · ${next.due ? `à faire avant le ${txt(fmtDate(next.due))}` : txt(next.dueLabel || '')}</p>
-                 ${next.plain && next.plain.length ? `<p class="rm-next-plain">${txt(next.plain[0])}</p>` : ''}
-                 <p>${txt(next.why)}</p>
+                 <div class="rm-next-text rm-prose rm-prose-2">${next.plain && next.plain.length ? `<p class="rm-next-plain">${txt(next.plain[0])}</p>` : ''}<p>${txt(next.why)}</p></div>
                  <button type="button" class="btn btn-primary btn-sm" data-rm-jump="${txt(next.id)}">Ouvrir l’étape</button>`
               : '<h3>Tout est fait.</h3><p>Félicitations, et bienvenue chez vous.</p>'
           }
@@ -4292,6 +4318,7 @@ ${esc(step.note)}</textarea>
     nbsp,
     placeholderCount,
     cleanUserText,
+    keepSignatureLive,
     renderCollectedPanelHtml,
     facts: { FACTS, FACT_GROUPS, LOCKED_FIELD_LABELS, parseFact, formatFact, factNotes, collectedLocks, knownFacts },
     resourceCapRows,

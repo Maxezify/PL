@@ -2210,12 +2210,42 @@ html[data-theme="dark"] .leaflet-popup-tip {
 /* Explications « En clair » : chaque chapitre et chaque étape racontés à qui découvre l'achat */
 .rm-plain { margin: 0 0 12px; padding: 10px 14px; border-left: 3px solid var(--accent-emerald); background: var(--accent-emerald-bg); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .rm-plain-title { display: block; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-primary); margin-bottom: 6px; }
-.rm-plain p { margin: 0 0 8px; font-size: 13.5px; line-height: 1.65; color: var(--ink-primary); max-width: 78ch; }
+.rm-plain p { margin: 0 0 8px; font-size: 13.5px; line-height: 1.65; color: var(--ink-primary); }
 .rm-plain p:last-child { margin-bottom: 0; }
 .rm-phase-plain { padding: 12px 16px; border-bottom: 1px solid var(--border-hairline); background: var(--accent-emerald-bg); font-size: 13.5px; line-height: 1.65; color: var(--ink-primary); }
-.rm-phase-plain p { margin: 0 0 8px; max-width: 82ch; }
+.rm-phase-plain p { margin: 0 0 8px; }
 .rm-phase-plain p:last-child { margin-bottom: 0; }
 .rm-next-plain { color: var(--ink-primary); }
+
+/* Textes longs (« En clair », introductions, « Pour comprendre », guide de lecture, prochaine action) :
+   ils occupent toute la largeur disponible en se répartissant en colonnes, comme dans un journal.
+   Une colonne fait au moins 20em (environ 45 caractères) : une seule colonne dans une fenêtre étroite,
+   deux ou trois sur un écran large, quatre ou cinq sur un très grand écran. Les lignes gardent ainsi
+   une longueur confortable à lire (45 à 90 caractères environ), quelle que soit la taille de l'écran. */
+.rm-prose { columns: 20em 3; column-gap: 2.25em; column-rule: 1px solid var(--border-hairline); }
+.rm-prose p { orphans: 2; widows: 2; }
+.rm-prose.rm-prose-2 { columns: 20em 2; }
+/* Guide de lecture : rubriques courtes et indépendantes, chacune d'un seul tenant */
+.rm-prose.rm-prose-items { columns: 19em 4; }
+.rm-prose-items p { break-inside: avoid; }
+/* Très grand écran : une colonne de plus à chaque palier, pour que les lignes ne dépassent pas 90 caractères.
+   Le guide (huit rubriques) passe de quatre colonnes de deux rubriques à six, puis à huit. */
+@media (min-width: 2300px) {
+  .rm-prose { column-count: 4; }
+  .rm-prose.rm-prose-2 { column-count: 3; }
+}
+@media (min-width: 2700px) {
+  .rm-prose.rm-prose-items { column-count: 6; }
+}
+@media (min-width: 3000px) {
+  .rm-prose { column-count: 5; }
+  .rm-prose.rm-prose-2 { column-count: 4; }
+}
+@media (min-width: 3600px) {
+  .rm-prose { column-count: 6; }
+  .rm-prose.rm-prose-2 { column-count: 5; }
+  .rm-prose.rm-prose-items { column-count: 8; }
+}
 
 /* Guide de lecture et lexique : encadrés repliables */
 .rm-guide, .rm-glossary { padding: 0; }
@@ -2227,7 +2257,7 @@ html[data-theme="dark"] .leaflet-popup-tip {
 .rm-panel-title { font-size: 15px; font-weight: 700; color: var(--ink-primary); }
 .rm-panel-sub { font-size: 12.5px; color: var(--ink-muted); }
 .rm-guide-body { padding: 0 18px 16px 40px; font-size: 13.5px; line-height: 1.65; color: var(--ink-primary); }
-.rm-guide-body p { margin: 0 0 10px; max-width: 82ch; }
+.rm-guide-body p { margin: 0 0 10px; }
 .rm-guide-body p:last-child { margin-bottom: 0; }
 .rm-glossary-intro { margin: 0 18px 12px 40px; font-size: 13px; line-height: 1.6; color: var(--ink-secondary); max-width: 82ch; }
 .rm-glossary-list { margin: 0; padding: 0 18px 16px 40px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 4px 24px; }
@@ -2385,6 +2415,7 @@ html[data-theme="dark"] .leaflet-popup-tip {
   .rm-glossary { box-shadow: none; break-before: page; }
   .rm-glossary > summary::before { content: none; }
   .rm-plain, .rm-phase-plain { break-inside: avoid; }
+  .rm-prose, .rm-prose.rm-prose-2, .rm-prose.rm-prose-items { columns: auto; column-rule: none; }
 }
 
 

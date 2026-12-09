@@ -10736,8 +10736,7 @@ mod tests {
         );
     }
 
-    /// Réponses recueillies dans la feuille de route : elles remplacent les hypothèses du profil et du
-    /// simulateur, verrouillent les champs concernés et restent la seule voie pour les modifier.
+    /// Coordonnées (téléphone, e-mail) : mises en forme, vérifiées à l'enregistrement et gardées dans les sauvegardes.
     #[tokio::test]
     async fn contact_details_are_tidied_checked_and_kept_in_backups() {
         use axum::body::Body;
@@ -10816,6 +10815,8 @@ mod tests {
         );
     }
 
+    /// Réponses recueillies dans la feuille de route : elles remplacent les hypothèses du profil et du
+    /// simulateur, verrouillent les champs concernés et restent la seule voie pour les modifier.
     #[tokio::test]
     async fn collected_facts_fill_the_profile_and_simulator_which_cannot_override_them() {
         use axum::body::Body;

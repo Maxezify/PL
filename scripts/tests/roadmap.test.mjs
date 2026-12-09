@@ -1099,6 +1099,37 @@ test('coordonnées : une version modifiée qui a gardé les crochets de signatur
   assert.equal(step(own, 'rdv-banque').letters[0].body, 'Texte [à compléter]\n06 39 98 06 25');
 });
 
+test('coordonnées : un courrier modifié à la main garde une signature qui suit le profil', () => {
+  const contact = { display_name: 'Prénom Nom', contact_phone: '06 39 98 06 25', contact_email: 'prenom.nom@example.com' };
+  const profile = { ...baseInput().profile, ...contact };
+  const shown = step(R.buildRoadmap(baseInput({ profile })), 'rdv-banque').letters[0].body;
+  // Ce que vous tapez dans la zone : une formule changée, un post-scriptum après la signature
+  const typed = `${shown.replace('Madame, Monsieur,', 'Bonjour Madame Martin,')}\nP.-S. : merci.`;
+  const stored = R.keepSignatureLive(typed, profile);
+  assert.ok(!stored.includes('06 39 98 06 25') && !stored.includes('prenom.nom@example.com') && !/\nPrénom Nom\n/.test(stored));
+  assert.match(stored, /\n\[Vos prénom et nom\]\n\[Téléphone\]\n\[Adresse e-mail\]\nP\.-S\. : merci\.$/);
+  assert.match(stored, /Bonjour Madame Martin,/);
+  const withLetter = (p) => step(R.buildRoadmap(baseInput({ profile: p, progress: { steps: { 'rdv-banque': { letters: { 'accord-principe': stored } } } } })), 'rdv-banque').letters[0];
+  // Même profil : exactement ce que vous avez tapé, toujours « modifié par vous »
+  const same = withLetter(profile);
+  assert.equal(same.body, typed);
+  assert.equal(same.edited, true);
+  // Téléphone et e-mail changés ensuite dans l'onglet Crédit : la signature suit, votre texte reste
+  const moved = withLetter({ ...profile, contact_phone: '07 00 00 00 01', contact_email: 'autre@example.com' });
+  assert.ok(moved.body.endsWith('\nPrénom Nom\n07 00 00 00 01\nautre@example.com\nP.-S. : merci.'), moved.body.slice(-80));
+  assert.match(moved.body, /Bonjour Madame Martin,/);
+  // Seule une ligne qui est exactement une de vos coordonnées change : une phrase ou un autre numéro restent
+  assert.equal(
+    R.keepSignatureLive('Je suis Prénom Nom, joignable au 01 99 00 10 34.\n  06 39 98 06 25  \nPrénom Nom', profile),
+    'Je suis Prénom Nom, joignable au 01 99 00 10 34.\n  [Téléphone]  \n[Vos prénom et nom]'
+  );
+  // Sans coordonnées dans le profil : rien ne change
+  assert.equal(R.keepSignatureLive(typed, {}), typed);
+  // Jamais au-delà de la limite du serveur (8 000 caractères) : la version tapée est alors gardée telle quelle
+  const long = `${'a'.repeat(7985)}\nPrénom Nom`;
+  assert.equal(R.keepSignatureLive(long, profile), long);
+});
+
 test('plafonds de ressources du foyer : repris des barèmes dans le profil officiel et l’étape Action Logement', () => {
   const caps = { household_size: 2, psla_category: 3, intermediate_category: 2, ptz_cap: 73500, brs_cap: 76105, tva55_cap: 76105, action_logement_cap: 66276 };
   // Sans revenu fiscal de référence : à vérifier ; sous et au-dessus du plafond : marge ou dépassement chiffrés
@@ -1251,6 +1282,51 @@ test('pédagogie : guide de lecture, explications en clair et lexique affichés,
   // Prochaine action : sa première explication en clair est reprise
   assert.ok(m.stats.next && m.stats.next.plain.length);
   assert.match(html, /<p class="rm-next-plain">/, 'prochaine action expliquée');
+});
+
+test('pédagogie : chaque texte long est posé dans un bloc à colonnes adaptées à la largeur de l’écran', () => {
+  const m = R.buildRoadmap(baseInput());
+  const html = R.renderRoadmapHtml(m, { openIds: new Set(['apport-matelas']) });
+  const steps = m.phases.flatMap((p) => p.steps);
+  const count = (re) => (html.match(re) || []).length;
+  // Le titre reste au-dessus, sur toute la largeur ; seuls les paragraphes se répartissent en colonnes
+  assert.equal(count(/<div class="rm-plain"><strong class="rm-plain-title">En clair<\/strong><div class="rm-prose">/g), steps.length);
+  assert.equal(count(/<div class="rm-phase-plain"><strong class="rm-plain-title">Ce chapitre en clair<\/strong><div class="rm-prose">/g), m.phases.length);
+  assert.equal(count(/<div class="rm-phase-intro"><div class="rm-prose">/g), m.phases.filter((p) => p.intro && p.intro.length).length);
+  assert.equal(count(/<div class="rm-details"><strong>Pour comprendre<\/strong><div class="rm-prose">/g), steps.filter((s) => s.details && s.details.length).length);
+  // Guide : chaque rubrique reste d'un seul tenant ; prochaine action : au plus deux colonnes
+  assert.match(html, /<div class="rm-guide-body rm-prose rm-prose-items">/);
+  assert.match(html, /<div class="rm-next-text rm-prose rm-prose-2"><p class="rm-next-plain">/);
+  // Plus de largeur maximale en caractères : c'est elle qui laissait un grand vide à droite sur grand écran
+  const css = readFileSync(new URL('../../ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.rm-prose \{ columns: 20em 3;/);
+  for (const sel of ['.rm-plain p', '.rm-phase-plain p', '.rm-guide-body p']) {
+    const rule = css.match(new RegExp(`^${sel.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`, 'm'));
+    assert.ok(rule, `règle ${sel}`);
+    assert.doesNotMatch(rule[1], /max-width/, `${sel} sans largeur maximale`);
+  }
+});
+
+test('pédagogie : dépôt de garantie, acte authentique et courtier décrits sans approximation', () => {
+  const g = Object.fromEntries(R.glossary.map((e) => [e.term, e.def]));
+  // Dépôt de garantie : confié à un tiers (notaire le plus souvent, agence avec garantie financière, compte spécial en
+  // VEFA : articles L271-2 et R261-29 du CCH), rendu en cas de rétractation ou de condition suspensive non réalisée
+  assert.match(g['Dépôt de garantie'], /le plus souvent le notaire/);
+  assert.match(g['Dépôt de garantie'], /garantie financière/);
+  assert.match(g['Dépôt de garantie'], /achat sur plan/);
+  assert.match(g['Dépôt de garantie'], /rétract/);
+  // Acte authentique : sa force vient du notaire, officier public ; la publicité foncière le rend opposable à tous
+  assert.match(g['Acte authentique'], /officier public/);
+  assert.match(g['Acte authentique'], /publicité foncière/);
+  assert.doesNotMatch(g['Acte authentique'], /Le notaire le conserve, ce qui lui donne/);
+  const texts = (m) => allSteps(m).flatMap((s) => [...(s.plain || []), ...(s.details || [])]).concat(m.phases.flatMap((ph) => ph.plain || [])).join('\n');
+  for (const route of ['ancien', 'neuf', 'brs']) {
+    const all = texts(R.buildRoadmap(brokerInput({ progress: { route, steps: {} }, bankComparison: bankComparison('switch') })));
+    assert.doesNotMatch(all, /bloquée? chez le notaire/, `${route} : le dépôt n'est pas toujours chez le notaire`);
+    assert.doesNotMatch(all, /vous lui dites par écrit/, `${route} : « lui » ambigu (le courtier ou la banque ?)`);
+  }
+  const broker = R.buildRoadmap(brokerInput({ progress: { route: 'ancien', steps: {} }, bankComparison: bankComparison('switch') }));
+  assert.match(step(broker, 'concurrence-banques').plain.join(' '), /vous dites au courtier, par écrit, quelles banques/);
 });
 
 test('pédagogie : chaque règle d’or est expliquée, sans changer la règle', () => {

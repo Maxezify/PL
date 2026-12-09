@@ -763,7 +763,8 @@
     // Nettoyée comme le serveur l'exige : un caractère invisible collé ne bloque plus l'enregistrement
     const value = text == null ? null : window.MaxenceRoadmap.cleanUserText(text, 8000);
     if (value == null || (example && value === example.example)) delete letters[letterId];
-    else letters[letterId] = value;
+    // Signature enregistrée sous forme de repères : elle suivra un changement de téléphone ou d'e-mail
+    else letters[letterId] = window.MaxenceRoadmap.keepSignatureLive(value, state.data && state.data.profile, 8000);
     steps[stepId] = { ...cur, letters };
     if (!Object.keys(letters).length) delete steps[stepId].letters;
   }
@@ -790,6 +791,8 @@
 
   function bindRoadmapEvents() {
     const rootEl = $('#roadmap-root');
+    if (!rootEl || rootEl.dataset.bound) return;
+    rootEl.dataset.bound = '1';
     // Guide de lecture et lexique : leur ouverture survit aux re-rendus (« toggle » ne remonte pas : écoute en capture)
     rootEl.addEventListener(
       'toggle',
@@ -802,8 +805,6 @@
       },
       true
     );
-    if (!rootEl || rootEl.dataset.bound) return;
-    rootEl.dataset.bound = '1';
 
     rootEl.addEventListener('change', (ev) => {
       const t = ev.target;
@@ -4180,7 +4181,9 @@
    */
   function renderResourceCaps(rfrTyped) {
     const box = $('#resource-caps');
-    if (!box || !state.data || !window.MaxenceRoadmap) return;
+    const body = $('#resource-caps-body');
+    const live = $('#resource-caps-status');
+    if (!box || !body || !live || !state.data || !window.MaxenceRoadmap) return;
     const d = state.data;
     const caps = d.resource_caps;
     const rows = window.MaxenceRoadmap.resourceCapRows(caps, d.profile, rfrTyped);
@@ -4191,7 +4194,12 @@
     box.classList.remove('hidden');
     const n = Number(caps.household_size) || 1;
     const status = { under: 'Sous le plafond', over: 'Au-dessus', unknown: 'À vérifier' };
-    box.innerHTML = `
+    // Vous êtes déjà dans l'onglet Crédit, rubrique 3 : le revenu à renseigner est juste au-dessus du tableau
+    const situation = (r) =>
+      r.status === 'unknown'
+        ? 'Renseignez le revenu fiscal de référence ci-dessus pour le comparer à ce plafond.'
+        : capitalize(r.verdict.replace(/^[^:]+ : /, ''));
+    body.innerHTML = `
       <h3 class="resource-caps-title" id="resource-caps-title">Vos plafonds de ressources (foyer de ${n} personne${n > 1 ? 's' : ''}, zone A)</h3>
       <p>Chaque aide ci-dessous n'est accessible que si le revenu fiscal de référence de votre foyer ne dépasse pas un plafond. Ce plafond dépend du nombre de personnes qui vivront dans le logement (rubrique 1) ; l'application le lit dans l'onglet Barèmes, mis à jour à chaque nouvelle année. La comparaison suit le revenu que vous tapez ci-dessus, avant même d'enregistrer.</p>
       <table class="compact-table">
@@ -4202,12 +4210,24 @@
               (r) => `<tr>
                 <th scope="row">${esc(r.label)}</th>
                 <td class="num">${fmtEur(r.cap)}</td>
-                <td class="resource-caps-status"><strong>${esc(status[r.status])}</strong><small>${esc(capitalize(r.verdict.replace(/^[^:]+ : /, '')))} ${esc(r.note)}</small></td>
+                <td class="resource-caps-status"><strong>${esc(status[r.status])}</strong><small>${esc(situation(r))} ${esc(r.note)}</small></td>
               </tr>`
             )
             .join('')}
         </tbody>
       </table>`;
+    // Lecteur d'écran : un résumé court, annoncé pendant la frappe seulement quand une situation change
+    const short = { ptz: 'PTZ', brs: 'BRS', tva55: 'TVA à 5,5 %', al: 'Action Logement' };
+    const summary = rows.every((r) => r.status === 'unknown')
+      ? ''
+      : `Vos plafonds de ressources. ${rows.map((r) => `${short[r.id] || r.label} : ${status[r.status].toLocaleLowerCase('fr-FR')}`).join(' ; ')}.`;
+    if (rfrTyped === undefined) {
+      live.textContent = '';
+      live.dataset.summary = summary;
+    } else if (live.dataset.summary !== summary) {
+      live.dataset.summary = summary;
+      live.textContent = summary;
+    }
     // Aides réglées dans les barèmes, rappelées à côté des cases qui les ouvrent
     const b = d.baremes || {};
     const alHint = $('#al-loan-hint');

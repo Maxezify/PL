@@ -742,3 +742,205 @@ test('informations recueillies : saisies dans la feuille de route, reprises en l
   assert.deepEqual(errors, []);
   await ctx.close();
 });
+
+// Mesure, dans la page, de chaque texte long : lignes réellement affichées (une ligne = un fragment de texte
+// par colonne et par hauteur), caractères par ligne, et jusqu'où le texte va vers la droite de son bloc.
+function measureProse(selectors) {
+  return selectors.map((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return { sel, missing: true };
+    const cs = getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    const left = box.left + parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth);
+    const right = box.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
+    // Fragments de texte seulement (sans les boîtes des paragraphes) : un par ligne et par nœud de texte
+    const rects = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      rects.push(...[...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0));
+    }
+    // Fragments à la même hauteur : une même ligne s'ils se touchent, deux colonnes s'ils sont séparés
+    const byTop = new Map();
+    for (const r of rects) {
+      const k = Math.round(r.top);
+      if (!byTop.has(k)) byTop.set(k, []);
+      byTop.get(k).push(r);
+    }
+    const widths = [];
+    const starts = [];
+    for (const row of byTop.values()) {
+      row.sort((a, b) => a.left - b.left);
+      let start = row[0].left;
+      for (let i = 1; i <= row.length; i++) {
+        if (i === row.length || row[i].left - row[i - 1].right > 12) {
+          widths.push(row[i - 1].right - start);
+          starts.push(start);
+          if (i < row.length) start = row[i].left;
+        }
+      }
+    }
+    // Colonnes possibles à cette largeur (règle CSS : autant de colonnes de largeur minimale que la place permet,
+    // dans la limite du nombre maximal), et colonnes réellement remplies
+    const avail = right - left;
+    const colW = parseFloat(cs.columnWidth);
+    const gap = parseFloat(cs.columnGap) || 0;
+    const maxN = parseInt(cs.columnCount, 10);
+    const cols = Number.isFinite(colW)
+      ? Math.max(1, Math.min(Number.isFinite(maxN) ? maxN : Infinity, Math.floor((avail + gap) / (colW + gap))))
+      : Number.isFinite(maxN) ? maxN : 1;
+    const used = new Set(starts.map((x) => Math.floor((x - left + 2) / ((avail + gap) / cols)))).size;
+    // Largeur moyenne d'un caractère dans ce bloc, puis longueur des lignes pleines (90e centile) :
+    // la dernière ligne, courte, de chaque paragraphe ne fausse pas la mesure
+    const chars = [...el.querySelectorAll('p')].reduce((s, p) => s + p.textContent.trim().length, 0);
+    const charW = widths.reduce((s, w) => s + w, 0) / Math.max(1, chars);
+    const perLine = widths.map((w) => w / charW).sort((a, b) => a - b);
+    const maxRight = Math.max(...rects.map((r) => r.right));
+    return {
+      sel,
+      cpl: Math.round(perLine[Math.floor(perLine.length * 0.9)] || 0),
+      reach: +((maxRight - left) / (right - left)).toFixed(2),
+      lines: widths.length,
+      cols,
+      used,
+      overflow: rects.some((r) => r.right > right + 1 || r.left < left - 1),
+    };
+  });
+}
+
+test('feuille de route : « En clair », guide de lecture et explications s’adaptent à la largeur de l’écran', { skip: SKIP, timeout: 120000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  await page.click('#nav-roadmap');
+  await page.locator('.rm-guide').waitFor();
+  await page.locator('.rm-guide > summary').click();
+  await page.locator('[data-rm-expand="apport-matelas"]').click();
+  await page.locator('[data-rm-step="apport-matelas"] .rm-plain').waitFor();
+  const selectors = [
+    '.rm-guide-body',
+    '.rm-next-text',
+    '[data-rm-phase] .rm-phase-plain .rm-prose',
+    '[data-rm-phase] .rm-phase-intro .rm-prose',
+    '[data-rm-step="apport-matelas"] .rm-plain .rm-prose',
+    '[data-rm-step="apport-matelas"] .rm-details .rm-prose',
+  ];
+  // 1 080 px : fenêtre la plus étroite permise par l'application ; 2 560 px : très grand écran ; 3 440 px : écran
+  // ultra-large ; 3 840 px : écran 4K sans agrandissement
+  for (const width of [1080, 1366, 1920, 2560, 3440, 3840]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(150);
+    for (const m of await page.evaluate(measureProse, selectors)) {
+      assert.ok(!m.missing, `${width} px : ${m.sel} présent`);
+      // Lignes confortables : ni trop courtes (texte haché), ni trop longues (l'œil perd la ligne suivante)
+      assert.ok(m.cpl >= 40 && m.cpl <= 95, `${width} px : ${m.sel} : lignes de ${m.cpl} caractères`);
+      // Le texte occupe la largeur de son bloc : chaque colonne qui peut recevoir au moins trois lignes est remplie.
+      // Un texte court (deux paragraphes de trois lignes, par exemple) peut laisser la dernière colonne vide
+      // plutôt que d'être haché ligne à ligne.
+      const needed = Math.min(m.cols, Math.floor(m.lines / 3));
+      assert.ok(m.used >= needed, `${width} px : ${m.sel} : ${m.used} colonne(s) remplie(s) sur ${m.cols} pour ${m.lines} lignes`);
+      if (m.lines >= 3 * m.cols) assert.ok(m.reach >= 0.85, `${width} px : ${m.sel} n'occupe que ${Math.round(m.reach * 100)} % de la largeur`);
+      assert.ok(!m.overflow, `${width} px : ${m.sel} déborde de son bloc`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width} px : pas de défilement horizontal`);
+  }
+  // Sur papier : une seule colonne, plus simple à suivre d'une page à l'autre
+  await page.emulateMedia({ media: 'print' });
+  const printed = await page.evaluate(() => [...document.querySelectorAll('.rm-prose')].map((el) => getComputedStyle(el).columnCount));
+  assert.ok(printed.length > 10 && printed.every((c) => c === 'auto' || c === '1'), `impression en une colonne : ${[...new Set(printed)]}`);
+  await page.emulateMedia({ media: 'screen' });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('coordonnées : mises au propre, elles signent les courriers et la signature d’un courrier modifié suit le profil ; plafonds annoncés sans bruit', { skip: SKIP, timeout: 120000 }, async () => {
+  const { ctx, page, errors } = await openUi();
+  const original = (await (await fetch(`${base}/api/bootstrap`)).json()).profile;
+  const form = '#profile-form';
+  const putProfile = () => page.waitForResponse((r) => r.url().endsWith('/api/profile') && r.request().method() === 'PUT');
+  const putRoadmap = () => page.waitForResponse((r) => r.url().endsWith('/api/roadmap') && r.request().method() === 'PUT');
+  const openCredit = async () => {
+    await page.click('#nav-finance');
+    await page.waitForFunction(() => document.querySelector('#profile-form [name="display_name"]').value !== '');
+  };
+  const openLetter = async () => {
+    await page.click('#nav-roadmap');
+    const b = page.locator('[data-rm-expand="rdv-banque"]');
+    if ((await b.getAttribute('aria-expanded')) !== 'true') await b.click();
+    const area = page.locator('[data-rm-letter="rdv-banque"][data-rm-letter-id="accord-principe"]');
+    await area.waitFor();
+    return area;
+  };
+  try {
+    // Saisie libre, mise au propre à l'enregistrement (indicatif « 00 » d'un numéro étranger compris)
+    await openCredit();
+    await page.fill(`${form} [name="contact_phone"]`, '0041 22 000 00 00');
+    await page.fill(`${form} [name="contact_email"]`, '  prenom.nom@example.com ');
+    let res = putProfile();
+    await page.click('#btn-save-profile');
+    assert.equal((await res).status(), 200);
+    await page.waitForFunction(() => document.querySelector('#profile-form [name="contact_phone"]').value === '+41 22 000 00 00');
+    assert.equal(await page.inputValue(`${form} [name="contact_email"]`), 'prenom.nom@example.com');
+
+    // Plafonds de ressources : un résumé court annoncé quand une situation change, pas tout le tableau à chaque touche
+    const caps = page.locator('#resource-caps');
+    assert.equal(await caps.getAttribute('aria-live'), null, 'le tableau entier n’est pas une zone annoncée');
+    const status = page.locator('#resource-caps-status');
+    assert.equal(await status.getAttribute('role'), 'status');
+    await page.fill(`${form} [name="rfr_n_minus_2"]`, '');
+    const cells = await caps.locator('tbody td.resource-caps-status').allInnerTexts();
+    assert.equal(cells.length, 4);
+    for (const c of cells) {
+      assert.match(c, /revenu fiscal de référence ci-dessus/);
+      assert.doesNotMatch(c, /onglet Crédit/, 'vous êtes déjà dans l’onglet Crédit');
+    }
+    await status.evaluate((el) => {
+      window.__capsAnnounces = 0;
+      new MutationObserver(() => { window.__capsAnnounces += 1; }).observe(el, { childList: true, characterData: true, subtree: true });
+    });
+    await page.locator(`${form} [name="rfr_n_minus_2"]`).pressSequentially('41000', { delay: 20 });
+    await page.waitForFunction(() => /au-dessus/i.test(document.querySelector('#resource-caps-status').textContent));
+    assert.ok((await page.evaluate(() => window.__capsAnnounces)) <= 2, 'annonce seulement quand une situation change');
+    assert.match(await status.textContent(), /PTZ : sous le plafond/);
+    assert.match(await status.textContent(), /BRS : au-dessus/);
+    // Revenu tapé mais non enregistré : abandonné au rechargement
+    await page.reload();
+    await page.locator('#nav-overview').waitFor();
+
+    // Courrier signé avec les coordonnées du profil
+    let area = await openLetter();
+    const example = await area.inputValue();
+    assert.ok(example.endsWith(`\n${original.display_name}\n+41 22 000 00 00\nprenom.nom@example.com`), example.slice(-80));
+    // Modifié à la main : enregistré avec les repères de signature, affiché avec vos coordonnées
+    const mine = example.replace('Madame, Monsieur,', 'Bonjour Madame Martin,');
+    res = putRoadmap();
+    await area.fill(mine);
+    await res;
+    const stored = (await (await fetch(`${base}/api/roadmap`)).json()).steps['rdv-banque'].letters['accord-principe'];
+    assert.ok(stored.endsWith('\n[Vos prénom et nom]\n[Téléphone]\n[Adresse e-mail]'), stored.slice(-80));
+    assert.match(stored, /Bonjour Madame Martin,/);
+    assert.equal(await area.inputValue(), mine, 'le texte affiché ne bouge pas pendant la frappe');
+
+    // Téléphone changé ensuite dans l'onglet Crédit : le courrier modifié prend le nouveau numéro
+    await openCredit();
+    await page.fill(`${form} [name="contact_phone"]`, '07 00 00 00 01');
+    res = putProfile();
+    await page.click('#btn-save-profile');
+    assert.equal((await res).status(), 200);
+    area = await openLetter();
+    const after = await area.inputValue();
+    assert.match(after, /Bonjour Madame Martin,/);
+    assert.ok(after.endsWith(`\n${original.display_name}\n07 00 00 00 01\nprenom.nom@example.com`), after.slice(-80));
+    assert.match(await page.textContent('[data-rm-step="rdv-banque"] .rm-letter-status'), /Modifié par vous/);
+
+    // Remise en état pour les tests suivants
+    res = putRoadmap();
+    await page.click('[data-rm-letter-reset="rdv-banque"]');
+    await res;
+    assert.deepEqual(errors, []);
+  } finally {
+    const r = await fetch(`${base}/api/profile`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(original) });
+    assert.equal(r.status, 200, await r.text());
+    await ctx.close();
+  }
+});
